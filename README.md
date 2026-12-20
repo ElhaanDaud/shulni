@@ -1,0 +1,65 @@
+<p align="left">
+  <img src="./brand/assets/mark.svg" alt="Shulni geometric mark: left vermilion flame wing blades, right-biased Trishula, and upright crescent moon" width="76" />
+</p>
+
+# Shulni
+
+* **Author:** Sarvex ☠ Jatasra
+* **Version:** `0.0.1`
+* **Status:** Active Scaffold
+* **Standard:** ASD-STE100 Issue 9
+
+> [!NOTE]
+> **Release status (`VERSION 0.0.1`):** This private repository holds the initial scaffold, brand assets, theme tokens, and architecture index for **Shulni (`.sn`)**. Compiler, runtime, and tooling crates land in subsequent milestones.
+
+**Shulni (`.sn`)** is the systems and AI-native programming language in the **Sharbh Trinity**. It forms the **Right Wing (*Dakshinacara*)** paired with **Sharbh (`srx`)** and **Prangri (`prx`)**.
+
+---
+
+## Core Design Pillars
+
+* **Explicit types and effects:** Declare state, I/O, memory ownership, and capability boundaries in source code before compilation.
+* **Pure-Rust toolchain:** Build the lexer, parser, type checker, proof bridge, and formatter in memory-safe pure Rust under `MIT`.
+* **Deterministic semantics:** Keep builds reproducible and fail-closed with zero hidden runtime reflection.
+* **Clean-room license boundary:** Allow only permissive Cargo dependencies. Do not copy copyleft or proprietary compiler code.
+
+## Repository Structure
+
+| Path | Purpose |
+| :--- | :--- |
+| `brand/assets/` | Official Shulni hero, emblem, app icon, vector marks, and Trinity banners. |
+| `brand/themes/shulni.toml` | Canonical `shulni-dark` and `shulni-light` OKLCH theme definitions. |
+| `brand/drafts/` | Archived visual drafts and exploration renders for Shulni. |
+| `design/` | Language design briefs, syntax notes, and competitive audits. |
+| `specs/` | Normative compiler, type system, IR, and `.sn` grammar specifications. |
+| `adr/` | Architecture Decision Records (`NNNN-<slug>.md`). |
+| `crates/` | Planned pure-Rust compiler and toolchain crates. |
+
+## Why the Name Shulni?
+
+<p align="center">
+  <img src="./brand/assets/hero.jpg" alt="Ugra-Shulini: Eight-armed warm fair golden-ivory goddess inside a vermilion fire ring with Rudraksha garland and mountain lion" width="100%" />
+</p>
+
+In classical Indian iconography, **Shulini** (*Ugra-Shulini*) wields the trident (*Trishula*) and forms one wing of Sharabheshwara. In the Sharbh Trinity, Shulni stands for the Right-Hand Path (*Dakshinacara*): strict order, static verification, and clear invariants before execution.
+
+<p align="center">
+  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing Prangri on the left wing, Sharbh at the center, and Shulni on the right wing" width="100%" />
+</p>
+
+## Documentation, Community, and License
+
+| Document | Contents |
+| :--- | :--- |
+| [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, naming, and ASD-STE100 standard. |
+| [design/README.md](./design/README.md) | Design documents and language architecture index. |
+| [specs/README.md](./specs/README.md) | Normative `.sn` language specification index. |
+| [adr/README.md](./adr/README.md) | Architecture Decision Records index. |
+| [CONTRIBUTING.md](./CONTRIBUTING.md) | Contribution workflow, commit signing, and review rules. |
+| [SECURITY.md](./SECURITY.md) | Vulnerability reporting process and security scope. |
+| [CONDUCT.md](./CONDUCT.md) | Community code of conduct. |
+| [SUPPORT.md](./SUPPORT.md) | Help channels and maintainer contact details. |
+| [GOVERNANCE.md](./GOVERNANCE.md) | Project governance and maintainer model. |
+| [MAINTAINERS.md](./MAINTAINERS.md) | Current maintainers and contact addresses. |
+| [CHANGELOG.md](./CHANGELOG.md) | SemVer release and scaffold history. |
+| [LICENSE](./LICENSE) | MIT License (`Copyright (c) 2026 Sarvex ☠ Jatasra`). |

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni monochrome mark: left flame wing blades, right-biased Trishula, and upright crescent moon">
+  <g fill="currentColor">
+    <!-- Left two swept flame-wing blades (20% clear-space envelope) -->
+    <path d="M126 144 C104 126 84 104 68 78 C78 112 96 138 122 156 Z" />
+    <path d="M124 166 C102 154 86 138 76 120 C86 146 102 168 124 178 Z" />
+
+    <!-- Right-biased Trishula (x=148 center, single right outer tine) -->
+    <path d="M148 52 L156 80 L151.5 76 L151.5 190 L148 206 L144.5 190 L144.5 76 L140 80 Z" />
+    <path d="M152 118 C168 118 178 108 180 90 L182 70 L171 86 C170 102 164 110 152 110 Z" />
+    <rect x="139" y="110" width="18" height="6" rx="3" />
+
+    <!-- Upright crescent moon cradling the lower shaft -->
+    <path
+      d="M120 136
+         C124 154 134 166 148 166
+         C162 166 172 154 176 136
+         C175 158 164 174 148 174
+         C132 174 121 158 120 136 Z"
+    />
+  </g>
+</svg>

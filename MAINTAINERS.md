@@ -1,0 +1,10 @@
+# Maintainers
+
+* **Author:** Sarvex ☠ Jatasra
+* **Version:** `0.0.1`
+* **Status:** Active
+* **Standard:** ASD-STE100 Issue 9
+
+| Name | Handle | Email | Role |
+| :--- | :--- | :--- | :--- |
+| Sarvex ☠ Jatasra | `@sarvex` | `sarvex.jatasra@gmail.com` | Lead Maintainer |
