@@ -120,6 +120,10 @@ fn page_shell(
         html_escape(&ctx.resolver.href("/brand/"))
     ));
     mobile_links.push_str(
+        "<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
+<a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">Prangri (GUI)</a>",
+    );
+    mobile_links.push_str(
         "<a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
     );
 
@@ -201,7 +205,7 @@ fn page_shell(
 <div class=\"footer-col\"><h4>Sharbh Trinity</h4><ul>\
 <li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (sr)</a></li>\
 <li><a href=\"https://shulni.sharbh.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
-<li><a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">Prangri (pg)</a></li>\
+<li><a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">Prangri (pg)</a></li>\
 <li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Machine Specs</h4><ul>\
@@ -564,7 +568,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <tr><td>Wave 4 Stage 2 (5 modules)</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td>Lexer, parser, checker, emitter, and edit-CAS checked with tracked <code>abi/*.h</code></td></tr>\
 <tr><td>C11 toolchain SHA-256 lock</td><td><span class=\"status-pill status-pill--warn\">Unpinned (Dev)</span></td><td>All 6 targets in <code>.srx/c11-toolchains.yaml</code> use <code>unpinned-host-dev</code></td></tr>\
 <tr><td>G2 30-task LLM benchmark</td><td><span class=\"status-pill status-pill--warn\">Spec Only</span></td><td>Manifest ready in <code>tasks.yaml</code>; zero recorded model runs yet</td></tr>\
-<tr><td>Wave 2 (<code>srx-sbc</code> KMS GUI)</td><td><span class=\"status-pill status-pill--info\">External Repo</span></td><td>Tracked separately in <a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a></td></tr>\
+<tr><td>Wave 2 (<code>srx-sbc</code> KMS GUI)</td><td><span class=\"status-pill status-pill--info\">External Repo</span></td><td>Tracked separately at <a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">prangri.sharbh.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>)</td></tr>\
 </tbody></table></div>\n\
 </section>\n\
 <section>\n\
@@ -613,6 +617,14 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 </div>\
 </div>\n\
 </section>\n\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY</div><h2>Three Repositories, Clear Boundaries</h2></div><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div>\n\
+<div class=\"grid grid-3\">\
+<a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">Local-first pure-Rust runtime, PTY multiplexer, OS sandbox, and Cedar policy gate.</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">GUI TOOLKIT &middot; pg</div><h3>Prangri</h3><p class=\"muted\">Pure-Rust display IR, software compositor, hostile-input quarantine, and 512 MiB SBC framebuffer engine.</p></div><span class=\"card-foot\">prangri.sharbh.dev {}</span></a>\
+<div class=\"card card--active\"><div><div class=\"eyebrow\">COMPILER &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">Zero-dependency pure-Rust bootstrap compiler and strict ISO C11 systems language.</p></div><span class=\"card-foot\">shulni.sharbh.dev</span></div>\
+</div>\n\
+</section>\n\
 <section class=\"section-head\"><div class=\"card\"><h2>Reproduce Locally</h2>\
 <p class=\"muted\">Verify the zero-dependency compiler workspace and this static site with Rust stable (no Node/npm required).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
@@ -646,6 +658,9 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
         resolver.href("/learn/effects/"),
         resolver.href("/learn/secrets/"),
         resolver.href("/learn/cas/"),
+        icon("arrow-right"),
+        icon("arrow-right"),
+        icon("arrow-right"),
     )
 }
 
@@ -655,7 +670,7 @@ fn render_waves_hub(bundle: &WaveBundle, resolver: &UrlResolver) -> String {
 <div class=\"eyebrow\">{} BUILD-TIME COMPILED GALLERY &middot; 0 B JS SNAPSHOTS</div>\n\
 <h1>Pre-Compiled .sn &rarr; ISO C11 Gallery</h1>\n\
 <p class=\"lead\">Every module below compiles through <code>srx_sn::check_source</code> and <code>c11::emit_c11</code> during site generation. Tracked <code>abi/*.h</code> headers pass byte-for-byte parity checks.</p>\n\
-<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives in <a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>. This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>.</div>\n\
+<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives at <a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">prangri.sharbh.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>). This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>.</div>\n\
 <div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">{} Negative-Invariant Proofs ({}) {}</a></div>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Wave</th><th>Module</th><th>LOC</th><th>Fns</th><th>Effects</th><th>Max Frame</th><th>ABI Parity</th></tr></thead><tbody>\n",
         resolver.href("/"),
@@ -1276,6 +1291,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/gates/"),
         resolver.canonical("/docs/"),
     );
+    s.push_str("\n## Sharbh Trinity\n- [Sharbh (sharbh.dev)](https://sharbh.dev/)\n- [Prangri (prangri.sharbh.dev)](https://prangri.sharbh.dev/)\n- [Shulni (shulni.sharbh.dev)](https://shulni.sharbh.dev/)\n");
     s.push_str("\n## Documentation\n");
     for d in &data.docs {
         s.push_str(&format!(

@@ -73,6 +73,14 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         }
     }
 
+    // Bidirectional Trinity cross-links on homepage and llms.txt.
+    let home_html = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
+    let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
+    for url in ["https://sharbh.dev/", "https://prangri.sharbh.dev/"] {
+        assert!(home_html.contains(url), "index.html missing {url}");
+        assert!(llms_txt.contains(url), "llms.txt missing {url}");
+    }
+
     let _ = fs::remove_dir_all(&out);
     Ok(())
 }
