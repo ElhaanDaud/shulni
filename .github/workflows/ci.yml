@@ -180,23 +180,23 @@ jobs:
           set -euo pipefail
           base="https://shulni.sharbh.dev"
           for path in "/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/specs/sn/" "/learn/" "/learn/effects/" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
-            code=$(curl -sS -o /dev/null -w "%{http_code}" "${base}${path}")
+            code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
             echo "${base}${path} -> HTTP ${code}"
             test "$code" -eq 200
           done
-          headers=$(curl -sSI "${base}/")
+          headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/")
           echo "$headers" | grep -iq "script-src 'none'"
           echo "$headers" | grep -iq "frame-ancestors 'none'"
           echo "$headers" | grep -iq "x-frame-options: DENY"
           for route in "/docs/specs/sn/" "/docs/security/"; do
-            html=$(curl -fsSL "${base}${route}")
+            html=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}${route}")
             if echo "$html" | grep -qE 'cdn-cgi/l/email-protection|\[email protected\]|email-decode\.min\.js'; then
               echo "ERROR: Cloudflare email obfuscation leaked into ${route}"
               exit 1
             fi
           done
           for attempt in 1 2 3 4 5 6; do
-            manifest=$(curl -fsSL "${base}/build-manifest.json")
+            manifest=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json")
             if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
               echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
               exit 0
