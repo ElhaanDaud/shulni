@@ -1596,3 +1596,138 @@ fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Res
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let checker_sn = manifest_dir.join("wave4/stage2/checker.sn");
+    let tracked_h = manifest_dir.join("wave4/stage2/abi/checker.h");
+    let driver_c = manifest_dir.join("wave4/stage2/checker_driver.c");
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let fmt_ok = Command::new(bin)
+        .args(["fmt", "--check"])
+        .arg(&checker_sn)
+        .status()
+        .map_err(|e| format!("fmt check checker.sn: {e}"))?;
+    assert!(fmt_ok.success(), "checker.sn failed fmt --check");
+
+    let src = fs::read_to_string(&checker_sn).map_err(|e| format!("read checker.sn: {e}"))?;
+    let module = check_source("checker.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "checker").map_err(|e| format!("{e:?}"))?;
+    let expected_h = fs::read_to_string(&tracked_h).map_err(|e| format!("read checker.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, expected_h,
+        "G16 ABI drift on wave4/stage2/abi/checker.h"
+    );
+
+    let dir = temp_dir("stage2-checker");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "checker")?;
+
+    let cc = host_cc();
+    let checker_bin = dir.join(format!("stage2_checker{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(cc);
+    if cfg!(target_env = "msvc") {
+        cmd.args([
+            "/O2",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+        ])
+        .arg(format!("/I{}", abi_dir.display()))
+        .arg(out_dir.join("checker.c"))
+        .arg(&driver_c)
+        .arg(format!("/Fe:{}", checker_bin.display()));
+    } else {
+        cmd.args([
+            "-O2",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("checker.c"))
+        .arg(&driver_c)
+        .args(["-o"])
+        .arg(&checker_bin);
+    }
+    let compile = cmd
+        .status()
+        .map_err(|e| format!("compile checker_driver.c: {e}"))?;
+    assert!(compile.success(), "checker_driver.c compile failed");
+
+    let corpus = [
+        "probes/blood/main.sn",
+        "probes/rp2350/main.sn",
+        "wave1/lint/rules.sn",
+        "wave1/proto/proto.sn",
+        "wave3/runtime/runtime.sn",
+        "wave4/stage2/lexer.sn",
+        "wave4/stage2/parser.sn",
+        "wave4/stage2/checker.sn",
+    ];
+    let mut run_cmd = Command::new(&checker_bin);
+    for rel in corpus {
+        run_cmd.arg(manifest_dir.join(rel));
+    }
+    let run = run_cmd
+        .output()
+        .map_err(|e| format!("run stage2_checker: {e}"))?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "stage2_checker failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("stage2 checker ok:"),
+        "unexpected stage2_checker output: {stdout}"
+    );
+
+    let negatives = [
+        (
+            "neg_pub_seam.sn",
+            "pub fn missing_eff(x: U32) -> U32 { x }\n",
+        ),
+        (
+            "neg_direct_rec.sn",
+            "pub fn rec(n: U32) -> U32 ! {Io} { rec(n) }\n",
+        ),
+        (
+            "neg_mutual_rec.sn",
+            "fn a(n: U32) -> U32 ! {Io} { b(n) }\nfn b(n: U32) -> U32 ! {Io} { a(n) }\n",
+        ),
+        (
+            "neg_eff_leak.sn",
+            "fn pure_fn(n: U32) -> U32 ! {} { io_fn(n) }\nfn io_fn(n: U32) -> U32 ! {Io} { n }\n",
+        ),
+        (
+            "neg_secret_eq.sn",
+            "pub fn leak(s: Secret<Seed32>) -> Bool ! {} { s == s }\n",
+        ),
+    ];
+    for (name, body) in negatives {
+        let neg_path = dir.join(name);
+        fs::write(&neg_path, body).map_err(|e| format!("write {name}: {e}"))?;
+        let neg_out = Command::new(&checker_bin)
+            .arg(&neg_path)
+            .output()
+            .map_err(|e| format!("run stage2_checker {name}: {e}"))?;
+        assert!(
+            !neg_out.status.success(),
+            "stage2_checker accepted negative fixture '{name}'"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

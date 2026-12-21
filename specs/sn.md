@@ -263,7 +263,8 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 
 ---
 
-## 11. Wave 4 Stage 2 Parser and `G15` Index Sync
+## 11. Wave 4 Stage 2 Parser, Checker, and `G15` Index Sync
 
 * `crates/srx-sn/wave4/stage2/parser.sn`, `abi/parser.h`, and `parser_driver.c` verify delimiter balance, sorted effect rows, and `SN-INV-01` secret-op guards under strict ISO C11 UBSan.
+* `crates/srx-sn/wave4/stage2/checker.sn`, `abi/checker.h`, and `checker_driver.c` verify `SN-IR-01` public seams, `SN-IR-02` direct and mutual effect recursion (`G11`), `EFF_LEAK` effect subsets, `SN-IR-04` secret opacity (`SN-INV-01`, `G17.6`), forbidden keywords, and Stage 1 C11 crypto bans under strict ISO C11 UBSan.
 * `crates/srx-sn/src/guide.rs` syncs the `G15` stdlib index with live `sn-base` and `sn-sys` APIs while keeping `sn-base-crypto` within `260` tokens and the full index within `2,000` tokens.

@@ -1,0 +1,222 @@
+pub struct CheckSummaryPod {
+    files: U32,
+    fns: U32,
+    edges: U32,
+    errors: U32,
+}
+
+pub struct CheckDiagPod {
+    code: U32,
+    line: U32,
+    auto_fixable: Bool,
+    requires_human_approval: Bool,
+    pad0: U16,
+    pad1: U32,
+}
+
+pub enum CheckCode {
+    CheckOk,
+    ErrForbiddenKw,
+    ErrPubSeamIncomplete,
+    ErrUnknownEffect,
+    ErrEffectLeak,
+    ErrEffectRecursion,
+    ErrSecretOpacity,
+    ErrCryptoInC11,
+}
+
+pub fn chk_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
+    acc * 131 + byte
+}
+
+pub fn chk_u64_hi_lo(hi: U64, lo: U64) -> U64 ! {} {
+    hi * 4294967296 + lo
+}
+
+pub fn chk_effect_bit(len: U32, poly: U64) -> U32 ! {} {
+    if len == 5 && poly == 19387156721 {
+        1
+    } else {
+        if len == 8 && poly == 44246267385639788 {
+            2
+        } else {
+            if len == 7 && poly == 352998171009873 {
+                4
+            } else {
+                if len == 2 && poly == 9674 {
+                    8
+                } else {
+                    if len == 6 && poly == 3119861524577 {
+                        16
+                    } else {
+                        if len == 7 && poly == 408701877772283 {
+                            32
+                        } else {
+                            if len == 4 && poly == 190519433 {
+                                64
+                            } else {
+                                if len == 5 && poly == 24975926813 {
+                                    128
+                                } else {
+                                    0
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn chk_is_forbidden_kw(len: U32, poly: U64) -> Bool ! {} {
+    if len == 5 && poly == 28827113792 {
+        true
+    } else {
+        if len == 5 && poly == 28835693654 {
+            true
+        } else {
+            if len == 6 && poly == 4546455489022 {
+                true
+            } else {
+                if len == 5 && poly == 32320270200 {
+                    true
+                } else {
+                    if len == 3 && poly == 1732061 {
+                        true
+                    } else {
+                        if len == 5 && poly == 35872287505 {
+                            true
+                        } else {
+                            if len == 4 && poly == 233473551 {
+                                true
+                            } else {
+                                if len == 6 && poly == 4466648413899 {
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn chk_is_secret_forbidden_op(len: U32, poly: U64) -> Bool ! {} {
+    if len == 5 && poly == 29400205389 {
+        true
+    } else {
+        if len == 5 && poly == 29678746499 {
+            true
+        } else {
+            if len == 7 && poly == 509476281984778 {
+                true
+            } else {
+                if len == 9 && poly == chk_u64_hi_lo(2337950735, 3019502608) {
+                    true
+                } else {
+                    if len == 2 && poly == 13344 {
+                        true
+                    } else {
+                        if len == 8 && poly == 64804968522503118 {
+                            true
+                        } else {
+                            if len == 8 && poly == 64804973499587545 {
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn chk_is_c11_banned_crypto_ident(len: U32, poly: U64) -> Bool ! {} {
+    if len == 6 && poly == 4471320118465 {
+        true
+    } else {
+        if len == 7 && poly == 620507756404116 {
+            true
+        } else {
+            if len == 10 && poly == chk_u64_hi_lo(3745388006, 2184595934) {
+                true
+            } else {
+                if len == 14 && poly == chk_u64_hi_lo(4259023565, 3835695429) {
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+pub fn chk_mask_has_bit(mask: U32, bit: U32) -> Bool ! {} {
+    if bit == 0 {
+        false
+    } else {
+        mask / bit % 2 == 1
+    }
+}
+
+pub fn chk_bit_subset(callee_mask: U32, caller_mask: U32, bit: U32) -> Bool ! {} {
+    chk_mask_has_bit(callee_mask, bit) == false || chk_mask_has_bit(caller_mask, bit)
+}
+
+pub fn chk_effect_subset(callee_mask: U32, caller_mask: U32) -> Bool ! {} {
+    let b0 = chk_bit_subset(callee_mask, caller_mask, 1)
+    let b1 = chk_bit_subset(callee_mask, caller_mask, 2)
+    let b2 = chk_bit_subset(callee_mask, caller_mask, 4)
+    let b3 = chk_bit_subset(callee_mask, caller_mask, 8)
+    let b4 = chk_bit_subset(callee_mask, caller_mask, 16)
+    let b5 = chk_bit_subset(callee_mask, caller_mask, 32)
+    let b6 = chk_bit_subset(callee_mask, caller_mask, 64)
+    let b7 = chk_bit_subset(callee_mask, caller_mask, 128)
+    b0 && b1 && b2 && b3 && b4 && b5 && b6 && b7
+}
+
+pub fn chk_validate_pub_fn(is_pub: Bool, has_ret: Bool, has_effect_row: Bool, has_unknown_effect: Bool) -> U32 ! {} {
+    if has_unknown_effect {
+        ErrUnknownEffect
+    } else {
+        if is_pub && (has_ret == false || has_effect_row == false) {
+            ErrPubSeamIncomplete
+        } else {
+            CheckOk
+        }
+    }
+}
+
+pub fn chk_validate_call(caller_effects: U32, callee_effects: U32, in_cycle: Bool) -> U32 ! {} {
+    if in_cycle && (caller_effects != 0 || callee_effects != 0) {
+        ErrEffectRecursion
+    } else {
+        if chk_effect_subset(callee_effects, caller_effects) == false {
+            ErrEffectLeak
+        } else {
+            CheckOk
+        }
+    }
+}
+
+pub fn chk_validate_secret_op(is_secret_var: Bool, op_disallowed: Bool) -> U32 ! {} {
+    if is_secret_var && op_disallowed {
+        ErrSecretOpacity
+    } else {
+        CheckOk
+    }
+}
+
+pub fn chk_diag_auto_fixable(code: U32) -> Bool ! {} {
+    if code == CheckOk {
+        true
+    } else {
+        false
+    }
+}
