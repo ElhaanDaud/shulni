@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,6 +25,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
+      - name: Configure MSVC developer command prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -40,6 +44,12 @@ jobs:
 
       - name: Run tests (release)
         run: cargo test --release --workspace
+
+      - name: Run GCC strict ISO C11 conformance (G9)
+        if: runner.os == 'Linux'
+        env:
+          SRX_SN_CC: gcc
+        run: cargo test --release -p srx-sn --test conformance
 
   supply-chain:
     runs-on: ubuntu-latest
