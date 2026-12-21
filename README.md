@@ -10,7 +10,7 @@
 * **Standard:** ASD-STE100 Issue 9
 
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This private repository holds the initial scaffold, brand assets, theme tokens, and architecture index for **Shulni (`.sn`)**. Compiler, runtime, and tooling crates land in subsequent milestones.
+> **Release status (`VERSION 0.0.1`):** This public repository holds the initial scaffold, brand assets, theme tokens, and architecture index for **Shulni (`.sn`)**. Compiler, runtime, and tooling crates land in subsequent milestones.
 
 **Shulni (`.sn`)** is the systems and AI-native programming language in the **Sharbh Trinity**. It forms the **Right Wing (*Dakshinacara*)** paired with **Sharbh (`sr` / `srx`)** and **Prangri (`pg`)**.
 
