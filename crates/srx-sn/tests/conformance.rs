@@ -407,6 +407,18 @@ impl C11Toolchain {
         repro: bool,
     ) -> Result<(), String> {
         let mut cmd = Command::new(&self.bin);
+        let rel_repro =
+            if repro && src.parent() == Some(include_dir) && obj.parent() == Some(include_dir) {
+                match (src.file_name(), obj.file_name()) {
+                    (Some(src_name), Some(obj_name)) => {
+                        cmd.current_dir(include_dir);
+                        Some((src_name, obj_name))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
         if self.is_msvc {
             cmd.args([
                 "/nologo",
@@ -423,10 +435,17 @@ impl C11Toolchain {
             if repro {
                 cmd.arg("/Brepro");
             }
-            cmd.arg("/c")
-                .arg(format!("/I{}", include_dir.display()))
-                .arg(src)
-                .arg(format!("/Fo:{}", obj.display()));
+            if let Some((src_name, obj_name)) = rel_repro {
+                cmd.arg("/c")
+                    .arg("/I.")
+                    .arg(src_name)
+                    .arg(format!("/Fo:{}", Path::new(obj_name).display()));
+            } else {
+                cmd.arg("/c")
+                    .arg(format!("/I{}", include_dir.display()))
+                    .arg(src)
+                    .arg(format!("/Fo:{}", obj.display()));
+            }
         } else {
             cmd.args([
                 "-std=c11",
@@ -440,12 +459,21 @@ impl C11Toolchain {
                 cmd.arg("-O2");
             }
             self.push_san_args(&mut cmd, san);
-            cmd.arg("-I")
-                .arg(include_dir)
-                .arg("-c")
-                .arg(src)
-                .arg("-o")
-                .arg(obj);
+            if let Some((src_name, obj_name)) = rel_repro {
+                cmd.arg("-I")
+                    .arg(".")
+                    .arg("-c")
+                    .arg(src_name)
+                    .arg("-o")
+                    .arg(obj_name);
+            } else {
+                cmd.arg("-I")
+                    .arg(include_dir)
+                    .arg("-c")
+                    .arg(src)
+                    .arg("-o")
+                    .arg(obj);
+            }
         }
         let out = cmd
             .output()
@@ -1426,10 +1454,29 @@ fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
         .map_err(|e| format!("stage2a bootstrap-emit: {e}"))?;
     assert!(emit_b.status.success(), "stage2a bootstrap-emit failed");
 
+    let repro_dir = dir.join("repro");
+    fs::create_dir_all(&repro_dir).map_err(|e| format!("create repro dir: {e}"))?;
     let compile_obj = |stage_dir: &PathBuf| -> Result<(), String> {
-        let src = stage_dir.join("lexer.c");
+        let repro_src = repro_dir.join("lexer.c");
+        let repro_hdr = repro_dir.join("lexer.h");
+        let repro_obj = repro_dir.join(&obj_name);
         let obj = stage_dir.join(&obj_name);
-        tc.compile_obj(stage_dir, &src, &obj, true, SanMode::None, true)
+        let _ = fs::remove_file(&repro_obj);
+        fs::copy(stage_dir.join("lexer.c"), &repro_src)
+            .map_err(|e| format!("copy repro lexer.c: {e}"))?;
+        fs::copy(stage_dir.join("lexer.h"), &repro_hdr)
+            .map_err(|e| format!("copy repro lexer.h: {e}"))?;
+        tc.compile_obj(
+            &repro_dir,
+            &repro_src,
+            &repro_obj,
+            true,
+            SanMode::None,
+            true,
+        )?;
+        fs::copy(&repro_obj, &obj).map_err(|e| format!("copy repro obj: {e}"))?;
+        let _ = fs::remove_file(&repro_obj);
+        Ok(())
     };
     let link_stage = |stage_dir: &PathBuf, name: &str| -> Result<PathBuf, String> {
         let bin = stage_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));

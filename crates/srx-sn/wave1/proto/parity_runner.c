@@ -77,7 +77,7 @@ static int check_planes_and_flags(void) {
     }
     for (f = 0u; f < 65536u; ++f) {
         uint16_t flags = (uint16_t)f;
-        uint8_t exp_res = ((flags & (uint16_t)(~0x008Fu)) != 0u) ? 1u : 0u;
+        uint8_t exp_res = ((flags & (uint16_t)(~0x008Fu & 0xFFFFu)) != 0u) ? 1u : 0u;
         uint8_t exp_shm = ((flags & 0x0008u) != 0u) ? 1u : 0u;
         uint8_t exp_wlg = ((flags & 0x0080u) != 0u) ? 1u : 0u;
         if (sn_proto_has_reserved_flags(flags) != exp_res) {

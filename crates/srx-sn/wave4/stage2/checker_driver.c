@@ -650,7 +650,7 @@ static int check_sn_file(const char *path, uint32_t *fns_out, uint32_t *edges_ou
                             || toks.items[k - 1u].kind == TK_NE)) {
                         bad_op = 1;
                     }
-                    if (sn_chk_validate_secret_op(1u, (uint32_t)bad_op) != SRX_CHECKCODE_CHECKOK) {
+                    if (sn_chk_validate_secret_op(1u, (uint8_t)bad_op) != SRX_CHECKCODE_CHECKOK) {
                         fprintf(stderr, "%s:%u: ErrSecretOpacity on '%.*s' in fn '%.*s'\n",
                                 path, t->line, (int)t->len, (const char *)(bytes + t->start),
                                 (int)rec->name_len, (const char *)(bytes + rec->name_start));
