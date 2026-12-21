@@ -2012,3 +2012,121 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn bitwise_ops_shift_traps_and_else_if_round_trip_and_execute_under_ubsan() -> Result<(), String> {
+    let raw_src = "\
+pub fn bit_pack(r: U64, g: U64, b: U64) -> U64 ! {} {
+    ((r & 31) << 11) | ((g & 63) << 5) | (b & 31)
+}
+
+pub fn bit_mix(a: U64, b: U64) -> U64 ! {} {
+    (a ^ b) & (~b)
+}
+
+pub fn shift_nested(x: U64, a: U64, b: U64) -> U64 ! {} {
+    x << (a << b)
+}
+
+pub fn bit_cmp(flags: U64) -> Bool ! {} {
+    flags & 128 == 128
+}
+
+pub fn shift_right(x: U64, n: U64) -> U64 ! {} {
+    x >> n
+}
+
+pub fn shift_left(x: U64, n: U64) -> U64 ! {} {
+    x << n
+}
+
+pub fn classify(x: U64) -> U64 ! {} {
+    if x == 0 {
+        10
+    } else if x == 1 {
+        20
+    } else if x == 2 {
+        30
+    } else {
+        40
+    }
+}
+";
+
+    let ast1 = parse_module("bitwise.sn", raw_src).map_err(|e| format!("parse1: {e:?}"))?;
+    let formatted = format_module(&ast1);
+    assert!(
+        formatted.contains("x << (a << b)"),
+        "formatter dropped right-nested shift parens:\n{formatted}"
+    );
+    let ast2 = parse_module("bitwise.sn", &formatted).map_err(|e| format!("parse2: {e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+
+    let driver_c = r#"
+#include "bitwise_exec.h"
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void) {
+    if (sn_bit_pack(31u, 63u, 31u) != 65535u) { fprintf(stderr, "bit_pack\n"); return 1; }
+    if (sn_bit_mix(0xF0u, 0x3Cu) != ((0xF0u ^ 0x3Cu) & (~(uint64_t)0x3Cu))) {
+        fprintf(stderr, "bit_mix\n"); return 2;
+    }
+    if (sn_shift_nested(1u, 1u, 2u) != 16u) { fprintf(stderr, "shift_nested\n"); return 3; }
+    if (sn_bit_cmp(128u) != 1u || sn_bit_cmp(64u) != 0u) {
+        fprintf(stderr, "bit_cmp\n"); return 4;
+    }
+    if (sn_shift_left(1u, 63u) != (UINT64_C(1) << 63)) {
+        fprintf(stderr, "shift_left\n"); return 5;
+    }
+    if (sn_shift_right(0xF000u, 12u) != 0xFu) {
+        fprintf(stderr, "shift_right\n"); return 6;
+    }
+    if (sn_classify(0u) != 10u || sn_classify(1u) != 20u
+        || sn_classify(2u) != 30u || sn_classify(3u) != 40u) {
+        fprintf(stderr, "classify\n"); return 7;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("bitwise_exec", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "bitwise_exec failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let shl_trap_driver = r#"
+#include "shl_trap.h"
+int main(void) { return (int)sn_shift_left(1u, 64u); }
+"#;
+    let shl_trap = compile_link_and_run_c11("shl_trap", &formatted, shl_trap_driver)?;
+    assert!(
+        !shl_trap.status.success(),
+        "expected shift_left(1, 64) to trap cleanly"
+    );
+
+    let shr_trap_driver = r#"
+#include "shr_trap.h"
+int main(void) { return (int)sn_shift_right(1u, 64u); }
+"#;
+    let shr_trap = compile_link_and_run_c11("shr_trap", &formatted, shr_trap_driver)?;
+    assert!(
+        !shr_trap.status.success(),
+        "expected shift_right(1, 64) to trap cleanly"
+    );
+
+    for bad_expr in ["k & 1", "k ^ k", "k << 1", "~k"] {
+        let bad_src =
+            format!("pub fn bad(k: Secret<Bytes>) -> U64 ! {{}} {{\n    {bad_expr}\n}}\n");
+        let Err(errs) = check_source("bad_secret_bit.sn", &bad_src) else {
+            return Err(format!("expected SN_INV_01 error on '{bad_expr}'"));
+        };
+        assert!(
+            errs.iter().any(|d| d.code == "SN_INV_01"),
+            "missing SN_INV_01 for '{bad_expr}': {errs:?}"
+        );
+    }
+    Ok(())
+}

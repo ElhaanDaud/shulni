@@ -98,10 +98,14 @@ expr: logic_or
 logic_or: logic_and ("||" logic_and)*
 logic_and: equality ("&&" equality)*
 equality: comparison (("==" | "!=") comparison)*
-comparison: additive (("<" | "<=" | ">" | ">=") additive)*
+comparison: bit_or (("<" | "<=" | ">" | ">=") bit_or)*
+bit_or: bit_xor ("|" bit_xor)*
+bit_xor: bit_and ("^" bit_and)*
+bit_and: shift ("&" shift)*
+shift: additive (("<<" | ">>") additive)*
 additive: multiplicative (("+" | "-") multiplicative)*
 multiplicative: unary (("*" | "/" | "%") unary)*
-unary: ("-" | "!") unary | postfix
+unary: ("-" | "!" | "~") unary | postfix
 
 postfix: primary (call_suffix | field_suffix | index_suffix)*
 call_suffix: "(" arg_list? ")"

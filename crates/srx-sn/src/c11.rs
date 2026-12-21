@@ -234,6 +234,22 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         let _ = writeln!(c_src);
         let _ = writeln!(
             c_src,
+            "static uint64_t sn_shl_u64(uint64_t a, uint64_t b) {{"
+        );
+        let _ = writeln!(c_src, "    if (b >= 64u) {{ sn_trap(); return 0u; }}");
+        let _ = writeln!(c_src, "    return (uint64_t)(a << (unsigned)b);");
+        let _ = writeln!(c_src, "}}");
+        let _ = writeln!(c_src);
+        let _ = writeln!(
+            c_src,
+            "static uint64_t sn_shr_u64(uint64_t a, uint64_t b) {{"
+        );
+        let _ = writeln!(c_src, "    if (b >= 64u) {{ sn_trap(); return 0u; }}");
+        let _ = writeln!(c_src, "    return (uint64_t)(a >> (unsigned)b);");
+        let _ = writeln!(c_src, "}}");
+        let _ = writeln!(c_src);
+        let _ = writeln!(
+            c_src,
             "static uint64_t sn_pun_u64(const void *src, size_t n) {{"
         );
         let _ = writeln!(c_src, "    uint64_t out = 0u;");
@@ -501,6 +517,8 @@ fn emit_fn_impl(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
     ctx.writeln(1, "(void)sn_wrap_mul_u64;");
     ctx.writeln(1, "(void)sn_div_u64;");
     ctx.writeln(1, "(void)sn_rem_u64;");
+    ctx.writeln(1, "(void)sn_shl_u64;");
+    ctx.writeln(1, "(void)sn_shr_u64;");
     ctx.writeln(1, "(void)sn_pun_u64;");
 
     for (name, ty, _) in &f.params {
@@ -623,7 +641,16 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 | BinOp::Ge
                 | BinOp::And
                 | BinOp::Or => IrTy::Bool,
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr => {
                     let lt = self.infer_expr_ty(lhs);
                     if matches!(lt, IrTy::Unit) {
                         self.infer_expr_ty(rhs)
@@ -634,7 +661,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             },
             Expr::Unary { op, expr, .. } => match op {
                 UnOp::Not => IrTy::Bool,
-                UnOp::Neg => self.infer_expr_ty(expr),
+                UnOp::Neg | UnOp::BitNot => self.infer_expr_ty(expr),
             },
             Expr::If {
                 then_body,
@@ -853,6 +880,36 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         );
                         (tmp, IrTy::U64)
                     }
+                }
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    let (lval, _) = self.lower_expr(lhs, indent);
+                    let (rval, _) = self.lower_expr(rhs, indent);
+                    let sym = op.as_str();
+                    let tmp = self.fresh_tmp();
+                    self.writeln(
+                        indent,
+                        &format!(
+                            "uint64_t {tmp} = (uint64_t)((uint64_t)({lval}) {sym} (uint64_t)({rval}));"
+                        ),
+                    );
+                    (tmp, IrTy::U64)
+                }
+                BinOp::Shl | BinOp::Shr => {
+                    let (lval, _) = self.lower_expr(lhs, indent);
+                    let (rval, _) = self.lower_expr(rhs, indent);
+                    let helper = if matches!(op, BinOp::Shl) {
+                        "sn_shl_u64"
+                    } else {
+                        "sn_shr_u64"
+                    };
+                    let tmp = self.fresh_tmp();
+                    self.writeln(
+                        indent,
+                        &format!(
+                            "uint64_t {tmp} = {helper}((uint64_t)({lval}), (uint64_t)({rval}));"
+                        ),
+                    );
+                    (tmp, IrTy::U64)
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let (lval, lty) = self.lower_expr(lhs, indent);
@@ -1114,6 +1171,14 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             );
                             (tmp, IrTy::U64)
                         }
+                    }
+                    UnOp::BitNot => {
+                        let tmp = self.fresh_tmp();
+                        self.writeln(
+                            indent,
+                            &format!("uint64_t {tmp} = (uint64_t)(~((uint64_t)({val})));"),
+                        );
+                        (tmp, IrTy::U64)
                     }
                 }
             }

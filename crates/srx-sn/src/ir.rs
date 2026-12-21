@@ -885,16 +885,22 @@ fn check_expr(
             }
         }
         Expr::Bin { op, lhs, rhs, span } => {
-            if matches!(op, BinOp::Eq | BinOp::Ne)
-                && (expr_is_secret(lhs, secrets) || expr_is_secret(rhs, secrets))
-            {
+            if expr_is_secret(lhs, secrets) || expr_is_secret(rhs, secrets) {
+                let msg = if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    "Equality operator on Secret<T> is forbidden; use ct_eq() instead (SN-INV-01)."
+                        .to_owned()
+                } else {
+                    format!(
+                        "Binary operator '{}' on Secret<T> is forbidden (SN-INV-01).",
+                        op.as_str()
+                    )
+                };
                 errs.push(make_diag(
                     "SN_INV_01",
                     file,
                     *span,
                     fn_name,
-                    "Equality operator on Secret<T> is forbidden; use ct_eq() instead (SN-INV-01)."
-                        .to_owned(),
+                    msg,
                     FixKind::PqcUnsafe,
                 ));
             }

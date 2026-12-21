@@ -186,6 +186,11 @@ pub enum BinOp {
     Mul,
     Div,
     Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     Eq,
     Ne,
     Lt,
@@ -204,6 +209,11 @@ impl BinOp {
             Self::Mul => "*",
             Self::Div => "/",
             Self::Rem => "%",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
             Self::Eq => "==",
             Self::Ne => "!=",
             Self::Lt => "<",
@@ -221,8 +231,12 @@ impl BinOp {
             Self::And => 2,
             Self::Eq | Self::Ne => 3,
             Self::Lt | Self::Le | Self::Gt | Self::Ge => 4,
-            Self::Add | Self::Sub => 5,
-            Self::Mul | Self::Div | Self::Rem => 6,
+            Self::BitOr => 5,
+            Self::BitXor => 6,
+            Self::BitAnd => 7,
+            Self::Shl | Self::Shr => 8,
+            Self::Add | Self::Sub => 9,
+            Self::Mul | Self::Div | Self::Rem => 10,
         }
     }
 }
@@ -232,6 +246,7 @@ impl BinOp {
 pub enum UnOp {
     Not,
     Neg,
+    BitNot,
 }
 
 impl UnOp {
@@ -239,6 +254,7 @@ impl UnOp {
         match self {
             Self::Not => "!",
             Self::Neg => "-",
+            Self::BitNot => "~",
         }
     }
 }
@@ -437,6 +453,12 @@ enum TokKind {
     Star,
     Slash,
     Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
     AndAnd,
     OrOr,
     At,
@@ -495,6 +517,8 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             ('!', '=') => Some(TokKind::Ne),
             ('<', '=') => Some(TokKind::Le),
             ('>', '=') => Some(TokKind::Ge),
+            ('<', '<') => Some(TokKind::Shl),
+            ('>', '>') => Some(TokKind::Shr),
             ('&', '&') => Some(TokKind::AndAnd),
             ('|', '|') => Some(TokKind::OrOr),
             _ => None,
@@ -526,6 +550,10 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             '*' => Some(TokKind::Star),
             '/' => Some(TokKind::Slash),
             '%' => Some(TokKind::Percent),
+            '&' => Some(TokKind::Amp),
+            '|' => Some(TokKind::Pipe),
+            '^' => Some(TokKind::Caret),
+            '~' => Some(TokKind::Tilde),
             '@' => Some(TokKind::At),
             _ => None,
         };
@@ -1133,22 +1161,28 @@ impl<'a> Parser<'a> {
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
         let mut lhs = self.parse_unary()?;
         loop {
-            let (op, prec) = match self.peek().kind {
-                TokKind::OrOr => (BinOp::Or, 1),
-                TokKind::AndAnd => (BinOp::And, 2),
-                TokKind::EqEq => (BinOp::Eq, 3),
-                TokKind::Ne => (BinOp::Ne, 3),
-                TokKind::Lt => (BinOp::Lt, 4),
-                TokKind::Le => (BinOp::Le, 4),
-                TokKind::Gt => (BinOp::Gt, 4),
-                TokKind::Ge => (BinOp::Ge, 4),
-                TokKind::Plus => (BinOp::Add, 5),
-                TokKind::Minus => (BinOp::Sub, 5),
-                TokKind::Star => (BinOp::Mul, 6),
-                TokKind::Slash => (BinOp::Div, 6),
-                TokKind::Percent => (BinOp::Rem, 6),
+            let op = match self.peek().kind {
+                TokKind::OrOr => BinOp::Or,
+                TokKind::AndAnd => BinOp::And,
+                TokKind::EqEq => BinOp::Eq,
+                TokKind::Ne => BinOp::Ne,
+                TokKind::Lt => BinOp::Lt,
+                TokKind::Le => BinOp::Le,
+                TokKind::Gt => BinOp::Gt,
+                TokKind::Ge => BinOp::Ge,
+                TokKind::Pipe => BinOp::BitOr,
+                TokKind::Caret => BinOp::BitXor,
+                TokKind::Amp => BinOp::BitAnd,
+                TokKind::Shl => BinOp::Shl,
+                TokKind::Shr => BinOp::Shr,
+                TokKind::Plus => BinOp::Add,
+                TokKind::Minus => BinOp::Sub,
+                TokKind::Star => BinOp::Mul,
+                TokKind::Slash => BinOp::Div,
+                TokKind::Percent => BinOp::Rem,
                 _ => break,
             };
+            let prec = op.precedence();
             if prec < min_prec {
                 break;
             }
@@ -1180,6 +1214,15 @@ impl<'a> Parser<'a> {
                 let expr = self.parse_unary()?;
                 Ok(Expr::Unary {
                     op: UnOp::Neg,
+                    expr: Box::new(expr),
+                    span,
+                })
+            }
+            TokKind::Tilde => {
+                let span = self.bump().span;
+                let expr = self.parse_unary()?;
+                Ok(Expr::Unary {
+                    op: UnOp::BitNot,
                     expr: Box::new(expr),
                     span,
                 })
@@ -1283,7 +1326,12 @@ impl<'a> Parser<'a> {
                 let cond = cond_res?;
                 let (then_body, _) = self.parse_block()?;
                 let else_body = if self.eat_kw("else") {
-                    self.parse_block()?.0
+                    if matches!(&self.peek().kind, TokKind::Ident(k) if k == "if") {
+                        let nested = self.parse_primary()?;
+                        vec![Stmt::Expr(nested)]
+                    } else {
+                        self.parse_block()?.0
+                    }
                 } else {
                     Vec::new()
                 };
@@ -1640,7 +1688,10 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
                 Expr::Bin { op: rop, .. }
                     if rop.precedence() < op.precedence()
                         || (rop.precedence() == op.precedence()
-                            && matches!(op, BinOp::Sub | BinOp::Div | BinOp::Rem))
+                            && matches!(
+                                op,
+                                BinOp::Sub | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr
+                            ))
             );
             if wrap_rhs {
                 out.push('(');
