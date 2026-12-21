@@ -239,3 +239,14 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 | `V-SN-08` | `G16` | `emit-c11` ABI header test | `#define SRX_ABI_VERSION 1u`, `_Static_assert` matches Rust `size_of`/`offset_of!` |
 | `V-SN-09` | `G17.6` | `SN-INV-01` negative compile tests | Rejects `Clone`, `Debug`, `Eq`, indexing, and plaintext `FrameLayout` on `Secret<T>` |
 | `V-SN-10` | `OQ-1` | `sha256_file` digest check in `sn test` | Matches `.srx/c11-toolchains.yaml` digests on CI |
+
+---
+
+## 9. Pure Core Standard Library (`crates/sn-base`)
+
+`crates/sn-base` implements the zero-alloc `#![no_std]` core stdlib shared across host and MCU targets (`#![forbid(unsafe_code)]`, zero external crates).
+
+* `src/slice.rs`: `ArenaSlice` (`16 B`, matching `srx_slice_t`) and `FrameArena<N>` bump allocator with cursor reset.
+* `src/lease.rs`: ABA-safe `BufLease` `(index, generation)` handles and `SlabPool<SLOTS>` with bounded `Draining` quarantine (`G12`).
+* `src/math.rs`: `SRX_ABI_VERSION = 1` and deterministic checked/wrapping 64-bit arithmetic (`TrapKind`).
+* `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the 9-verb `PqcEngine` trait (`seal` omits caller-supplied nonces).

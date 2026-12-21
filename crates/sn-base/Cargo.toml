@@ -1,0 +1,14 @@
+[package]
+name = "sn-base"
+description = "Pure no_std zero-alloc core stdlib for Shulni (slices, arenas, leases, checked math, and SN-INV-01 PQC surface)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

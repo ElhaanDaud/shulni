@@ -34,6 +34,7 @@
 | `design/` | Language design briefs, syntax notes, and competitive audits. |
 | `specs/` | Normative compiler, type system, IR, and `.sn` grammar specifications. |
 | `adr/` | Architecture Decision Records (`NNNN-<slug>.md`). |
+| `crates/sn-base/` | Pure `#![no_std]`, zero-alloc core stdlib (`ArenaSlice`, `FrameArena`, `BufLease`, `SlabPool`, checked math, and `SN-INV-01` PQC trait surface). |
 | `crates/srx-sn/` | Pure-Rust bootstrap compiler, Wave 0 probes (`blood`, `rp2350`), `bench/llm/tasks.yaml`, and Waves 1/3/4 artifacts. |
 | `.srx/c11-toolchains.yaml` | Pinned Stage 1 ISO C11 toolchain manifest. |
 

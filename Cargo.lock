@@ -3,5 +3,9 @@
 version = 4
 
 [[package]]
+name = "sn-base"
+version = "0.0.1"
+
+[[package]]
 name = "srx-sn"
 version = "0.0.1"

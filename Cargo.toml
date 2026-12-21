@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/sn-base",
     "crates/srx-sn",
 ]
 
