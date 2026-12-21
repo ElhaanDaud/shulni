@@ -4,10 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -102,3 +106,177 @@ jobs:
           arguments: --config deny.toml
           command-arguments: ""
           manifest-path: crates/sn-site/Cargo.toml
+
+  deploy-website:
+    needs: [site-check, supply-chain]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: website
+      url: https://shulni.sharbh.dev/
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/sn-site
+
+      - name: Build Shulni website (shulni.sharbh.dev)
+        env:
+          SRX_GIT_SHA: ${{ github.sha }}
+        run: |
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- build \
+            --target website \
+            --repo . \
+            --out dist/website \
+            --origin https://shulni.sharbh.dev \
+            --base-path /
+
+      - name: Verify emitted Cloudflare config files
+        run: |
+          test -f dist/website/_headers
+          test -f dist/website/_redirects
+
+      - name: Check Cloudflare Pages credentials
+        id: cf
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID; skipping live Cloudflare Pages deploy to shulni.sharbh.dev."
+            {
+              echo "### Cloudflare Pages deploy skipped"
+              echo ""
+              echo "Configure \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as \`SharbhDev\` organization secrets to enable automated deploys to https://shulni.sharbh.dev/."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Deploy to Cloudflare Pages (shulni-web)
+        if: steps.cf.outputs.configured == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist/website --project-name=shulni-web --branch=main
+
+      - name: Verify deployed shulni.sharbh.dev routes, CSP headers, and git_sha
+        if: steps.cf.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          base="https://shulni.sharbh.dev"
+          for path in "/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/specs/sn/" "/learn/" "/learn/effects/" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" "${base}${path}")
+            echo "${base}${path} -> HTTP ${code}"
+            test "$code" -eq 200
+          done
+          headers=$(curl -sSI "${base}/")
+          echo "$headers" | grep -iq "script-src 'none'"
+          echo "$headers" | grep -iq "frame-ancestors 'none'"
+          echo "$headers" | grep -iq "x-frame-options: DENY"
+          for route in "/docs/specs/sn/" "/docs/security/"; do
+            html=$(curl -fsSL "${base}${route}")
+            if echo "$html" | grep -qE 'cdn-cgi/l/email-protection|\[email protected\]|email-decode\.min\.js'; then
+              echo "ERROR: Cloudflare email obfuscation leaked into ${route}"
+              exit 1
+            fi
+          done
+          for attempt in 1 2 3 4 5 6; do
+            manifest=$(curl -fsSL "${base}/build-manifest.json")
+            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
+              echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
+              exit 0
+            fi
+            echo "Attempt ${attempt}: waiting for Cloudflare edge propagation..."
+            sleep 5
+          done
+          echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
+          exit 1
+
+  deploy-pages:
+    needs: [site-check, supply-chain]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/sn-site
+
+      - name: Build GitHub Pages mirror (gh-pages)
+        env:
+          SRX_GIT_SHA: ${{ github.sha }}
+        run: |
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- build \
+            --target gh-pages \
+            --repo . \
+            --out dist/gh-pages \
+            --origin https://sharbhdev.github.io \
+            --base-path /shulni
+
+      - name: Verify gh-pages target and archive limits
+        run: |
+          test -f dist/gh-pages/.nojekyll
+          size_bytes=$(du -sb dist/gh-pages | awk '{print $1}')
+          test "$size_bytes" -lt 26214400
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/gh-pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Verify deployed GitHub Pages mirror and git_sha
+        run: |
+          set -euo pipefail
+          base="https://sharbhdev.github.io/shulni"
+          for path in "/" "/waves/" "/reference/" "/gates/" "/docs/" "/learn/" "/brand/" "/llms.txt" "/rss.xml"; do
+            code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
+            echo "${base}${path} -> HTTP ${code}"
+            test "$code" -eq 200
+          done
+          for attempt in 1 2 3 4 5 6; do
+            manifest=$(curl -fsSL --retry 3 --retry-delay 2 "${base}/build-manifest.json")
+            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
+              echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
+              exit 0
+            fi
+            echo "Attempt ${attempt}: waiting for GitHub Pages edge propagation..."
+            sleep 5
+          done
+          echo "ERROR: git_sha=${GITHUB_SHA} did not propagate to ${base}/build-manifest.json"
+          exit 1
