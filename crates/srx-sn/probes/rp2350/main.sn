@@ -1,0 +1,27 @@
+pub struct CorePacket {
+    payload: U64,
+    seq: U32,
+    flags: U32,
+}
+
+pub struct RingHeader {
+    capacity: U32,
+    mask: U32,
+    head: U32,
+    tail: U32,
+}
+
+extern fn spsc_pop() -> U64 ! {Io}
+extern fn spsc_push(seq: U32, payload: U64) -> Bool ! {Io}
+extern fn wfe_tick() -> Unit ! {Timer}
+
+pub fn core0_step(seq: U32, payload: U64) -> Bool ! {Io, Timer} {
+    let ok = spsc_push(seq, payload)
+    wfe_tick()
+    ok
+}
+
+pub fn core1_drain(limit: U32) -> U64 ! {Io} {
+    let item = spsc_pop()
+    item
+}

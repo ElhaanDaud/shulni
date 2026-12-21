@@ -1,0 +1,1720 @@
+//! Wave 0 Shulini (`.sn`) lexer, recursive-descent parser, AST, and canonical formatter.
+
+use std::fmt;
+
+/// Source byte span with 1-based line and column coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub line: usize,
+    pub col: usize,
+    pub end_line: usize,
+}
+
+impl Span {
+    pub fn single(line: usize, col: usize) -> Self {
+        Self {
+            line,
+            col,
+            end_line: line,
+        }
+    }
+}
+
+/// Structured compiler diagnostic shared by frontend, IR, C11, and CAS stages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub code: String,
+    pub file: String,
+    pub span: Span,
+    pub fn_name: String,
+    pub message: String,
+    pub fix_kind: FixKind,
+    pub delta: String,
+}
+
+/// Diagnostic remediation class per `specs/sn.md` §5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixKind {
+    Mechanical,
+    SignatureWidening,
+    CapabilityChange,
+    StaleHandle,
+    SplitRequired,
+    PqcUnsafe,
+}
+
+impl FixKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mechanical => "mechanical",
+            Self::SignatureWidening => "signature_widening",
+            Self::CapabilityChange => "capability_change",
+            Self::StaleHandle => "stale_handle",
+            Self::SplitRequired => "split_required",
+            Self::PqcUnsafe => "pqc_unsafe",
+        }
+    }
+
+    pub fn auto_fixable(self) -> bool {
+        matches!(self, Self::Mechanical)
+    }
+
+    pub fn requires_human_approval(self) -> bool {
+        matches!(
+            self,
+            Self::SignatureWidening | Self::CapabilityChange | Self::PqcUnsafe
+        )
+    }
+}
+
+/// Wave 0 declared effect identifiers (`specs/sn.md` §2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Effect {
+    Alloc,
+    BlockFfi,
+    Entropy,
+    Io,
+    PqcKem,
+    PqcSign,
+    Task,
+    Timer,
+}
+
+impl Effect {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "Alloc" => Some(Self::Alloc),
+            "BlockFfi" => Some(Self::BlockFfi),
+            "Entropy" => Some(Self::Entropy),
+            "Io" => Some(Self::Io),
+            "PqcKem" => Some(Self::PqcKem),
+            "PqcSign" => Some(Self::PqcSign),
+            "Task" => Some(Self::Task),
+            "Timer" => Some(Self::Timer),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Alloc => "Alloc",
+            Self::BlockFfi => "BlockFfi",
+            Self::Entropy => "Entropy",
+            Self::Io => "Io",
+            Self::PqcKem => "PqcKem",
+            Self::PqcSign => "PqcSign",
+            Self::Task => "Task",
+            Self::Timer => "Timer",
+        }
+    }
+
+    pub fn is_yielding(self) -> bool {
+        matches!(self, Self::Io | Self::Timer | Self::Task | Self::BlockFfi)
+    }
+}
+
+/// Surface type syntax.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ty {
+    Named(String),
+    Generic(String, Vec<Ty>),
+    Array(Box<Ty>, usize),
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(n) => f.write_str(n),
+            Self::Generic(n, args) => {
+                write!(f, "{n}<")?;
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{a}")?;
+                }
+                f.write_str(">")
+            }
+            Self::Array(inner, len) => write!(f, "[{inner}; {len}]"),
+        }
+    }
+}
+
+impl Ty {
+    pub fn contains_secret(&self) -> bool {
+        match self {
+            Self::Named(n) => n == "Secret",
+            Self::Generic(n, args) => n == "Secret" || args.iter().any(Self::contains_secret),
+            Self::Array(inner, _) => inner.contains_secret(),
+        }
+    }
+}
+
+/// Function or extern parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Param {
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// Struct field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub name: String,
+    pub ty: Ty,
+}
+
+/// Enum variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variant {
+    pub name: String,
+    pub payload: Option<Ty>,
+}
+
+/// Contract clause (`requires` or `ensures`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Contract {
+    pub is_ensures: bool,
+    pub expr: Expr,
+}
+
+/// Binary operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl BinOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Lt => "<",
+            Self::Le => "<=",
+            Self::Gt => ">",
+            Self::Ge => ">=",
+            Self::And => "&&",
+            Self::Or => "||",
+        }
+    }
+
+    pub fn precedence(self) -> u8 {
+        match self {
+            Self::Or => 1,
+            Self::And => 2,
+            Self::Eq | Self::Ne => 3,
+            Self::Lt | Self::Le | Self::Gt | Self::Ge => 4,
+            Self::Add | Self::Sub => 5,
+            Self::Mul | Self::Div | Self::Rem => 6,
+        }
+    }
+}
+
+/// Unary operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Not,
+    Neg,
+}
+
+impl UnOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Not => "!",
+            Self::Neg => "-",
+        }
+    }
+}
+
+/// Surface statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stmt {
+    Let {
+        name: String,
+        ty: Option<Ty>,
+        value: Expr,
+        span: Span,
+    },
+    Expr(Expr),
+}
+
+/// Surface expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expr {
+    Int(i64, Span),
+    Bool(bool, Span),
+    Str(String, Span),
+    Ident(String, Span),
+    Call {
+        callee: String,
+        args: Vec<Expr>,
+        span: Span,
+    },
+    MethodCall {
+        receiver: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+        span: Span,
+    },
+    Field {
+        target: Box<Expr>,
+        name: String,
+        span: Span,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+        span: Span,
+    },
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+        span: Span,
+    },
+    Bin {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+        span: Span,
+    },
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+        span: Span,
+    },
+    Try(Box<Expr>, Span),
+    If {
+        cond: Box<Expr>,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+        span: Span,
+    },
+    Loop {
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<(String, Expr)>,
+        span: Span,
+    },
+}
+
+impl Expr {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Int(_, s)
+            | Self::Bool(_, s)
+            | Self::Str(_, s)
+            | Self::Ident(_, s)
+            | Self::Call { span: s, .. }
+            | Self::MethodCall { span: s, .. }
+            | Self::Field { span: s, .. }
+            | Self::Index { span: s, .. }
+            | Self::StructLit { span: s, .. }
+            | Self::Bin { span: s, .. }
+            | Self::Unary { span: s, .. }
+            | Self::Try(_, s)
+            | Self::If { span: s, .. }
+            | Self::Loop { span: s, .. }
+            | Self::Match { span: s, .. } => *s,
+        }
+    }
+}
+
+/// Top-level function declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnDecl {
+    pub is_pub: bool,
+    pub is_crypto_leaf: bool,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Ty,
+    pub effects: Option<Vec<Effect>>,
+    pub contracts: Vec<Contract>,
+    pub body: Vec<Stmt>,
+    pub span: Span,
+}
+
+/// Top-level struct declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub span: Span,
+}
+
+/// Top-level enum declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub variants: Vec<Variant>,
+    pub span: Span,
+}
+
+/// Top-level constant declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConstDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub ty: Ty,
+    pub value: Expr,
+    pub span: Span,
+}
+
+/// Top-level `extern fn` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Ty,
+    pub effects: Vec<Effect>,
+    pub span: Span,
+}
+
+/// Parsed `.sn` module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Module {
+    pub file: String,
+    pub structs: Vec<StructDecl>,
+    pub enums: Vec<EnumDecl>,
+    pub consts: Vec<ConstDecl>,
+    pub externs: Vec<ExternDecl>,
+    pub functions: Vec<FnDecl>,
+}
+
+const FORBIDDEN_KEYWORDS: &[&str] = &[
+    "async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TokKind {
+    Ident(String),
+    Int(i64),
+    Str(String),
+    LBrace,
+    RBrace,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Comma,
+    Colon,
+    Semi,
+    Dot,
+    Bang,
+    Question,
+    Arrow,
+    FatArrow,
+    Eq,
+    EqEq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    AndAnd,
+    OrOr,
+    At,
+    Eof,
+}
+
+#[derive(Clone, Debug)]
+struct Tok {
+    kind: TokKind,
+    span: Span,
+}
+
+/// Lexes `src` and returns the total token count (including trailing `Eof`) for Stage 2 parity (`G8`).
+pub fn lex_token_count(file: &str, src: &str) -> Result<usize, Vec<Diagnostic>> {
+    let toks = lex(file, src)?;
+    Ok(toks.len())
+}
+
+fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut col = 1usize;
+    let mut out = Vec::new();
+    let mut errs = Vec::new();
+
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if ch == ' ' || ch == '\t' || ch == '\r' {
+            i += 1;
+            col += 1;
+            continue;
+        }
+        if ch == '\n' {
+            i += 1;
+            line += 1;
+            col = 1;
+            continue;
+        }
+        if ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        let span = Span::single(line, col);
+        let next = if i + 1 < bytes.len() {
+            bytes[i + 1] as char
+        } else {
+            '\0'
+        };
+        let two = match (ch, next) {
+            ('-', '>') => Some(TokKind::Arrow),
+            ('=', '>') => Some(TokKind::FatArrow),
+            ('=', '=') => Some(TokKind::EqEq),
+            ('!', '=') => Some(TokKind::Ne),
+            ('<', '=') => Some(TokKind::Le),
+            ('>', '=') => Some(TokKind::Ge),
+            ('&', '&') => Some(TokKind::AndAnd),
+            ('|', '|') => Some(TokKind::OrOr),
+            _ => None,
+        };
+        if let Some(kind) = two {
+            out.push(Tok { kind, span });
+            i += 2;
+            col += 2;
+            continue;
+        }
+        let one = match ch {
+            '{' => Some(TokKind::LBrace),
+            '}' => Some(TokKind::RBrace),
+            '(' => Some(TokKind::LParen),
+            ')' => Some(TokKind::RParen),
+            '[' => Some(TokKind::LBracket),
+            ']' => Some(TokKind::RBracket),
+            ',' => Some(TokKind::Comma),
+            ':' => Some(TokKind::Colon),
+            ';' => Some(TokKind::Semi),
+            '.' => Some(TokKind::Dot),
+            '!' => Some(TokKind::Bang),
+            '?' => Some(TokKind::Question),
+            '=' => Some(TokKind::Eq),
+            '<' => Some(TokKind::Lt),
+            '>' => Some(TokKind::Gt),
+            '+' => Some(TokKind::Plus),
+            '-' => Some(TokKind::Minus),
+            '*' => Some(TokKind::Star),
+            '/' => Some(TokKind::Slash),
+            '%' => Some(TokKind::Percent),
+            '@' => Some(TokKind::At),
+            _ => None,
+        };
+        if let Some(kind) = one {
+            out.push(Tok { kind, span });
+            i += 1;
+            col += 1;
+            continue;
+        }
+        if ch == '"' {
+            i += 1;
+            col += 1;
+            let mut s = String::new();
+            let mut closed = false;
+            while i < bytes.len() {
+                let c = bytes[i] as char;
+                if c == '"' {
+                    i += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\\' && i + 1 < bytes.len() {
+                    let esc = bytes[i + 1] as char;
+                    let mapped = match esc {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        '\\' => '\\',
+                        '"' => '"',
+                        other => other,
+                    };
+                    s.push(mapped);
+                    i += 2;
+                    col += 2;
+                } else {
+                    if c == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 1;
+                    }
+                    s.push(c);
+                    i += 1;
+                }
+            }
+            if !closed {
+                errs.push(diag(
+                    "LEX_UNTERM_STR",
+                    file,
+                    span,
+                    "",
+                    "Unterminated string literal.",
+                    FixKind::Mechanical,
+                ));
+            } else {
+                out.push(Tok {
+                    kind: TokKind::Str(s),
+                    span,
+                });
+            }
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i] as char).is_ascii_digit() {
+                i += 1;
+                col += 1;
+            }
+            let text = &src[start..i];
+            match text.parse::<i64>() {
+                Ok(n) => out.push(Tok {
+                    kind: TokKind::Int(n),
+                    span,
+                }),
+                Err(_) => errs.push(diag(
+                    "LEX_INT_RANGE",
+                    file,
+                    span,
+                    "",
+                    "Integer literal exceeds i64 range.",
+                    FixKind::Mechanical,
+                )),
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            while i < bytes.len() {
+                let c = bytes[i] as char;
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    i += 1;
+                    col += 1;
+                } else {
+                    break;
+                }
+            }
+            let word = src[start..i].to_owned();
+            if FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
+                errs.push(diag(
+                    "SYN_FORBIDDEN_KW",
+                    file,
+                    span,
+                    "",
+                    &format!("Keyword '{word}' is forbidden in Shulini Wave 0."),
+                    FixKind::Mechanical,
+                ));
+                continue;
+            }
+            out.push(Tok {
+                kind: TokKind::Ident(word),
+                span,
+            });
+            continue;
+        }
+        errs.push(diag(
+            "LEX_BAD_CHAR",
+            file,
+            span,
+            "",
+            &format!("Unexpected character '{ch}'."),
+            FixKind::Mechanical,
+        ));
+        i += 1;
+        col += 1;
+    }
+
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+    out.push(Tok {
+        kind: TokKind::Eof,
+        span: Span::single(line, col),
+    });
+    Ok(out)
+}
+
+fn diag(
+    code: &str,
+    file: &str,
+    span: Span,
+    fn_name: &str,
+    message: &str,
+    fix_kind: FixKind,
+) -> Diagnostic {
+    Diagnostic {
+        code: code.to_owned(),
+        file: file.to_owned(),
+        span,
+        fn_name: fn_name.to_owned(),
+        message: message.to_owned(),
+        fix_kind,
+        delta: String::new(),
+    }
+}
+
+struct Parser<'a> {
+    file: &'a str,
+    toks: Vec<Tok>,
+    pos: usize,
+    allow_struct_lit: bool,
+}
+
+#[allow(clippy::result_large_err)]
+impl<'a> Parser<'a> {
+    fn peek(&self) -> &Tok {
+        let idx = self.pos.min(self.toks.len().saturating_sub(1));
+        &self.toks[idx]
+    }
+
+    fn bump(&mut self) -> Tok {
+        let tok = self.peek().clone();
+        if self.pos < self.toks.len() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn eat_kw(&mut self, kw: &str) -> bool {
+        if let TokKind::Ident(ref s) = self.peek().kind
+            && s == kw
+        {
+            self.bump();
+            return true;
+        }
+        false
+    }
+
+    fn expect_tok(&mut self, want: &TokKind) -> Result<Tok, Diagnostic> {
+        let tok = self.peek().clone();
+        if &tok.kind == want {
+            Ok(self.bump())
+        } else {
+            Err(diag(
+                "SYN_EXPECTED",
+                self.file,
+                tok.span,
+                "",
+                &format!("Expected {want:?}, found {:?}.", tok.kind),
+                FixKind::Mechanical,
+            ))
+        }
+    }
+
+    fn expect_ident(&mut self) -> Result<(String, Span), Diagnostic> {
+        let tok = self.bump();
+        match tok.kind {
+            TokKind::Ident(s) => Ok((s, tok.span)),
+            other => Err(diag(
+                "SYN_IDENT",
+                self.file,
+                tok.span,
+                "",
+                &format!("Expected identifier, found {other:?}."),
+                FixKind::Mechanical,
+            )),
+        }
+    }
+
+    fn parse_module(&mut self) -> Result<Module, Vec<Diagnostic>> {
+        let mut m = Module {
+            file: self.file.to_owned(),
+            ..Module::default()
+        };
+        let mut errs = Vec::new();
+        while !matches!(self.peek().kind, TokKind::Eof) {
+            let mut is_crypto_leaf = false;
+            if matches!(self.peek().kind, TokKind::At) {
+                let at_span = self.bump().span;
+                match self.expect_ident() {
+                    Ok((attr, _)) if attr == "crypto_leaf" => is_crypto_leaf = true,
+                    Ok((attr, _)) => errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        at_span,
+                        "",
+                        &format!("Unknown attribute '@{attr}'."),
+                        FixKind::Mechanical,
+                    )),
+                    Err(e) => errs.push(e),
+                }
+            }
+            let is_pub = self.eat_kw("pub");
+            if self.eat_kw("fn") {
+                match self.parse_fn(is_pub, is_crypto_leaf) {
+                    Ok(f) => m.functions.push(f),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else if self.eat_kw("struct") {
+                match self.parse_struct(is_pub) {
+                    Ok(s) => m.structs.push(s),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else if self.eat_kw("enum") {
+                match self.parse_enum(is_pub) {
+                    Ok(en) => m.enums.push(en),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else if self.eat_kw("const") {
+                match self.parse_const(is_pub) {
+                    Ok(c) => m.consts.push(c),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else if self.eat_kw("extern") {
+                match self.parse_extern() {
+                    Ok(ex) => m.externs.push(ex),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else {
+                let tok = self.bump();
+                errs.push(diag(
+                    "SYN_ITEM",
+                    self.file,
+                    tok.span,
+                    "",
+                    &format!("Expected top-level item, found {:?}.", tok.kind),
+                    FixKind::Mechanical,
+                ));
+            }
+        }
+        if errs.is_empty() { Ok(m) } else { Err(errs) }
+    }
+
+    fn sync_item(&mut self) {
+        while !matches!(self.peek().kind, TokKind::Eof) {
+            if let TokKind::Ident(ref s) = self.peek().kind
+                && matches!(
+                    s.as_str(),
+                    "pub" | "fn" | "struct" | "enum" | "const" | "extern"
+                )
+            {
+                break;
+            }
+            self.bump();
+        }
+    }
+
+    fn parse_params(&mut self) -> Result<Vec<Param>, Diagnostic> {
+        self.expect_tok(&TokKind::LParen)?;
+        let mut params = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RParen | TokKind::Eof) {
+            let (name, _) = self.expect_ident()?;
+            self.expect_tok(&TokKind::Colon)?;
+            let ty = self.parse_ty()?;
+            params.push(Param { name, ty });
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect_tok(&TokKind::RParen)?;
+        Ok(params)
+    }
+
+    fn parse_ty(&mut self) -> Result<Ty, Diagnostic> {
+        if matches!(self.peek().kind, TokKind::LBracket) {
+            self.bump();
+            let inner = self.parse_ty()?;
+            self.expect_tok(&TokKind::Semi)?;
+            let tok = self.bump();
+            let len = match tok.kind {
+                TokKind::Int(n) if n >= 0 => usize::try_from(n).unwrap_or(0),
+                _ => {
+                    return Err(diag(
+                        "SYN_ARRAY_LEN",
+                        self.file,
+                        tok.span,
+                        "",
+                        "Expected non-negative integer array length.",
+                        FixKind::Mechanical,
+                    ));
+                }
+            };
+            self.expect_tok(&TokKind::RBracket)?;
+            return Ok(Ty::Array(Box::new(inner), len));
+        }
+        let (name, _) = self.expect_ident()?;
+        if matches!(self.peek().kind, TokKind::Lt) {
+            self.bump();
+            let mut args = Vec::new();
+            while !matches!(self.peek().kind, TokKind::Gt | TokKind::Eof) {
+                args.push(self.parse_ty()?);
+                if !matches!(self.peek().kind, TokKind::Comma) {
+                    break;
+                }
+                self.bump();
+            }
+            self.expect_tok(&TokKind::Gt)?;
+            Ok(Ty::Generic(name, args))
+        } else {
+            Ok(Ty::Named(name))
+        }
+    }
+
+    fn parse_effect_row(&mut self) -> Result<Vec<Effect>, Diagnostic> {
+        self.expect_tok(&TokKind::Bang)?;
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut effects = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let (name, span) = self.expect_ident()?;
+            let Some(eff) = Effect::parse(&name) else {
+                return Err(diag(
+                    "SYN_EFFECT",
+                    self.file,
+                    span,
+                    "",
+                    &format!("Unknown effect '{name}'."),
+                    FixKind::CapabilityChange,
+                ));
+            };
+            if !effects.contains(&eff) {
+                effects.push(eff);
+            }
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect_tok(&TokKind::RBrace)?;
+        effects.sort();
+        Ok(effects)
+    }
+
+    fn parse_fn(&mut self, is_pub: bool, is_crypto_leaf: bool) -> Result<FnDecl, Diagnostic> {
+        let (name, start) = self.expect_ident()?;
+        let params = self.parse_params()?;
+        let ret_ty = if matches!(self.peek().kind, TokKind::Arrow) {
+            self.bump();
+            self.parse_ty()?
+        } else {
+            Ty::Named("Unit".to_owned())
+        };
+        let effects = if matches!(self.peek().kind, TokKind::Bang) {
+            Some(self.parse_effect_row()?)
+        } else {
+            None
+        };
+        let mut contracts = Vec::new();
+        loop {
+            if self.eat_kw("requires") {
+                contracts.push(Contract {
+                    is_ensures: false,
+                    expr: self.parse_expr(0)?,
+                });
+            } else if self.eat_kw("ensures") {
+                contracts.push(Contract {
+                    is_ensures: true,
+                    expr: self.parse_expr(0)?,
+                });
+            } else {
+                break;
+            }
+        }
+        let (body, end_line) = self.parse_block()?;
+        Ok(FnDecl {
+            is_pub,
+            is_crypto_leaf,
+            name,
+            params,
+            ret_ty,
+            effects,
+            contracts,
+            body,
+            span: Span {
+                line: start.line,
+                col: start.col,
+                end_line,
+            },
+        })
+    }
+
+    fn parse_extern(&mut self) -> Result<ExternDecl, Diagnostic> {
+        if !self.eat_kw("fn") {
+            let tok = self.peek().clone();
+            return Err(diag(
+                "SYN_EXTERN",
+                self.file,
+                tok.span,
+                "",
+                "Expected 'fn' after 'extern'.",
+                FixKind::Mechanical,
+            ));
+        }
+        let (name, span) = self.expect_ident()?;
+        let params = self.parse_params()?;
+        let ret_ty = if matches!(self.peek().kind, TokKind::Arrow) {
+            self.bump();
+            self.parse_ty()?
+        } else {
+            Ty::Named("Unit".to_owned())
+        };
+        let effects = if matches!(self.peek().kind, TokKind::Bang) {
+            self.parse_effect_row()?
+        } else {
+            Vec::new()
+        };
+        if matches!(self.peek().kind, TokKind::Semi) {
+            self.bump();
+        }
+        Ok(ExternDecl {
+            name,
+            params,
+            ret_ty,
+            effects,
+            span,
+        })
+    }
+
+    fn parse_struct(&mut self, is_pub: bool) -> Result<StructDecl, Diagnostic> {
+        let (name, start) = self.expect_ident()?;
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut fields = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let (fname, _) = self.expect_ident()?;
+            self.expect_tok(&TokKind::Colon)?;
+            let ty = self.parse_ty()?;
+            fields.push(Field { name: fname, ty });
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        let end = self.expect_tok(&TokKind::RBrace)?;
+        Ok(StructDecl {
+            is_pub,
+            name,
+            fields,
+            span: Span {
+                line: start.line,
+                col: start.col,
+                end_line: end.span.line,
+            },
+        })
+    }
+
+    fn parse_enum(&mut self, is_pub: bool) -> Result<EnumDecl, Diagnostic> {
+        let (name, start) = self.expect_ident()?;
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut variants = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let (vname, _) = self.expect_ident()?;
+            let payload = if matches!(self.peek().kind, TokKind::LParen) {
+                self.bump();
+                let ty = self.parse_ty()?;
+                self.expect_tok(&TokKind::RParen)?;
+                Some(ty)
+            } else {
+                None
+            };
+            variants.push(Variant {
+                name: vname,
+                payload,
+            });
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        let end = self.expect_tok(&TokKind::RBrace)?;
+        Ok(EnumDecl {
+            is_pub,
+            name,
+            variants,
+            span: Span {
+                line: start.line,
+                col: start.col,
+                end_line: end.span.line,
+            },
+        })
+    }
+
+    fn parse_const(&mut self, is_pub: bool) -> Result<ConstDecl, Diagnostic> {
+        let (name, start) = self.expect_ident()?;
+        self.expect_tok(&TokKind::Colon)?;
+        let ty = self.parse_ty()?;
+        self.expect_tok(&TokKind::Eq)?;
+        let value = self.parse_expr(0)?;
+        if matches!(self.peek().kind, TokKind::Semi) {
+            self.bump();
+        }
+        let end_line = value.span().end_line;
+        Ok(ConstDecl {
+            is_pub,
+            name,
+            ty,
+            value,
+            span: Span {
+                line: start.line,
+                col: start.col,
+                end_line,
+            },
+        })
+    }
+
+    fn parse_block(&mut self) -> Result<(Vec<Stmt>, usize), Diagnostic> {
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut stmts = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            if self.eat_kw("let") {
+                let (name, span) = self.expect_ident()?;
+                let ty = if matches!(self.peek().kind, TokKind::Colon) {
+                    self.bump();
+                    Some(self.parse_ty()?)
+                } else {
+                    None
+                };
+                self.expect_tok(&TokKind::Eq)?;
+                let value = self.parse_expr(0)?;
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::Let {
+                    name,
+                    ty,
+                    value,
+                    span,
+                });
+            } else {
+                let expr = self.parse_expr(0)?;
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::Expr(expr));
+            }
+        }
+        let end = self.expect_tok(&TokKind::RBrace)?;
+        Ok((stmts, end.span.line))
+    }
+
+    fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            let (op, prec) = match self.peek().kind {
+                TokKind::OrOr => (BinOp::Or, 1),
+                TokKind::AndAnd => (BinOp::And, 2),
+                TokKind::EqEq => (BinOp::Eq, 3),
+                TokKind::Ne => (BinOp::Ne, 3),
+                TokKind::Lt => (BinOp::Lt, 4),
+                TokKind::Le => (BinOp::Le, 4),
+                TokKind::Gt => (BinOp::Gt, 4),
+                TokKind::Ge => (BinOp::Ge, 4),
+                TokKind::Plus => (BinOp::Add, 5),
+                TokKind::Minus => (BinOp::Sub, 5),
+                TokKind::Star => (BinOp::Mul, 6),
+                TokKind::Slash => (BinOp::Div, 6),
+                TokKind::Percent => (BinOp::Rem, 6),
+                _ => break,
+            };
+            if prec < min_prec {
+                break;
+            }
+            let span = self.bump().span;
+            let rhs = self.parse_expr(prec + 1)?;
+            lhs = Expr::Bin {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                span,
+            };
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+        match self.peek().kind {
+            TokKind::Bang => {
+                let span = self.bump().span;
+                let expr = self.parse_unary()?;
+                Ok(Expr::Unary {
+                    op: UnOp::Not,
+                    expr: Box::new(expr),
+                    span,
+                })
+            }
+            TokKind::Minus => {
+                let span = self.bump().span;
+                let expr = self.parse_unary()?;
+                Ok(Expr::Unary {
+                    op: UnOp::Neg,
+                    expr: Box::new(expr),
+                    span,
+                })
+            }
+            _ => self.parse_postfix(),
+        }
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
+        let mut expr = self.parse_primary()?;
+        loop {
+            match self.peek().kind {
+                TokKind::Question => {
+                    let s = self.bump().span;
+                    expr = Expr::Try(Box::new(expr), s);
+                }
+                TokKind::Dot => {
+                    let s = self.bump().span;
+                    let (name, _) = self.expect_ident()?;
+                    if matches!(self.peek().kind, TokKind::LParen) {
+                        let args = self.parse_args()?;
+                        expr = Expr::MethodCall {
+                            receiver: Box::new(expr),
+                            method: name,
+                            args,
+                            span: s,
+                        };
+                    } else {
+                        expr = Expr::Field {
+                            target: Box::new(expr),
+                            name,
+                            span: s,
+                        };
+                    }
+                }
+                TokKind::LBracket => {
+                    let s = self.bump().span;
+                    let prev_allow = self.allow_struct_lit;
+                    self.allow_struct_lit = true;
+                    let idx_res = self.parse_expr(0);
+                    self.allow_struct_lit = prev_allow;
+                    let idx = idx_res?;
+                    self.expect_tok(&TokKind::RBracket)?;
+                    expr = Expr::Index {
+                        target: Box::new(expr),
+                        index: Box::new(idx),
+                        span: s,
+                    };
+                }
+                _ => break,
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_args(&mut self) -> Result<Vec<Expr>, Diagnostic> {
+        self.expect_tok(&TokKind::LParen)?;
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = true;
+        let mut args = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RParen | TokKind::Eof) {
+            let arg = match self.parse_expr(0) {
+                Ok(a) => a,
+                Err(e) => {
+                    self.allow_struct_lit = prev_allow;
+                    return Err(e);
+                }
+            };
+            args.push(arg);
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.allow_struct_lit = prev_allow;
+        self.expect_tok(&TokKind::RParen)?;
+        Ok(args)
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
+        let tok = self.bump();
+        match tok.kind {
+            TokKind::Int(n) => Ok(Expr::Int(n, tok.span)),
+            TokKind::Str(s) => Ok(Expr::Str(s, tok.span)),
+            TokKind::LParen => {
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let inner_res = self.parse_expr(0);
+                self.allow_struct_lit = prev_allow;
+                let inner = inner_res?;
+                self.expect_tok(&TokKind::RParen)?;
+                Ok(inner)
+            }
+            TokKind::Ident(name) if name == "true" => Ok(Expr::Bool(true, tok.span)),
+            TokKind::Ident(name) if name == "false" => Ok(Expr::Bool(false, tok.span)),
+            TokKind::Ident(name) if name == "if" => {
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = false;
+                let cond_res = self.parse_expr(0);
+                self.allow_struct_lit = prev_allow;
+                let cond = cond_res?;
+                let (then_body, _) = self.parse_block()?;
+                let else_body = if self.eat_kw("else") {
+                    self.parse_block()?.0
+                } else {
+                    Vec::new()
+                };
+                Ok(Expr::If {
+                    cond: Box::new(cond),
+                    then_body,
+                    else_body,
+                    span: tok.span,
+                })
+            }
+            TokKind::Ident(name) if name == "loop" => {
+                let (body, _) = self.parse_block()?;
+                Ok(Expr::Loop {
+                    body,
+                    span: tok.span,
+                })
+            }
+            TokKind::Ident(name) if name == "match" => {
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = false;
+                let scrutinee_res = self.parse_expr(0);
+                self.allow_struct_lit = prev_allow;
+                let scrutinee = scrutinee_res?;
+                self.expect_tok(&TokKind::LBrace)?;
+                let mut arms = Vec::new();
+                while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+                    let pat_tok = self.bump();
+                    let pat = match pat_tok.kind {
+                        TokKind::Ident(s) => s,
+                        TokKind::Int(n) => n.to_string(),
+                        other => {
+                            return Err(diag(
+                                "SYN_PATTERN",
+                                self.file,
+                                pat_tok.span,
+                                "",
+                                &format!(
+                                    "Expected match pattern identifier or integer literal, found {other:?}."
+                                ),
+                                FixKind::Mechanical,
+                            ));
+                        }
+                    };
+                    self.expect_tok(&TokKind::FatArrow)?;
+                    let val = self.parse_expr(0)?;
+                    arms.push((pat, val));
+                    if !matches!(self.peek().kind, TokKind::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                self.expect_tok(&TokKind::RBrace)?;
+                Ok(Expr::Match {
+                    scrutinee: Box::new(scrutinee),
+                    arms,
+                    span: tok.span,
+                })
+            }
+            TokKind::Ident(name) => {
+                if matches!(self.peek().kind, TokKind::LParen) {
+                    let args = self.parse_args()?;
+                    Ok(Expr::Call {
+                        callee: name,
+                        args,
+                        span: tok.span,
+                    })
+                } else if self.allow_struct_lit
+                    && matches!(self.peek().kind, TokKind::LBrace)
+                    && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    self.bump();
+                    let mut fields = Vec::new();
+                    while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+                        let (fname, _) = self.expect_ident()?;
+                        self.expect_tok(&TokKind::Colon)?;
+                        let fval = self.parse_expr(0)?;
+                        fields.push((fname, fval));
+                        if !matches!(self.peek().kind, TokKind::Comma) {
+                            break;
+                        }
+                        self.bump();
+                    }
+                    self.expect_tok(&TokKind::RBrace)?;
+                    Ok(Expr::StructLit {
+                        name,
+                        fields,
+                        span: tok.span,
+                    })
+                } else {
+                    Ok(Expr::Ident(name, tok.span))
+                }
+            }
+            other => Err(diag(
+                "SYN_EXPR",
+                self.file,
+                tok.span,
+                "",
+                &format!("Expected expression, found {other:?}."),
+                FixKind::Mechanical,
+            )),
+        }
+    }
+}
+
+/// Parses `.sn` source into an AST module.
+pub fn parse_module(file: &str, src: &str) -> Result<Module, Vec<Diagnostic>> {
+    let toks = lex(file, src)?;
+    let mut parser = Parser {
+        file,
+        toks,
+        pos: 0,
+        allow_struct_lit: true,
+    };
+    parser.parse_module()
+}
+
+/// Formats a parsed module into canonical `.sn` text (4-space indent, LF, sorted effects).
+pub fn format_module(m: &Module) -> String {
+    let mut out = String::new();
+    for s in &m.structs {
+        if s.is_pub {
+            out.push_str("pub ");
+        }
+        out.push_str("struct ");
+        out.push_str(&s.name);
+        out.push_str(" {\n");
+        for f in &s.fields {
+            out.push_str("    ");
+            out.push_str(&f.name);
+            out.push_str(": ");
+            out.push_str(&f.ty.to_string());
+            out.push_str(",\n");
+        }
+        out.push_str("}\n\n");
+    }
+    for e in &m.enums {
+        if e.is_pub {
+            out.push_str("pub ");
+        }
+        out.push_str("enum ");
+        out.push_str(&e.name);
+        out.push_str(" {\n");
+        for v in &e.variants {
+            out.push_str("    ");
+            out.push_str(&v.name);
+            if let Some(ref ty) = v.payload {
+                out.push('(');
+                out.push_str(&ty.to_string());
+                out.push(')');
+            }
+            out.push_str(",\n");
+        }
+        out.push_str("}\n\n");
+    }
+    for c in &m.consts {
+        if c.is_pub {
+            out.push_str("pub ");
+        }
+        out.push_str("const ");
+        out.push_str(&c.name);
+        out.push_str(": ");
+        out.push_str(&c.ty.to_string());
+        out.push_str(" = ");
+        fmt_expr(&c.value, &mut out, 0);
+        out.push_str("\n\n");
+    }
+    for ex in &m.externs {
+        out.push_str("extern fn ");
+        out.push_str(&ex.name);
+        fmt_params(&ex.params, &mut out);
+        out.push_str(" -> ");
+        out.push_str(&ex.ret_ty.to_string());
+        if !ex.effects.is_empty() {
+            fmt_effects(&ex.effects, &mut out);
+        }
+        out.push_str("\n\n");
+    }
+    for f in &m.functions {
+        if f.is_crypto_leaf {
+            out.push_str("@crypto_leaf\n");
+        }
+        if f.is_pub {
+            out.push_str("pub ");
+        }
+        out.push_str("fn ");
+        out.push_str(&f.name);
+        fmt_params(&f.params, &mut out);
+        out.push_str(" -> ");
+        out.push_str(&f.ret_ty.to_string());
+        if let Some(ref effs) = f.effects {
+            fmt_effects(effs, &mut out);
+        }
+        for c in &f.contracts {
+            out.push_str(if c.is_ensures {
+                " ensures "
+            } else {
+                " requires "
+            });
+            fmt_expr(&c.expr, &mut out, 0);
+        }
+        out.push_str(" {\n");
+        fmt_stmts(&f.body, &mut out, 1);
+        out.push_str("}\n\n");
+    }
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn fmt_params(params: &[Param], out: &mut String) {
+    out.push('(');
+    for (i, p) in params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&p.name);
+        out.push_str(": ");
+        out.push_str(&p.ty.to_string());
+    }
+    out.push(')');
+}
+
+fn fmt_effects(effs: &[Effect], out: &mut String) {
+    let mut sorted = effs.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    out.push_str(" ! {");
+    for (i, e) in sorted.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(e.as_str());
+    }
+    out.push('}');
+}
+
+fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
+    for st in stmts {
+        for _ in 0..indent {
+            out.push_str("    ");
+        }
+        match st {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                out.push_str("let ");
+                out.push_str(name);
+                if let Some(t) = ty {
+                    out.push_str(": ");
+                    out.push_str(&t.to_string());
+                }
+                out.push_str(" = ");
+                fmt_expr(value, out, indent);
+                out.push('\n');
+            }
+            Stmt::Expr(e) => {
+                fmt_expr(e, out, indent);
+                out.push('\n');
+            }
+        }
+    }
+}
+
+fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
+    match expr {
+        Expr::Int(n, _) => out.push_str(&n.to_string()),
+        Expr::Bool(b, _) => out.push_str(if *b { "true" } else { "false" }),
+        Expr::Str(s, _) => {
+            out.push('"');
+            for ch in s.chars() {
+                match ch {
+                    '\n' => out.push_str("\\n"),
+                    '\t' => out.push_str("\\t"),
+                    '\r' => out.push_str("\\r"),
+                    '\\' => out.push_str("\\\\"),
+                    '"' => out.push_str("\\\""),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+        Expr::Ident(n, _) => out.push_str(n),
+        Expr::Call { callee, args, .. } => {
+            out.push_str(callee);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                fmt_expr(a, out, indent);
+            }
+            out.push(')');
+        }
+        Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            fmt_expr(receiver, out, indent);
+            out.push('.');
+            out.push_str(method);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                fmt_expr(a, out, indent);
+            }
+            out.push(')');
+        }
+        Expr::Field { target, name, .. } => {
+            fmt_expr(target, out, indent);
+            out.push('.');
+            out.push_str(name);
+        }
+        Expr::Index { target, index, .. } => {
+            fmt_expr(target, out, indent);
+            out.push('[');
+            fmt_expr(index, out, indent);
+            out.push(']');
+        }
+        Expr::StructLit { name, fields, .. } => {
+            out.push_str(name);
+            out.push_str(" { ");
+            for (i, (k, v)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(k);
+                out.push_str(": ");
+                fmt_expr(v, out, indent);
+            }
+            out.push_str(" }");
+        }
+        Expr::Bin { op, lhs, rhs, .. } => {
+            let wrap_lhs = matches!(lhs.as_ref(), Expr::Bin { op: lop, .. } if lop.precedence() < op.precedence());
+            if wrap_lhs {
+                out.push('(');
+            }
+            fmt_expr(lhs, out, indent);
+            if wrap_lhs {
+                out.push(')');
+            }
+            out.push(' ');
+            out.push_str(op.as_str());
+            out.push(' ');
+            let wrap_rhs = matches!(
+                rhs.as_ref(),
+                Expr::Bin { op: rop, .. }
+                    if rop.precedence() < op.precedence()
+                        || (rop.precedence() == op.precedence()
+                            && matches!(op, BinOp::Sub | BinOp::Div | BinOp::Rem))
+            );
+            if wrap_rhs {
+                out.push('(');
+            }
+            fmt_expr(rhs, out, indent);
+            if wrap_rhs {
+                out.push(')');
+            }
+        }
+        Expr::Unary { op, expr, .. } => {
+            out.push_str(op.as_str());
+            let wrap = matches!(expr.as_ref(), Expr::Bin { .. });
+            if wrap {
+                out.push('(');
+            }
+            fmt_expr(expr, out, indent);
+            if wrap {
+                out.push(')');
+            }
+        }
+        Expr::Try(inner, _) => {
+            fmt_expr(inner, out, indent);
+            out.push('?');
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            out.push_str("if ");
+            fmt_expr(cond, out, indent);
+            out.push_str(" {\n");
+            fmt_stmts(then_body, out, indent + 1);
+            for _ in 0..indent {
+                out.push_str("    ");
+            }
+            out.push('}');
+            if !else_body.is_empty() {
+                out.push_str(" else {\n");
+                fmt_stmts(else_body, out, indent + 1);
+                for _ in 0..indent {
+                    out.push_str("    ");
+                }
+                out.push('}');
+            }
+        }
+        Expr::Loop { body, .. } => {
+            out.push_str("loop {\n");
+            fmt_stmts(body, out, indent + 1);
+            for _ in 0..indent {
+                out.push_str("    ");
+            }
+            out.push('}');
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            out.push_str("match ");
+            fmt_expr(scrutinee, out, indent);
+            out.push_str(" {\n");
+            for (pat, val) in arms {
+                for _ in 0..=indent {
+                    out.push_str("    ");
+                }
+                out.push_str(pat);
+                out.push_str(" => ");
+                fmt_expr(val, out, indent + 1);
+                out.push_str(",\n");
+            }
+            for _ in 0..indent {
+                out.push_str("    ");
+            }
+            out.push('}');
+        }
+    }
+}

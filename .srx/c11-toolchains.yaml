@@ -1,0 +1,53 @@
+# Pinned Stage 1 ISO C11 toolchain manifest (OQ-1, specs/sn.md §7).
+# Replace "unpinned-host-dev" with CI-pinned SHA-256 binary digests when locking runners.
+
+schema_version: 1
+
+targets:
+  - target: "aarch64-apple-darwin"
+    cc: "clang"
+    version_min: "17.0"
+    flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
+    sanitizers: ["undefined", "address", "thread"]
+    objdump: "llvm-objdump"
+    sha256: "unpinned-host-dev"
+
+  - target: "x86_64-unknown-linux-gnu"
+    cc: "clang"
+    version_min: "19.0"
+    flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
+    sanitizers: ["undefined", "address", "thread", "memory"]
+    objdump: "objdump"
+    sha256: "unpinned-host-dev"
+
+  - target: "aarch64-unknown-linux-gnu"
+    cc: "gcc"
+    version_min: "14.0"
+    flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
+    sanitizers: ["undefined", "address", "thread"]
+    objdump: "objdump"
+    sha256: "unpinned-host-dev"
+
+  - target: "x86_64-pc-windows-msvc"
+    cc: "cl"
+    version_min: "19.40"
+    flags: ["/std:c11", "/W4", "/WX", "/permissive-", "/fp:strict"]
+    sanitizers: []
+    objdump: "dumpbin"
+    sha256: "unpinned-host-dev"
+
+  - target: "thumbv8m.main-none-eabi"
+    cc: "arm-none-eabi-gcc"
+    version_min: "14.2"
+    flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffreestanding", "-fstack-usage"]
+    sanitizers: []
+    objdump: "arm-none-eabi-objdump"
+    sha256: "unpinned-host-dev"
+
+  - target: "riscv32imac-unknown-none-elf"
+    cc: "riscv32-unknown-elf-gcc"
+    version_min: "14.2"
+    flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffreestanding", "-fstack-usage"]
+    sanitizers: []
+    objdump: "riscv32-unknown-elf-objdump"
+    sha256: "unpinned-host-dev"

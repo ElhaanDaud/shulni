@@ -1,0 +1,325 @@
+//! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
+
+use srx_sn::{c11, cas, check_source, frontend};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+fn print_usage() {
+    eprintln!("Usage: srx-sn <fmt|check|emit-c11|cas-index|cas-patch|map-trap> [args...]");
+}
+
+fn run() -> Result<(), (u8, String)> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let Some(cmd) = args.first().map(String::as_str) else {
+        print_usage();
+        return Err((3, "Missing subcommand.".to_owned()));
+    };
+    if matches!(cmd, "-h" | "--help" | "help") {
+        print_usage();
+        return Ok(());
+    }
+    let rest = &args[1..];
+    match cmd {
+        "fmt" => cmd_fmt(rest),
+        "check" => cmd_check(rest),
+        "emit-c11" => cmd_emit_c11(rest),
+        "cas-index" => cmd_cas_index(rest),
+        "cas-patch" => cmd_cas_patch(rest),
+        "map-trap" => cmd_map_trap(rest),
+        other => Err((3, format!("Unknown subcommand '{other}'."))),
+    }
+}
+
+fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
+    let mut check_only = false;
+    let mut paths = Vec::new();
+    for a in args {
+        if a == "--check" {
+            check_only = true;
+        } else {
+            paths.push(PathBuf::from(a));
+        }
+    }
+    if paths.is_empty() {
+        return Err((3, "fmt requires at least one .sn path.".to_owned()));
+    }
+    for path in paths {
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let ast = frontend::parse_module(&path.display().to_string(), &src).map_err(|errs| {
+            for d in &errs {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file, d.span.line, d.span.col, d.code, d.message
+                );
+            }
+            (1, "Parse failed.".to_owned())
+        })?;
+        let formatted = frontend::format_module(&ast);
+        if check_only {
+            if formatted != src {
+                return Err((1, format!("Unformatted file: {}", path.display())));
+            }
+        } else if formatted != src {
+            fs::write(&path, formatted)
+                .map_err(|e| (3, format!("Failed writing '{}': {e}", path.display())))?;
+        }
+    }
+    Ok(())
+}
+
+fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
+    let mut json = false;
+    let mut paths = Vec::new();
+    for a in args {
+        if a == "--json" {
+            json = true;
+        } else {
+            paths.push(PathBuf::from(a));
+        }
+    }
+    if paths.is_empty() {
+        return Err((3, "check requires at least one .sn path.".to_owned()));
+    }
+    for path in paths {
+        let start = Instant::now();
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        if let Err(errs) = check_source(&path.display().to_string(), &src) {
+            let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+            for (i, d) in errs.iter().enumerate() {
+                if json {
+                    println!(
+                        "{}",
+                        cas::format_diagnostic_jsonl(d, 0, &format!("@fn:{i}"), ms)
+                    );
+                } else {
+                    eprintln!(
+                        "{}:{}:{}: [{}] {}",
+                        d.file, d.span.line, d.span.col, d.code, d.message
+                    );
+                }
+            }
+            return Err((1, format!("Check failed with {} error(s).", errs.len())));
+        }
+    }
+    Ok(())
+}
+
+fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut abi_dir: Option<PathBuf> = None;
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" => {
+                i += 1;
+                out_dir = args.get(i).map(PathBuf::from);
+            }
+            "--abi-dir" => {
+                i += 1;
+                abi_dir = args.get(i).map(PathBuf::from);
+            }
+            p => paths.push(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    let Some(out_dir) = out_dir else {
+        return Err((3, "emit-c11 requires --out-dir <dir>.".to_owned()));
+    };
+    let Some(abi_dir) = abi_dir else {
+        return Err((3, "emit-c11 requires --abi-dir <dir>.".to_owned()));
+    };
+    for path in paths {
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let module = check_source(&path.display().to_string(), &src)
+            .map_err(|_| (1, "Check failed before C11 emit.".to_owned()))?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("module");
+        let artifacts =
+            c11::emit_c11(&module, stem).map_err(|_| (1, "C11 emission rejected.".to_owned()))?;
+        c11::write_artifacts(&artifacts, &out_dir, &abi_dir, stem).map_err(|e| (3, e))?;
+    }
+    Ok(())
+}
+
+fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
+    let mut cache_dir = PathBuf::from("target/sn-cache");
+    let mut epoch = 0u64;
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cache-dir" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    cache_dir = PathBuf::from(p);
+                }
+            }
+            "--epoch" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    epoch = v
+                        .parse::<u64>()
+                        .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                }
+            }
+            p => paths.push(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    for path in paths {
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let module = check_source(&path.display().to_string(), &src)
+            .map_err(|_| (1, "Check failed before indexing.".to_owned()))?;
+        let sidecar = cas::build_sidecar(&module, epoch);
+        cas::write_sidecar(&cache_dir, &sidecar, cas::MAX_CACHE_BYTES).map_err(|e| (3, e))?;
+    }
+    Ok(())
+}
+
+fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
+    let mut target: Option<PathBuf> = None;
+    let mut handle: Option<String> = None;
+    let mut patch_file: Option<PathBuf> = None;
+    let mut epoch = 0u64;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--target" => {
+                i += 1;
+                target = args.get(i).map(PathBuf::from);
+            }
+            "--handle" => {
+                i += 1;
+                handle = args.get(i).cloned();
+            }
+            "--patch-file" => {
+                i += 1;
+                patch_file = args.get(i).map(PathBuf::from);
+            }
+            "--epoch" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    epoch = v
+                        .parse::<u64>()
+                        .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                }
+            }
+            "--cache-dir" => {
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let Some(target) = target else {
+        return Err((3, "cas-patch requires --target <file>.".to_owned()));
+    };
+    let Some(handle) = handle else {
+        return Err((3, "cas-patch requires --handle <@fn:k>.".to_owned()));
+    };
+    let Some(patch_file) = patch_file else {
+        return Err((3, "cas-patch requires --patch-file <path>.".to_owned()));
+    };
+    let src = fs::read_to_string(&target).map_err(|e| {
+        (
+            3,
+            format!("Failed reading target '{}': {e}", target.display()),
+        )
+    })?;
+    let module = check_source(&target.display().to_string(), &src)
+        .map_err(|_| (1, "Target check failed.".to_owned()))?;
+    let sidecar = cas::build_sidecar(&module, epoch);
+    let Some(lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
+        return Err((2, format!("Handle '{handle}' not found.")));
+    };
+    let new_content = fs::read_to_string(&patch_file).map_err(|e| {
+        (
+            3,
+            format!("Failed reading patch '{}': {e}", patch_file.display()),
+        )
+    })?;
+    let op = cas::PatchOp {
+        target_file: Path::new(&target).to_path_buf(),
+        handle,
+        expect_body_hash: lease.body_hash.clone(),
+        expect_sig_hash: lease.sig_hash.clone(),
+        expect_file_hash: sidecar.file_hash.clone(),
+        new_content,
+    };
+    cas::apply_batch_patch(&sidecar, &[op]).map_err(|err| match err {
+        cas::CasError::StaleHandle(m) | cas::CasError::SplitRequired(m) => (2, m),
+        cas::CasError::Io(m) => (3, m),
+    })
+}
+
+fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
+    let mut map_path: Option<PathBuf> = None;
+    let mut symbol: Option<String> = None;
+    let mut line: Option<u32> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--map" => {
+                i += 1;
+                map_path = args.get(i).map(PathBuf::from);
+            }
+            "--symbol" => {
+                i += 1;
+                symbol = args.get(i).cloned();
+            }
+            "--line" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "map-trap --line requires a positive integer.".to_owned()));
+                };
+                line = Some(
+                    val.parse::<u32>()
+                        .map_err(|e| (3, format!("Bad --line value '{val}': {e}")))?,
+                );
+            }
+            other => {
+                return Err((3, format!("Unknown map-trap argument '{other}'.")));
+            }
+        }
+        i += 1;
+    }
+    let Some(map_path) = map_path else {
+        return Err((3, "map-trap requires --map <path.map.yaml>.".to_owned()));
+    };
+    let yaml = fs::read_to_string(&map_path)
+        .map_err(|e| (3, format!("Failed reading '{}': {e}", map_path.display())))?;
+    c11::scrub_source_map_for_diagnostics(&yaml).map_err(|e| (1, e))?;
+    let entry = match (symbol.as_deref(), line) {
+        (Some(sym), None) => c11::lookup_trap_by_c_symbol(&yaml, sym).map_err(|e| (1, e))?,
+        (None, Some(c_line)) => c11::lookup_trap_by_c_line(&yaml, c_line).map_err(|e| (1, e))?,
+        _ => {
+            return Err((
+                3,
+                "map-trap requires exactly one of --symbol <c_symbol> or --line <u32>.".to_owned(),
+            ));
+        }
+    };
+    let report = c11::format_trap_report(&entry).map_err(|e| (1, e))?;
+    println!("{report}");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err((code, msg)) => {
+            eprintln!("ERROR: {msg}");
+            ExitCode::from(code)
+        }
+    }
+}

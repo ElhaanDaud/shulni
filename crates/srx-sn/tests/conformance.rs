@@ -1,0 +1,1455 @@
+//! Wave 0 conformance tests for `srx-sn` (`specs/sn.md` §8).
+
+use srx_sn::c11::{self, emit_c11, write_artifacts};
+use srx_sn::cas::{
+    MAX_CACHE_BYTES, PatchOp, apply_batch_patch, build_sidecar, enforce_cache_cap,
+    format_diagnostic_jsonl, write_sidecar,
+};
+use srx_sn::check_source;
+use srx_sn::frontend::{Diagnostic, FixKind, Span, format_module, parse_module};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("srx-sn-{label}-{nanos}"));
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn canonical_formatter_sorts_effects_and_round_trips() -> Result<(), String> {
+    let src = "pub fn ping(x: U32) -> U32 ! {Timer, Io} {\nlet y = x\ny\n}\n";
+    let ast = parse_module("test.sn", src).map_err(|e| format!("{e:?}"))?;
+    let once = format_module(&ast);
+    assert!(once.contains("! {Io, Timer}"), "effects not sorted: {once}");
+    let ast2 = parse_module("test.sn", &once).map_err(|e| format!("{e:?}"))?;
+    let twice = format_module(&ast2);
+    assert_eq!(once, twice);
+    Ok(())
+}
+
+#[test]
+fn forbidden_keywords_rejected() {
+    for kw in [
+        "async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp",
+    ] {
+        let src = format!("pub fn bad() -> Unit ! {{}} {{ {kw} }}");
+        let res = parse_module("bad.sn", &src);
+        assert!(res.is_err(), "expected keyword '{kw}' to be rejected");
+    }
+}
+
+#[test]
+fn effectful_recursion_rejected_sn_ir_02() {
+    let mutual = "\
+extern fn tick() -> Unit ! {Timer}
+pub fn a() -> Unit ! {Timer} {
+    b()
+}
+pub fn b() -> Unit ! {Timer} {
+    tick()
+    a()
+}
+";
+    let res = check_source("mutual.sn", mutual);
+    let Err(errs) = res else {
+        panic!("expected mutual effectful recursion error");
+    };
+    assert!(errs.iter().any(|d| d.code == "SN_IR_02"));
+}
+
+#[test]
+fn lock_held_across_yielding_call_rejected_sn_ir_03() {
+    let src = "\
+extern fn io_flush() -> Unit ! {Io}
+pub fn bad() -> Unit ! {Io} {
+    let my_lock = 1
+    io_flush()
+}
+";
+    let Err(errs) = check_source("lock.sn", src) else {
+        panic!("expected SN_IR_03 error");
+    };
+    assert!(errs.iter().any(|d| d.code == "SN_IR_03"));
+}
+
+#[test]
+fn secret_opacity_enforced_sn_inv_01() {
+    let bad = "\
+pub fn leak(k: Secret<Bytes>) -> Bool ! {} {
+    k.clone()
+    k == k
+}
+";
+    let Err(errs) = check_source("sec.sn", bad) else {
+        panic!("expected SN_INV_01 errors");
+    };
+    assert!(errs.iter().filter(|d| d.code == "SN_INV_01").count() >= 2);
+
+    let ok = "\
+pub fn verify_tag(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {
+    ct_eq(a, b)
+}
+";
+    assert!(check_source("sec_ok.sn", ok).is_ok());
+}
+
+#[test]
+fn crypto_leaf_rejected_by_stage1_c11() -> Result<(), String> {
+    let src = "@crypto_leaf\npub fn kem() -> U64 ! {} { 0 }\n";
+    let module = check_source("crypto.sn", src).map_err(|e| format!("{e:?}"))?;
+    let Err(errs) = emit_c11(&module, "crypto") else {
+        panic!("expected C11_NO_CRYPTO error");
+    };
+    assert!(errs.iter().any(|d| d.code == "C11_NO_CRYPTO"));
+    Ok(())
+}
+
+#[test]
+fn emitted_c11_compiles_with_strict_iso_c11() -> Result<(), String> {
+    let src = "\
+pub struct Header {
+    magic: U32,
+    count: U32,
+    payload: U64,
+}
+extern fn wait_tick() -> Unit ! {Timer}
+pub fn step(x: U32) -> U32 ! {Timer} {
+    wait_tick()
+    x
+}
+";
+    let module = check_source("sample.sn", src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "sample").map_err(|e| format!("{e:?}"))?;
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(!artifacts.c_source.contains("&&label"));
+    assert!(
+        artifacts
+            .header_source
+            .contains("#define SRX_ABI_VERSION 1u")
+    );
+    assert!(artifacts.header_source.contains("_Static_assert"));
+
+    let dir = temp_dir("c11");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "sample")?;
+
+    let c_path = out_dir.join("sample.c");
+    let obj_path = out_dir.join("sample.o");
+    let cc = if Command::new("clang").arg("--version").output().is_ok() {
+        "clang"
+    } else {
+        "cc"
+    };
+    let status = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Werror",
+            "-ffp-contract=off",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .args(["-c"])
+        .arg(&c_path)
+        .args(["-o"])
+        .arg(&obj_path)
+        .status()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    assert!(status.success(), "{cc} failed strict ISO C11 compile");
+    Ok(())
+}
+
+#[test]
+fn cas_sidecar_stale_rollback_eviction_and_hash_free_jsonl() -> Result<(), String> {
+    let dir = temp_dir("cas");
+    let src_path = dir.join("m.sn");
+    let src = "pub fn one(x: U32) -> U32 ! {} { x }\n";
+    fs::write(&src_path, src).map_err(|e| e.to_string())?;
+    let module =
+        check_source(&src_path.display().to_string(), src).map_err(|e| format!("{e:?}"))?;
+    let sidecar = build_sidecar(&module, 3);
+    let cache_dir = dir.join("cache");
+    let saved = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
+    assert!(saved.is_file());
+
+    // Stale lease fails closed.
+    let stale_op = PatchOp {
+        target_file: src_path.clone(),
+        handle: "@fn:0".to_owned(),
+        expect_body_hash: "deadbeef".to_owned(),
+        expect_sig_hash: sidecar.functions[0].sig_hash.clone(),
+        expect_file_hash: sidecar.file_hash.clone(),
+        new_content: "changed".to_owned(),
+    };
+    assert!(matches!(
+        apply_batch_patch(&sidecar, &[stale_op]),
+        Err(srx_sn::cas::CasError::StaleHandle(_))
+    ));
+
+    // K > 4 batch rejected.
+    let five: Vec<PatchOp> = (0..5)
+        .map(|_| PatchOp {
+            target_file: src_path.clone(),
+            handle: "@fn:0".to_owned(),
+            expect_body_hash: sidecar.functions[0].body_hash.clone(),
+            expect_sig_hash: sidecar.functions[0].sig_hash.clone(),
+            expect_file_hash: sidecar.file_hash.clone(),
+            new_content: "changed".to_owned(),
+        })
+        .collect();
+    assert!(matches!(
+        apply_batch_patch(&sidecar, &five),
+        Err(srx_sn::cas::CasError::SplitRequired(_))
+    ));
+
+    // Eviction enforces cap.
+    let evicted = enforce_cache_cap(&cache_dir, 1)?;
+    assert_eq!(evicted, 1);
+
+    // JSONL omits raw 64-hex hashes and marks pqc_unsafe non-auto-fixable.
+    let d = Diagnostic {
+        code: "SN_INV_01".to_owned(),
+        file: "m.sn".to_owned(),
+        span: Span::single(1, 1),
+        fn_name: "one".to_owned(),
+        message: "Secret opacity violation.".to_owned(),
+        fix_kind: FixKind::PqcUnsafe,
+        delta: String::new(),
+    };
+    let line = format_diagnostic_jsonl(&d, 3, "@fn:0", 12);
+    assert!(line.contains("\"auto_fixable\":false"));
+    assert!(line.contains("\"requires_human_approval\":true"));
+    assert!(!line.contains(&sidecar.file_hash));
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase3_probes_check_and_emit_c11() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    let cc = if Command::new("clang").arg("--version").output().is_ok() {
+        "clang"
+    } else {
+        "cc"
+    };
+
+    for probe in ["blood", "rp2350"] {
+        let sn_path = manifest_dir.join(format!("probes/{probe}/main.sn"));
+        let src = fs::read_to_string(&sn_path)
+            .map_err(|e| format!("failed reading {}: {e}", sn_path.display()))?;
+        let ast1 = parse_module(&sn_path.display().to_string(), &src)
+            .map_err(|e| format!("{probe} parse failed: {e:?}"))?;
+        let once = format_module(&ast1);
+        let ast2 = parse_module(&sn_path.display().to_string(), &once)
+            .map_err(|e| format!("{probe} re-parse failed: {e:?}"))?;
+        let twice = format_module(&ast2);
+        assert_eq!(once, twice, "{probe} formatter is not idempotent");
+
+        let module = check_source(&sn_path.display().to_string(), &src)
+            .map_err(|e| format!("{probe} check failed: {e:?}"))?;
+        let artifacts =
+            emit_c11(&module, probe).map_err(|e| format!("{probe} emit_c11 failed: {e:?}"))?;
+        assert!(!artifacts.c_source.contains("setjmp"));
+        assert!(
+            artifacts
+                .header_source
+                .contains("#define SRX_ABI_VERSION 1u")
+        );
+
+        let dir = temp_dir(&format!("probe-{probe}"));
+        let out_dir = dir.join("out");
+        let abi_dir = dir.join("abi");
+        write_artifacts(&artifacts, &out_dir, &abi_dir, probe)?;
+        let status = Command::new(cc)
+            .args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Werror",
+                "-ffp-contract=off",
+                "-I",
+            ])
+            .arg(&abi_dir)
+            .args(["-c"])
+            .arg(out_dir.join(format!("{probe}.c")))
+            .args(["-o"])
+            .arg(out_dir.join(format!("{probe}.o")))
+            .status()
+            .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            status.success(),
+            "{cc} failed strict ISO C11 compile for probe '{probe}'"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn phase3_bench_manifest_defines_30_three_arm_tasks() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let yaml = fs::read_to_string(manifest_dir.join("bench/llm/tasks.yaml"))
+        .map_err(|e| format!("failed reading tasks.yaml: {e}"))?;
+    assert!(yaml.contains("min_runs: 3"));
+    assert!(yaml.contains("stdlib_index_max_tokens: 2000"));
+    assert!(yaml.contains("turn_prompt_max_tokens: 4000"));
+    for arm in ["raw_rust", "constrained_rust", "shulini_minimal"] {
+        assert!(yaml.contains(arm), "tasks.yaml missing arm '{arm}'");
+    }
+    let task_count = yaml
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- id: \"T-"))
+        .count();
+    assert!(task_count >= 30, "expected >= 30 tasks, got {task_count}");
+    Ok(())
+}
+
+#[test]
+fn v_sn_03_ten_thousand_loc_check_runs_without_smt() -> Result<(), String> {
+    let mut src = String::with_capacity(200_000);
+    for i in 0..2_500usize {
+        src.push_str(&format!(
+            "fn f{i}(x: U32) -> U32 ! {{}} {{\n    let y = x + 1\n    y\n}}\n"
+        ));
+    }
+    assert_eq!(src.lines().count(), 10_000);
+
+    // Warm-up run.
+    let warm = check_source("bench10k.sn", &src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(warm.functions.len(), 2_500);
+
+    let start = std::time::Instant::now();
+    let module = check_source("bench10k.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let elapsed_ms = start.elapsed().as_millis();
+    assert_eq!(module.functions.len(), 2_500);
+
+    let budget_ms: u128 = if cfg!(debug_assertions) { 5_000 } else { 100 };
+    assert!(
+        elapsed_ms <= budget_ms,
+        "V-SN-03 10k LOC check took {elapsed_ms} ms (budget {budget_ms} ms)"
+    );
+    Ok(())
+}
+
+#[test]
+fn v_sn_04_emitted_c11_passes_ubsan_and_has_zero_setjmp_symbols() -> Result<(), String> {
+    let src = "\
+extern fn tick() -> Unit ! {Timer}
+pub fn step(x: U32) -> U32 ! {Timer} {
+    tick()
+    x
+}
+";
+    let module = check_source("ubsan.sn", src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "ubsan").map_err(|e| format!("{e:?}"))?;
+
+    let dir = temp_dir("ubsan");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "ubsan")?;
+    let c_path = out_dir.join("ubsan.c");
+    let o_path = out_dir.join("ubsan.o");
+
+    let cc = if Command::new("clang").arg("--version").output().is_ok() {
+        "clang"
+    } else {
+        "cc"
+    };
+    let status = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .args(["-c"])
+        .arg(&c_path)
+        .args(["-o"])
+        .arg(&o_path)
+        .status()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!("{cc} failed UBSan strict ISO C11 compile"));
+    }
+
+    let sym_out = Command::new("nm")
+        .arg(&o_path)
+        .output()
+        .or_else(|_| {
+            Command::new("llvm-objdump")
+                .args(["-t"])
+                .arg(&o_path)
+                .output()
+        })
+        .map_err(|e| format!("failed inspecting object symbols: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    if !sym_out.status.success() {
+        return Err("symbol inspector failed on ubsan.o".to_owned());
+    }
+    let text = String::from_utf8_lossy(&sym_out.stdout);
+    for forbidden in ["setjmp", "longjmp", "_setjmp", "_longjmp"] {
+        let hit = text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|tok| tok == forbidden);
+        assert!(!hit, "forbidden symbol '{forbidden}' found in ubsan.o");
+    }
+    Ok(())
+}
+
+fn host_cc() -> &'static str {
+    if Command::new("clang").arg("--version").output().is_ok() {
+        "clang"
+    } else {
+        "cc"
+    }
+}
+
+fn compile_link_and_run_c11(
+    label: &str,
+    sn_src: &str,
+    driver_c: &str,
+) -> Result<std::process::Output, String> {
+    let module = check_source(&format!("{label}.sn"), sn_src)
+        .map_err(|e| format!("{label} check failed: {e:?}"))?;
+    let artifacts = emit_c11(&module, label).map_err(|e| format!("{label} emit failed: {e:?}"))?;
+
+    let dir = temp_dir(label);
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, label)?;
+
+    let driver_path = out_dir.join("driver.c");
+    fs::write(&driver_path, driver_c).map_err(|e| format!("failed writing driver.c: {e}"))?;
+
+    let bin_path = out_dir.join(format!("{label}_bin"));
+    let cc = host_cc();
+    let compile = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join(format!("{label}.c")))
+        .arg(&driver_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        let c_dump = artifacts.c_source;
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!(
+            "{cc} failed compiling {label}:\n{stderr}\n--- C ---\n{c_dump}"
+        ));
+    }
+
+    let run = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed executing {label}_bin: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    Ok(run)
+}
+
+#[test]
+fn emitted_c11_executes_arithmetic_control_flow_structs_and_match_under_ubsan() -> Result<(), String>
+{
+    let sn_src = "\
+pub enum Mode {
+    Idle,
+    Active,
+    Fault,
+}
+
+pub struct Pair {
+    left: U64,
+    right: U64,
+}
+
+extern fn bump() -> Bool ! {Io}
+
+pub fn arith(acc: U64, frame: U64) -> U64 ! {} {
+    let sum = acc + frame
+    let diff = sum - 3
+    let prod = diff * 2
+    let quot = prod / 4
+    let quot = quot + helper_after(10)
+    quot
+}
+
+pub fn wrap_add(a: U64, b: U64) -> U64 ! {} {
+    a + b
+}
+
+pub fn cmp_lt(a: U64, b: U64) -> Bool ! {} {
+    a < b
+}
+
+pub fn short_and(flag: Bool) -> Bool ! {Io} {
+    flag && bump()
+}
+
+pub fn short_or(flag: Bool) -> Bool ! {Io} {
+    flag || bump()
+}
+
+pub fn choose(flag: Bool, a: U64, b: U64) -> U64 ! {} {
+    let res = if flag {
+        a + 10
+    } else {
+        b + 20
+    }
+    res
+}
+
+pub fn match_int(code: U64) -> U64 ! {} {
+    match code {
+        0 => 100,
+        1 => 200,
+        _ => 999,
+    }
+}
+
+pub fn match_mode(m: U64) -> U64 ! {} {
+    match m {
+        Idle => 1,
+        Active => 2,
+        Fault => 3,
+        _ => 0,
+    }
+}
+
+pub fn make_and_sum(x: U64, y: U64) -> U64 ! {} {
+    let p = Pair { left: x, right: y }
+    sum_pair(p)
+}
+
+pub fn sum_pair(p: Pair) -> U64 ! {} {
+    p.left + p.right
+}
+
+fn helper_after(v: U64) -> U64 ! {} {
+    v * 3
+}
+";
+
+    let ast = parse_module("exec_all.sn", sn_src).map_err(|e| format!("{e:?}"))?;
+    let once = format_module(&ast);
+    let ast2 = parse_module("exec_all.sn", &once).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(once, format_module(&ast2), "match int formatter round-trip");
+
+    let driver_c = r#"
+#include "exec_all.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static uint64_t g_bumps = 0u;
+
+uint8_t bump(void) {
+    g_bumps += 1u;
+    return 1u;
+}
+
+int main(void) {
+    /* ((10 + 5) - 3) * 2 / 4 + (10 * 3) = 6 + 30 = 36 */
+    if (sn_arith(10u, 5u) != 36u) { fprintf(stderr, "arith failed\n"); return 1; }
+
+    /* Modular U64 wrap-around without UBSan trap. */
+    if (sn_wrap_add(UINT64_MAX, 1u) != 0u) { fprintf(stderr, "wrap_add failed\n"); return 2; }
+    if (sn_wrap_add(UINT64_MAX, 5u) != 4u) { fprintf(stderr, "wrap_add 5 failed\n"); return 3; }
+
+    if (sn_cmp_lt(2u, 5u) != 1u || sn_cmp_lt(5u, 2u) != 0u) {
+        fprintf(stderr, "cmp_lt failed\n"); return 4;
+    }
+
+    /* Short-circuit && and || must not invoke bump() when decided by LHS. */
+    g_bumps = 0u;
+    if (sn_short_and(0u) != 0u || g_bumps != 0u) { fprintf(stderr, "short_and false\n"); return 5; }
+    if (sn_short_and(1u) != 1u || g_bumps != 1u) { fprintf(stderr, "short_and true\n"); return 6; }
+    g_bumps = 0u;
+    if (sn_short_or(1u) != 1u || g_bumps != 0u) { fprintf(stderr, "short_or true\n"); return 7; }
+    if (sn_short_or(0u) != 1u || g_bumps != 1u) { fprintf(stderr, "short_or false\n"); return 8; }
+
+    if (sn_choose(1u, 5u, 7u) != 15u || sn_choose(0u, 5u, 7u) != 27u) {
+        fprintf(stderr, "choose failed\n"); return 9;
+    }
+
+    if (sn_match_int(0u) != 100u || sn_match_int(1u) != 200u || sn_match_int(42u) != 999u) {
+        fprintf(stderr, "match_int failed\n"); return 10;
+    }
+
+    if (sn_match_mode(SRX_MODE_IDLE) != 1u
+        || sn_match_mode(SRX_MODE_ACTIVE) != 2u
+        || sn_match_mode(SRX_MODE_FAULT) != 3u
+        || sn_match_mode(99u) != 0u) {
+        fprintf(stderr, "match_mode failed\n"); return 11;
+    }
+
+    if (sn_make_and_sum(19u, 23u) != 42u) {
+        fprintf(stderr, "make_and_sum failed\n"); return 12;
+    }
+    srx_Pair_t pair = { 100u, 234u };
+    if (sn_sum_pair(pair) != 334u) {
+        fprintf(stderr, "sum_pair ABI failed\n"); return 13;
+    }
+    return 0;
+}
+"#;
+
+    let run = compile_link_and_run_c11("exec_all", sn_src, driver_c)?;
+    assert!(
+        run.status.success(),
+        "exec_all binary failed ({:?}): stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    let blood_sn = fs::read_to_string(manifest_dir.join("probes/blood/main.sn"))
+        .map_err(|e| format!("failed reading blood probe: {e}"))?;
+    let blood_driver = r#"
+#include "blood_exec.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static uint64_t g_emitted = 0u;
+static uint64_t g_ticks = 0u;
+
+void io_emit(uint64_t value) { g_emitted = value; }
+uint64_t timer_tick(void) { g_ticks += 1u; return 10u; }
+
+int main(void) {
+    /* t0 = 10; mixed = 5 + 10 + 1 = 16; out = 16 + 10 + 1 = 27 */
+    uint64_t out = sn_dispatch_batch(4u, 5u);
+    if (out != 27u || g_emitted != 27u || g_ticks != 1u) {
+        fprintf(stderr, "blood mismatch: out=%llu emit=%llu ticks=%llu\n",
+                (unsigned long long)out,
+                (unsigned long long)g_emitted,
+                (unsigned long long)g_ticks);
+        return 1;
+    }
+    return 0;
+}
+"#;
+    let blood_run = compile_link_and_run_c11("blood_exec", &blood_sn, blood_driver)?;
+    assert!(
+        blood_run.status.success(),
+        "blood_exec failed ({:?}): {}",
+        blood_run.status.code(),
+        String::from_utf8_lossy(&blood_run.stderr)
+    );
+
+    let rp_sn = fs::read_to_string(manifest_dir.join("probes/rp2350/main.sn"))
+        .map_err(|e| format!("failed reading rp2350 probe: {e}"))?;
+    let rp_driver = r#"
+#include "rp2350_exec.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static uint32_t g_seq = 0u;
+static uint64_t g_payload = 0u;
+static uint32_t g_wfe = 0u;
+
+uint64_t spsc_pop(void) { return g_payload; }
+uint8_t spsc_push(uint32_t seq, uint64_t payload) {
+    g_seq = seq;
+    g_payload = payload;
+    return 1u;
+}
+void wfe_tick(void) { g_wfe += 1u; }
+
+int main(void) {
+    uint8_t ok = sn_core0_step(9u, 123456u);
+    if (ok != 1u || g_seq != 9u || g_payload != 123456u || g_wfe != 1u) {
+        fprintf(stderr, "core0_step mismatch\n");
+        return 1;
+    }
+    if (sn_core1_drain(1u) != 123456u) {
+        fprintf(stderr, "core1_drain mismatch\n");
+        return 2;
+    }
+    return 0;
+}
+"#;
+    let rp_run = compile_link_and_run_c11("rp2350_exec", &rp_sn, rp_driver)?;
+    assert!(
+        rp_run.status.success(),
+        "rp2350_exec failed ({:?}): {}",
+        rp_run.status.code(),
+        String::from_utf8_lossy(&rp_run.stderr)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn wave1_lint_rules_sn_checks_emits_and_matches_tracked_abi_header() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rules_path = manifest_dir.join("wave1/lint/rules.sn");
+    let tracked_h_path = manifest_dir.join("wave1/lint/abi/rules.h");
+    let runtime_c_path = manifest_dir.join("wave1/lint/runtime.c");
+
+    let src = fs::read_to_string(&rules_path)
+        .map_err(|e| format!("failed reading wave1/lint/rules.sn: {e}"))?;
+    let ast = parse_module("rules.sn", &src).map_err(|e| format!("parse failed: {e:?}"))?;
+    let once = format_module(&ast);
+    assert_eq!(
+        once, src,
+        "wave1/lint/rules.sn is not canonically formatted"
+    );
+    let ast2 = parse_module("rules.sn", &once).map_err(|e| format!("reparse failed: {e:?}"))?;
+    assert_eq!(once, format_module(&ast2), "formatter not idempotent");
+
+    let module = check_source("rules.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    let artifacts = emit_c11(&module, "rules").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(
+        artifacts
+            .header_source
+            .contains("#define SRX_ABI_VERSION 1u")
+    );
+
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("failed reading tracked rules.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, tracked_h,
+        "tracked wave1/lint/abi/rules.h drifted from emit_c11 output"
+    );
+
+    let dir = temp_dir("wave1-lint");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "rules")?;
+
+    let bin_path = out_dir.join("srx-lint-sn");
+    let cc = host_cc();
+    let compile = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("rules.c"))
+        .arg(&runtime_c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!("{cc} failed compiling srx-lint-sn:\n{stderr}"));
+    }
+
+    let help = Command::new(&bin_path)
+        .arg("--help")
+        .output()
+        .map_err(|e| format!("failed running --help: {e}"))?;
+    let version = Command::new(&bin_path)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("failed running --version: {e}"))?;
+
+    let sample_md = out_dir.join("sample.md");
+    fs::write(&sample_md, "We don't utilize compiling tools.\n")
+        .map_err(|e| format!("failed writing sample.md: {e}"))?;
+    let lint_json = Command::new(&bin_path)
+        .args(["--json"])
+        .arg(&sample_md)
+        .output()
+        .map_err(|e| format!("failed running --json: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("srx-lint"));
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).starts_with("srx-lint "));
+    assert_eq!(lint_json.status.code(), Some(1));
+    let json_text = String::from_utf8_lossy(&lint_json.stdout);
+    assert!(json_text.contains("\"rule_id\": \"STE-001\""));
+    assert!(json_text.contains("\"rule_id\": \"STE-002\""));
+    assert!(json_text.contains("\"rule_id\": \"STE-003\""));
+    Ok(())
+}
+
+#[test]
+fn wave1_proto_sn_checks_emits_matches_abi_and_executes_under_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let proto_path = manifest_dir.join("wave1/proto/proto.sn");
+    let tracked_h_path = manifest_dir.join("wave1/proto/abi/proto.h");
+    let runner_c_path = manifest_dir.join("wave1/proto/parity_runner.c");
+
+    let src = fs::read_to_string(&proto_path)
+        .map_err(|e| format!("failed reading wave1/proto/proto.sn: {e}"))?;
+    let ast = parse_module("proto.sn", &src).map_err(|e| format!("parse failed: {e:?}"))?;
+    let once = format_module(&ast);
+    assert_eq!(
+        once, src,
+        "wave1/proto/proto.sn is not canonically formatted"
+    );
+    let ast2 = parse_module("proto.sn", &once).map_err(|e| format!("reparse failed: {e:?}"))?;
+    assert_eq!(once, format_module(&ast2), "formatter not idempotent");
+
+    let module = check_source("proto.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    let artifacts = emit_c11(&module, "proto").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(
+        artifacts
+            .header_source
+            .contains("#define SRX_ABI_VERSION 1u")
+    );
+
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("failed reading tracked proto.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, tracked_h,
+        "tracked wave1/proto/abi/proto.h drifted from emit_c11 output"
+    );
+
+    let dir = temp_dir("wave1-proto");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "proto")?;
+
+    let bin_path = out_dir.join("proto_parity");
+    let cc = host_cc();
+    let compile = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("proto.c"))
+        .arg(&runner_c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!("{cc} failed compiling proto_parity:\n{stderr}"));
+    }
+
+    let run = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed running proto_parity: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "proto_parity failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn wave3_runtime_sn_checks_emits_matches_abi_and_executes_under_asan_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_path = manifest_dir.join("wave3/runtime/runtime.sn");
+    let tracked_h_path = manifest_dir.join("wave3/runtime/abi/runtime.h");
+    let harness_c_path = manifest_dir.join("wave3/runtime/runtime_harness.c");
+
+    let src = fs::read_to_string(&rt_path)
+        .map_err(|e| format!("failed reading wave3/runtime/runtime.sn: {e}"))?;
+    let ast = parse_module("runtime.sn", &src).map_err(|e| format!("parse failed: {e:?}"))?;
+    let once = format_module(&ast);
+    assert_eq!(
+        once, src,
+        "wave3/runtime/runtime.sn is not canonically formatted"
+    );
+    let ast2 = parse_module("runtime.sn", &once).map_err(|e| format!("reparse failed: {e:?}"))?;
+    assert_eq!(once, format_module(&ast2), "formatter not idempotent");
+
+    let module = check_source("runtime.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    let artifacts = emit_c11(&module, "runtime").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
+    assert!(
+        artifacts
+            .c_source
+            .contains("typedef struct Frame_rt_slot_cancel_step")
+    );
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(!artifacts.c_source.contains("longjmp"));
+    assert!(
+        artifacts
+            .header_source
+            .contains("#define SRX_ABI_VERSION 1u")
+    );
+
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("failed reading tracked runtime.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, tracked_h,
+        "tracked wave3/runtime/abi/runtime.h drifted from emit_c11 output"
+    );
+
+    let dir = temp_dir("wave3-runtime");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "runtime")?;
+
+    let bin_path = out_dir.join("runtime_parity");
+    let cc = host_cc();
+    let compile = Command::new(cc)
+        .args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=address,undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("runtime.c"))
+        .arg(&harness_c_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    if !compile.status.success() {
+        let stderr = String::from_utf8_lossy(&compile.stderr);
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!("{cc} failed compiling runtime_parity:\n{stderr}"));
+    }
+
+    let run = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed running runtime_parity: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "runtime_parity failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("cancels=10000"),
+        "unexpected runtime_parity output: {stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn formatter_preserves_precedence_struct_lit_in_if_and_executes_unary_rem_under_ubsan()
+-> Result<(), String> {
+    let raw_src = "\
+pub enum Mode {
+    Idle,
+    Active,
+}
+
+pub struct Pair {
+    a: U64,
+    b: U64,
+}
+
+pub fn mul_add(a: U64, b: U64, c: U64) -> U64 ! {} {
+    (a + b) * c
+}
+
+pub fn sub_sub(a: U64, b: U64, c: U64) -> U64 ! {} {
+    a - (b - c)
+}
+
+pub fn sub_add(a: U64, b: U64, c: U64) -> U64 ! {} {
+    a - (b + c)
+}
+
+pub fn div_mul(a: U64, b: U64, c: U64) -> U64 ! {} {
+    a / (b * c)
+}
+
+pub fn or_and(a: Bool, b: Bool, c: Bool) -> Bool ! {} {
+    (a || b) && c
+}
+
+pub fn not_and(a: Bool, b: Bool) -> Bool ! {} {
+    !(a && b)
+}
+
+pub fn rem_op(x: U64, y: U64) -> U64 ! {} {
+    x % y
+}
+
+pub fn neg_add(x: U64, y: U64) -> U64 ! {} {
+    -x + y
+}
+
+pub fn is_active(mode: U64) -> Bool ! {} {
+    if mode == Active {
+        true
+    } else {
+        false
+    }
+}
+
+pub fn check_pair(p: Pair) -> Bool ! {} {
+    (p.a + p.b) == 3
+}
+
+pub fn if_with_struct_lit() -> U64 ! {} {
+    if check_pair(Pair { a: 1, b: 2 }) {
+        77
+    } else {
+        0
+    }
+}
+";
+
+    // Re-parse strictly through the canonical formatter output.
+    let ast1 = parse_module("prec.sn", raw_src).map_err(|e| format!("parse1: {e:?}"))?;
+    let formatted = format_module(&ast1);
+    assert!(formatted.contains("(a + b) * c"));
+    assert!(formatted.contains("a - (b - c)"));
+    assert!(formatted.contains("a - (b + c)"));
+    assert!(formatted.contains("a / (b * c)"));
+    assert!(formatted.contains("(a || b) && c"));
+    assert!(formatted.contains("!(a && b)"));
+    assert!(formatted.contains("x % y"));
+    let ast2 = parse_module("prec.sn", &formatted).map_err(|e| format!("parse2: {e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+
+    let driver_c = r#"
+#include "prec_exec.h"
+#include <stdio.h>
+
+int main(void) {
+    if (sn_mul_add(2u, 3u, 4u) != 20u) { fprintf(stderr, "mul_add\n"); return 1; }
+    if (sn_sub_sub(10u, 4u, 1u) != 7u) { fprintf(stderr, "sub_sub\n"); return 2; }
+    if (sn_sub_add(10u, 4u, 1u) != 5u) { fprintf(stderr, "sub_add\n"); return 3; }
+    if (sn_div_mul(24u, 2u, 3u) != 4u) { fprintf(stderr, "div_mul\n"); return 4; }
+    if (sn_or_and(0u, 1u, 0u) != 0u || sn_or_and(1u, 0u, 1u) != 1u) {
+        fprintf(stderr, "or_and\n"); return 5;
+    }
+    if (sn_not_and(1u, 0u) != 1u || sn_not_and(1u, 1u) != 0u) {
+        fprintf(stderr, "not_and\n"); return 6;
+    }
+    if (sn_rem_op(17u, 5u) != 2u) { fprintf(stderr, "rem_op\n"); return 7; }
+    if (sn_neg_add(5u, 5u) != 0u) { fprintf(stderr, "neg_add\n"); return 8; }
+    if (sn_is_active(SRX_MODE_ACTIVE) != 1u || sn_is_active(SRX_MODE_IDLE) != 0u) {
+        fprintf(stderr, "is_active\n"); return 9;
+    }
+    if (sn_if_with_struct_lit() != 77u) { fprintf(stderr, "if_with_struct_lit\n"); return 10; }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("prec_exec", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "prec_exec failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // SN-INV-01 rejects unary operator on Secret<T>.
+    let bad_secret = "pub fn bad(k: Secret<Bytes>) -> Bool ! {} {\n    !k\n}\n";
+    let Err(errs) = check_source("bad_secret.sn", bad_secret) else {
+        return Err("expected SN_INV_01 error on !k".to_owned());
+    };
+    assert!(errs.iter().any(|d| d.code == "SN_INV_01"));
+    Ok(())
+}
+
+#[test]
+fn g7_source_map_resolves_c_trap_and_scrubs_secrets() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src = "\
+pub fn div_or_trap(a: U64, b: U64) -> U64 ! {} {
+    a / b
+}
+
+pub fn ok_add(a: U64, b: U64) -> U64 ! {} {
+    a + b
+}
+";
+    let module = check_source("trap_mod.sn", src).map_err(|e| format!("check failed: {e:?}"))?;
+    let artifacts = emit_c11(&module, "trap_mod").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
+
+    let entries = c11::parse_source_map_yaml(&artifacts.source_map_yaml)?;
+    assert_eq!(entries.len(), 2);
+    for entry in &entries {
+        assert!(entry.c_start_line >= 1);
+        assert!(entry.c_start_line <= entry.c_end_line);
+        assert!(!entry.body_hash.is_empty());
+    }
+
+    let by_sym = c11::lookup_trap_by_c_symbol(&artifacts.source_map_yaml, "sn_div_or_trap")?;
+    let by_prefixed = c11::lookup_trap_by_c_symbol(&artifacts.source_map_yaml, "_sn_div_or_trap")?;
+    let by_fn = c11::lookup_trap_by_c_symbol(&artifacts.source_map_yaml, "div_or_trap")?;
+    assert_eq!(by_sym, by_prefixed);
+    assert_eq!(by_sym, by_fn);
+    assert_eq!(by_sym.file, "trap_mod.sn");
+    assert_eq!(by_sym.fn_path, "div_or_trap");
+    assert_eq!(
+        c11::lookup_trap_by_c_line(&artifacts.source_map_yaml, by_sym.c_start_line)?,
+        by_sym
+    );
+    assert_eq!(
+        c11::lookup_trap_by_c_line(&artifacts.source_map_yaml, by_sym.c_end_line)?,
+        by_sym
+    );
+    assert!(c11::lookup_trap_by_c_line(&artifacts.source_map_yaml, u32::MAX).is_err());
+
+    let dir = temp_dir("g7-trap");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "trap_mod")?;
+    let map_path = out_dir.join("trap_mod.map.yaml");
+    let driver_path = out_dir.join("driver.c");
+    let bin_path = out_dir.join("trap_bin");
+    fs::write(
+        &driver_path,
+        "#include \"trap_mod.h\"\nint main(void) { return (int)sn_div_or_trap(10u, 0u); }\n",
+    )
+    .map_err(|e| format!("failed writing trap driver: {e}"))?;
+
+    let cc = host_cc();
+    let compile = Command::new(cc)
+        .args([
+            "-g",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("trap_mod.c"))
+        .arg(&driver_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    assert!(
+        compile.status.success(),
+        "{cc} failed compiling trap_bin: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let trap_run = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("failed running trap_bin: {e}"))?;
+    assert!(
+        !trap_run.status.success(),
+        "expected divide-by-zero trap to abort"
+    );
+
+    let sn_bin = env!("CARGO_BIN_EXE_srx-sn");
+    let expected = c11::format_trap_report(&by_sym)?;
+    for flag in ["--symbol", "--line"] {
+        let arg_val = if flag == "--symbol" {
+            "sn_div_or_trap".to_owned()
+        } else {
+            by_sym.c_start_line.to_string()
+        };
+        let out = Command::new(sn_bin)
+            .args(["map-trap", "--map"])
+            .arg(&map_path)
+            .args([flag, &arg_val])
+            .output()
+            .map_err(|e| format!("failed running srx-sn map-trap: {e}"))?;
+        assert!(
+            out.status.success(),
+            "map-trap {flag} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+
+    for (rel, crate_name) in [
+        ("wave1/lint/rules.sn", "rules"),
+        ("wave1/proto/proto.sn", "proto"),
+        ("wave3/runtime/runtime.sn", "runtime"),
+    ] {
+        let wsrc = fs::read_to_string(manifest_dir.join(rel))
+            .map_err(|e| format!("failed reading {rel}: {e}"))?;
+        let wmod = check_source(rel, &wsrc).map_err(|e| format!("check {rel} failed: {e:?}"))?;
+        let wart = emit_c11(&wmod, crate_name).map_err(|e| format!("emit {rel} failed: {e:?}"))?;
+        c11::scrub_source_map_for_diagnostics(&wart.source_map_yaml)?;
+    }
+
+    for leaked in [
+        "file: \"SRX-PQC-SK1:canary\"",
+        "fn_path: \"SRX-PQC-WRAP1:canary\"",
+        "body_hash: \"ghp_123456\"",
+    ] {
+        assert!(
+            c11::scrub_source_map_for_diagnostics(leaked).is_err(),
+            "expected K-INV-12 scrub to reject '{leaked}'"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lexer_sn = manifest_dir.join("wave4/stage2/lexer.sn");
+    let tracked_h_path = manifest_dir.join("wave4/stage2/abi/lexer.h");
+    let driver_c = manifest_dir.join("wave4/stage2/stage2_driver.c");
+
+    let src = fs::read_to_string(&lexer_sn)
+        .map_err(|e| format!("failed reading wave4/stage2/lexer.sn: {e}"))?;
+    let ast = parse_module("lexer.sn", &src).map_err(|e| format!("parse failed: {e:?}"))?;
+    let once = format_module(&ast);
+    assert_eq!(
+        once, src,
+        "wave4/stage2/lexer.sn is not canonically formatted"
+    );
+    let ast2 = parse_module("lexer.sn", &once).map_err(|e| format!("reparse failed: {e:?}"))?;
+    assert_eq!(once, format_module(&ast2), "formatter not idempotent");
+
+    let module = check_source("lexer.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    let artifacts = emit_c11(&module, "lexer").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(!artifacts.c_source.contains("longjmp"));
+    assert!(
+        artifacts
+            .header_source
+            .contains("#define SRX_ABI_VERSION 1u")
+    );
+
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("failed reading tracked lexer.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, tracked_h,
+        "tracked wave4/stage2/abi/lexer.h drifted from emit_c11 output"
+    );
+
+    let dir = temp_dir("wave4-stage2");
+    let s2a_dir = dir.join("stage2a");
+    let s2a_abi = s2a_dir.join("abi");
+    let s2b_dir = dir.join("stage2b");
+    let s2c_dir = dir.join("stage2c");
+    fs::create_dir_all(&s2b_dir).map_err(|e| format!("mkdir stage2b: {e}"))?;
+    fs::create_dir_all(&s2c_dir).map_err(|e| format!("mkdir stage2c: {e}"))?;
+    write_artifacts(&artifacts, &s2a_dir, &s2a_abi, "lexer")?;
+
+    let cc = host_cc();
+    let s2a_bin = s2a_dir.join("stage2a");
+    let c2a = Command::new(cc)
+        .args([
+            "-O2",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&s2a_abi)
+        .arg(s2a_dir.join("lexer.c"))
+        .arg(&driver_c)
+        .arg("-o")
+        .arg(&s2a_bin)
+        .output()
+        .map_err(|e| format!("failed spawning {cc}: {e}"))?;
+    if !c2a.status.success() {
+        let stderr = String::from_utf8_lossy(&c2a.stderr);
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!("{cc} failed compiling stage2a:\n{stderr}"));
+    }
+
+    let st = Command::new(&s2a_bin)
+        .arg("--self-test")
+        .output()
+        .map_err(|e| format!("failed running stage2a --self-test: {e}"))?;
+    assert!(
+        st.status.success(),
+        "stage2a --self-test failed: {}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+
+    let corpus = [
+        "probes/blood/main.sn",
+        "probes/rp2350/main.sn",
+        "wave1/lint/rules.sn",
+        "wave1/proto/proto.sn",
+        "wave3/runtime/runtime.sn",
+        "wave4/stage2/lexer.sn",
+    ];
+    for rel in corpus {
+        let full = manifest_dir.join(rel);
+        let text = fs::read_to_string(&full).map_err(|e| format!("read {rel}: {e}"))?;
+        let rust_count = srx_sn::frontend::lex_token_count(rel, &text)
+            .map_err(|e| format!("rust lex {rel}: {e:?}"))?;
+        let out = Command::new(&s2a_bin)
+            .arg("--lex")
+            .arg(&full)
+            .output()
+            .map_err(|e| format!("stage2a --lex {rel}: {e}"))?;
+        assert!(
+            out.status.success(),
+            "stage2a --lex {rel} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let s2_count = stdout
+            .lines()
+            .find_map(|l| l.strip_prefix("token_count: "))
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .ok_or_else(|| format!("missing token_count for {rel}: {stdout}"))?;
+        assert_eq!(s2_count, rust_count, "token_count mismatch on {rel}");
+    }
+
+    // Bootstrap Stage 2a -> 2b -> 2c and assert bit-identical C, H, and object outputs.
+    let emit_b = Command::new(&s2a_bin)
+        .arg("--bootstrap-emit")
+        .arg(&lexer_sn)
+        .arg(s2a_dir.join("lexer.c"))
+        .arg(s2a_abi.join("lexer.h"))
+        .arg(s2b_dir.join("lexer.c"))
+        .arg(s2b_dir.join("lexer.h"))
+        .output()
+        .map_err(|e| format!("stage2a bootstrap-emit: {e}"))?;
+    assert!(emit_b.status.success(), "stage2a bootstrap-emit failed");
+
+    let compile_obj = |stage_dir: &PathBuf| -> Result<(), String> {
+        let out = Command::new(cc)
+            .current_dir(stage_dir)
+            .args([
+                "-O2",
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-ffp-contract=off",
+                "-c",
+                "lexer.c",
+                "-I.",
+                "-o",
+                "lexer.o",
+            ])
+            .output()
+            .map_err(|e| format!("compile obj in {}: {e}", stage_dir.display()))?;
+        if !out.status.success() {
+            return Err(format!(
+                "compile obj failed in {}: {}",
+                stage_dir.display(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(())
+    };
+    let link_stage = |stage_dir: &PathBuf, name: &str| -> Result<PathBuf, String> {
+        let bin = stage_dir.join(name);
+        let out = Command::new(cc)
+            .current_dir(stage_dir)
+            .args(["-O2", "-I.", "lexer.o"])
+            .arg(&driver_c)
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .map_err(|e| format!("link {name}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "link {name} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        Ok(bin)
+    };
+
+    compile_obj(&s2b_dir)?;
+    let s2b_bin = link_stage(&s2b_dir, "stage2b")?;
+
+    let emit_c = Command::new(&s2b_bin)
+        .arg("--bootstrap-emit")
+        .arg(&lexer_sn)
+        .arg(s2b_dir.join("lexer.c"))
+        .arg(s2b_dir.join("lexer.h"))
+        .arg(s2c_dir.join("lexer.c"))
+        .arg(s2c_dir.join("lexer.h"))
+        .output()
+        .map_err(|e| format!("stage2b bootstrap-emit: {e}"))?;
+    assert!(emit_c.status.success(), "stage2b bootstrap-emit failed");
+
+    compile_obj(&s2c_dir)?;
+    let s2c_bin = link_stage(&s2c_dir, "stage2c")?;
+
+    for name in ["lexer.c", "lexer.h", "lexer.o"] {
+        let b_bytes = fs::read(s2b_dir.join(name)).map_err(|e| format!("read 2b/{name}: {e}"))?;
+        let c_bytes = fs::read(s2c_dir.join(name)).map_err(|e| format!("read 2c/{name}: {e}"))?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b_bytes),
+            srx_sn::sha256::sha256_hex(&c_bytes),
+            "G8 fixed-point mismatch on {name}"
+        );
+    }
+
+    let lex_b = Command::new(&s2b_bin)
+        .arg("--lex")
+        .arg(&lexer_sn)
+        .output()
+        .map_err(|e| format!("stage2b --lex: {e}"))?;
+    let lex_c = Command::new(&s2c_bin)
+        .arg("--lex")
+        .arg(&lexer_sn)
+        .output()
+        .map_err(|e| format!("stage2c --lex: {e}"))?;
+    assert!(lex_b.status.success() && lex_c.status.success());
+    assert_eq!(lex_b.stdout, lex_c.stdout);
+
+    let bad_path = dir.join("forbidden.sn");
+    fs::write(&bad_path, "pub fn bad() -> U64 ! {} { async }\n")
+        .map_err(|e| format!("write bad.sn: {e}"))?;
+    let bad_out = Command::new(&s2b_bin)
+        .arg("--lex")
+        .arg(&bad_path)
+        .output()
+        .map_err(|e| format!("stage2b bad.sn: {e}"))?;
+    assert!(
+        !bad_out.status.success(),
+        "stage2b accepted forbidden keyword 'async'"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

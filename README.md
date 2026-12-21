@@ -10,7 +10,7 @@
 * **Standard:** ASD-STE100 Issue 9
 
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This public repository holds the initial scaffold, brand assets, theme tokens, and architecture index for **Shulni (`.sn`)**. Compiler, runtime, and tooling crates land in subsequent milestones.
+> **Release status (`VERSION 0.0.1`):** This repository holds the `srx-sn` bootstrap compiler, Wave 0-4 language artifacts, specifications, brand assets, and theme tokens for **Shulni (`.sn`)**. GUI toolkit artifacts live in [SharbhDev/prangri](https://github.com/SharbhDev/prangri).
 
 **Shulni (`.sn`)** is the systems and AI-native programming language in the **Sharbh Trinity**. It forms the **Right Wing (*Dakshinacara*)** paired with **Sharbh (`sr` / `srx`)** and **Prangri (`pg`)**.
 
@@ -34,7 +34,8 @@
 | `design/` | Language design briefs, syntax notes, and competitive audits. |
 | `specs/` | Normative compiler, type system, IR, and `.sn` grammar specifications. |
 | `adr/` | Architecture Decision Records (`NNNN-<slug>.md`). |
-| `crates/` | Planned pure-Rust compiler and toolchain crates. |
+| `crates/srx-sn/` | Pure-Rust bootstrap compiler, Wave 0 probes (`blood`, `rp2350`), `bench/llm/tasks.yaml`, and Waves 1/3/4 artifacts. |
+| `.srx/c11-toolchains.yaml` | Pinned Stage 1 ISO C11 toolchain manifest. |
 
 ## Why the Name Shulni?
 

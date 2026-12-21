@@ -1,0 +1,22 @@
+pub struct ProbeMetric {
+    ticks: U64,
+    checksum: U64,
+    rounds: U32,
+    status: U32,
+}
+
+extern fn io_emit(value: U64) -> Unit ! {Io}
+extern fn timer_tick() -> U64 ! {Timer}
+
+pub fn dispatch_batch(rounds: U32, seed: U64) -> U64 ! {Io, Timer} {
+    let t0 = timer_tick()
+    let mixed = mix_step(seed, t0)
+    let out = mix_step(mixed, t0)
+    io_emit(out)
+    out
+}
+
+fn mix_step(total: U64, step: U64) -> U64 ! {} {
+    let next = total + step + 1
+    next
+}

@@ -1,0 +1,238 @@
+# Normative Specification: Shulini Compiler, SSA IR, and Edit-CAS Protocol (`srx-sn`)
+
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Date:** 2026-12-21
+* **Version:** `0.0.1`
+* **Status:** Normative (Track B Excluded — Wave 0)
+* **Standard:** ASD-STE100 Issue 9
+* **Owned Crates:** `srx-sn` (excluded Track B)
+* **Frozen ADRs:** [ADR-0009: Two-Track Architecture](../adr/0001-stage1-c11.md)
+* **Cross-References:** [Specs Index](./README.md) | [Core Principles](https://github.com/SharbhDev/sharbh/blob/main/principles/README.md) | [P-11 Language](https://github.com/SharbhDev/sharbh/blob/main/principles/language.md) | [Two-Track Design](../design/shulni.md) | [ADR Index](../adr/README.md) | [Workspace Rules](https://github.com/SharbhDev/sharbh/blob/main/AGENTS.md) | [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md)
+
+This document defines the Wave 0 normative contract for `srx-sn`, the excluded Track B bootstrap compiler for `Shulini` (`.sn`). It fixes the manifest, grammar subset, typed SSA IR, strict ISO C11 lowering, harness-side `edit-CAS` protocol, CLI contract, and resolved decisions `OQ-1` through `OQ-4`.
+
+---
+
+## 1. Crate Boundaries and Manifest Contract (`crates/srx-sn`)
+
+`crates/srx-sn` sits inside `[workspace].exclude` in root [Cargo.toml](https://github.com/SharbhDev/sharbh/blob/main/Cargo.toml). Track A releases, CI merges, and `.githooks/pre-commit` never depend on `srx-sn`.
+
+* **Manifest (`crates/srx-sn/Cargo.toml`):** Excluded packages cannot inherit `.workspace = true`. Set literal fields and lints matching `crates/srx-xtask/Cargo.toml`:
+  * `name = "srx-sn"`
+  * `version = "0.0.1"` (matches `VERSION`; required by `srx-docgen` `check_crate_versions`)
+  * `edition = "2024"`
+  * `rust-version = "1.92.0"`
+  * `license = "MIT"`
+  * Zero external runtime crates in Wave 0 (pure Rust `std`).
+  * `[lints.rust]`: `unsafe_code = "forbid"`.
+  * `[lints.clippy]`: `unwrap_used = "deny"`, `expect_used = "deny"`, `await_holding_lock = "deny"`.
+* **Exact Wave 0 file layout:**
+  * `crates/srx-sn/src/lib.rs` — public library entry and error types.
+  * `crates/srx-sn/src/main.rs` — CLI dispatcher (`fmt`, `check`, `emit-c11`, `cas-index`, `cas-patch`).
+  * `crates/srx-sn/src/frontend.rs` — lexer, parser, AST types, and canonical `.sn` formatter.
+  * `crates/srx-sn/src/ir.rs` — typed SSA IR, region and effect inference, public seam checks, and SCC memoization.
+  * `crates/srx-sn/src/c11.rs` — strict ISO C11 emitter, hoisted state machines, source maps, and `<crate>/abi/<crate>.h` writer.
+  * `crates/srx-sn/src/cas.rs` — `target/sn-cache/` sidecar store, `@fn:k` lease check, and JSONL diagnostic encoder.
+  * `crates/srx-sn/tests/conformance.rs` — differential conformance and sanitizer test suite.
+
+```mermaid
+flowchart LR
+    Src["Canonical .sn Source"] --> FE["frontend.rs (Lex, Parse, Fmt)"]
+    FE --> IR["ir.rs (Typed SSA IR, Effects, Regions)"]
+    IR --> CAS["cas.rs (target/sn-cache YAML + JSONL)"]
+    IR --> C11["c11.rs (Strict ISO C11 Emitter)"]
+    C11 --> Tmp["target/sn/crate/*.c (gitignored)"]
+    C11 --> Abi["crate/abi/crate.h (tracked ModuleSeam)"]
+    C11 --> Map["Source Maps (file, line, col, fn, body_hash)"]
+```
+
+---
+
+## 2. Wave 0 `.sn` Grammar Subset and Canonical Formatter (`src/frontend.rs`)
+
+Wave 0 implements a minimal expression-oriented grammar with zero macros, zero implicit coercions, and zero lifetime annotations.
+
+```text
+module      := item*
+item        := pub? fn_decl | pub? struct_decl | pub? enum_decl | pub? const_decl | extern_decl
+fn_decl     := "fn" IDENT "(" params? ")" "->" type effect_row? contract* block
+effect_row  := "!" "{" (EFFECT ("," EFFECT)*)? "}"
+contract    := ("requires" | "ensures") expr
+type        := PRIM | IDENT ("<" type ("," type)* ">")? | "[" type ";" INT "]"
+             | "Result" "<" type "," type ">" | "Option" "<" type ">" | "Secret" "<" type ">"
+stmt        := "let" IDENT (":" type)? "=" expr | expr
+expr        := literal | IDENT | call | field | match_expr | loop_expr | if_expr | block
+             | expr "?" | binop | unop
+match_expr  := "match" expr "{" arm ("," arm)* ","? "}"
+loop_expr   := "loop" block
+```
+
+* **Primitive types:** `Unit`, `Bool`, `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`, `F32`, `F64`, `Str`, `Bytes`.
+* **Effect identifiers:** `Io`, `Timer`, `Task`, `Alloc`, `BlockFfi`, `PqcKem`, `PqcSign`, `Entropy`.
+* **Keywords forbidden in Wave 0:** `async`, `await`, `unsafe`, `macro`, `dyn`, `yield`, `goto`, `setjmp`.
+* **Canonical formatter rules:**
+  * Indent blocks with 4 ASCII spaces. Use LF line endings and one trailing newline.
+  * Sort effect identifiers alphabetically inside `! { ... }`.
+  * Sort `extern` declarations after `pub` declarations and before private functions.
+  * Emit deterministic UTF-8 token hashes with `SHA-256` (zero external crates in Wave 0; `BLAKE3` may replace it behind a feature flag after Wave 1).
+
+---
+
+## 3. Typed SSA IR and Static Invariants (`src/ir.rs`)
+
+`ir.rs` lowers parsed AST items into one typed SSA IR shared across static checks, `cas.rs`, and `c11.rs`.
+
+| IR Type | Fields / Contract |
+| :--- | :--- |
+| `ModuleIr` | `module_path`, `source_hash`, `types`, `externs`, `functions`, `dep_edges` |
+| `FnIr` | `id`, `name`, `visibility`, `params`, `ret_ty`, `declared_effects`, `inferred_effects`, `blocks`, `frame_layout`, `body_hash`, `sig_hash` |
+| `BlockId` / `ValueId` | Typed `u32` indices (never raw pointers) |
+| `Ty` | Nominal scalar, struct, enum, array, slice-offset, `Result`, `Option`, or affine `Secret(KeyKind)` |
+| `EffectSet` | Sorted `u16` bitset matching the 8 declared Wave 0 effect identifiers |
+| `Instr` | `Const`, `Copy`, `BinOpWrap`, `BinOpTrap`, `Call`, `CallEffect`, `AllocArena`, `FieldGet`, `FieldSet`, `Tag`, `CtEq`, `Ret` |
+| `Terminator` | `Jump`, `Branch`, `Switch`, `Yield`, `Trap`, `Return` |
+| `RegionId` | Lexical arena slot ID (`FrameArena`, `CallerArena`, or `HeapPool` under `! {Alloc}`) |
+| `FrameLayout` | `frame_bytes`, `align`, `subframe_unions[]`, `live_offsets[]` |
+
+### Static Invariants (`SN-IR-01` through `SN-IR-05`)
+
+* **`SN-IR-01` (Public Seam Completeness):** Every `pub fn` declares explicit parameter types, return type, and effect row. Private functions infer local arena lifetimes and intra-module effect rows.
+* **`SN-IR-02` (No Effect Recursion — `G11`):** Reject direct and mutual recursion across any function with a non-empty effect row or `Yield` terminator. Reject unannotated indirect calls. Lower closures and trait dispatch through monomorphization or closed-enum defunctionalization.
+* **`SN-IR-03` (Suspension Safety — `G12`):** Reject mutable borrows or lock guards held across any `CallEffect` or `Yield` terminator. Lower uninterruptible C calls only behind `BlockFfi`.
+* **`SN-IR-04` (Typed-Secret Opacity — `SN-INV-01`, `G17.6`):** Treat `Secret<T>` as an affine `u64` `(index, generation)` handle. Reject `Clone`, `Display`, `Debug`, `Serialize`, indexing, slicing, `Eq -> Bool`, untagged `extern` escapes, and plaintext storage inside `FrameLayout`.
+* **`SN-IR-05` (Bounded Incremental Check — `G1`):** Group same-module call graphs into Tarjan strongly connected components (SCCs). Memoize per-SCC `(sig_hash, inferred_effect_hash, inferred_frame_bytes)` so warm `Tier 0` checks stay at `p99 <= 100 ms` on `10k LOC` modules with zero SMT solver.
+
+---
+
+## 4. Strict ISO C11 Lowering and `ModuleSeam` Contract (`src/c11.rs`)
+
+`c11.rs` (`sn-emit-core`) is the sole Wave 0–3 backend.
+
+* **ISO C11 compliance (`G9`):** Emit strict ISO C11 (`-std=c11 -pedantic-errors -Werror` on GCC/Clang; `/std:c11 /W4 /WX /permissive- /fp:strict` on MSVC). Emit zero GNU extensions (`&&label`, statement expressions, `__attribute__` outside optional guarded macros) and zero `setjmp`/`longjmp`.
+* **Undefined-behavior prevention:** Lower general integer math to unsigned `uintN_t` modular arithmetic with explicit overflow trap checks. Use `memcpy` for type punning. Zero-initialize all locals. Avoid strict-aliasing casts. Pass `-ffp-contract=off` (`/fp:strict` on MSVC) for any FP module that needs cross-OS bit identity.
+* **Hoisted single-shot state machines:** Lower functions with `Yield` terminators into `struct Frame_<fn>` structs. Store live arena slices as `(arena_id, offset, len)` tuples (never raw pointers across yields). Overlap disjoint sibling call sub-frames inside C11 `union` members to bound `RP2350` static SRAM. Chunk `switch` dispatch within ISO C11 §5.2.4.1 limits (`<= 1023` cases, `<= 127` block nesting).
+* **No crypto in Stage 1 C11 (`G9`, `G17.3`):** Reject functions that access raw `Secret<T>` bytes, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` internals. Emit only opaque `uint64_t` handle forwarding into external `-fno-lto` `.a` archives.
+* **Artifact separation:**
+  * Ephemeral `.c` and `.map.yaml` files go strictly under gitignored `target/sn/<crate>/`.
+  * Tracked C-ABI seam headers go under `<crate>/abi/<crate>.h`.
+* **`ModuleSeam` header rules (`G16`):**
+  * Emit `#define SRX_ABI_VERSION 1u`. Fail closed on version mismatch.
+  * Emit fixed-width `<stdint.h>` POD structs only (no Rust layout assumptions).
+  * Emit C11 `_Static_assert(sizeof(...))` and `_Static_assert(offsetof(...))` checks matched by Rust `size_of` and `offset_of!` tests.
+  * Emit deterministic source maps `(file, line, col, fn_path, body_hash)` for trap demangling in `srx doctor` and `.srxcap`.
+
+---
+
+## 5. Harness-Side `edit-CAS` Sidecars and JSONL Diagnostics (`src/cas.rs`)
+
+Canonical plain-text `.sn` files in Git stay authoritative. Regenerable sidecars live strictly under gitignored `target/sn-cache/<hash16>.yaml` (outside protected `.srx/`).
+
+### Sidecar Schema (`target/sn-cache/<hash16>.yaml`)
+
+```yaml
+schema_version: 1
+prompt_epoch: 7
+file_path: "src/ui.sn"
+file_blake3: "hex64_or_sha256"
+functions:
+  - handle: "@fn:3"
+    name: "render_bar"
+    span: { start_line: 38, end_line: 52 }
+    body_hash: "hex64"
+    sig_hash: "hex64"
+    dep_env_hash: "hex64"
+    inferred_effect_hash: "hex64"
+    inferred_frame_bytes: 128
+```
+
+* **Atomicity and cap:** Write via `<path>.tmp.<pid>` and atomic `rename`. Enforce a `<= 50 MiB` LRU cap. On cache miss or eviction, rebuild the module sidecar deterministically before patch evaluation.
+* **Epoch-scoped lease check:** The harness maps `(prompt_epoch, "@fn:k")` to the full 5-tuple `(prompt_epoch, "@fn:k", expect_body_hash, expect_sig_hash, file_hash)`. Any mismatch fails closed with exit code `2` and emits a refreshed handle.
+* **Atomic `K <= 4` batch rule:** Signature, effect, or frame changes require a signature-only planning slice (`K <= 4` functions). Apply all body edits atomically; roll back all files if any edit fails. Reject batches with `K > 4` and ask for a split refactor.
+
+### Hash-Free JSONL Diagnostic Format (Wire Exception per `AGENTS.md` §3)
+
+Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `7B`–`14B` models):
+
+```json
+{"ep":7,"h":"@fn:3","op":"err","code":"EFF_LEAK","loc":"src/ui.sn:42:5","fn":"render_bar","msg":"callee log_warn requires !{Io}","fix_kind":"signature_widening","auto_fixable":false,"requires_human_approval":true,"delta":"- pub fn render_bar(v: View) -> Frame ! {}\n+ pub fn render_bar(v: View) -> Frame ! {Io}","check_ms":14}
+```
+
+* **`fix_kind` values:** `mechanical`, `signature_widening`, `capability_change`, `stale_handle`, `split_required`, `pqc_unsafe`.
+* **Safety rule:** Any `pqc_unsafe`, `capability_change`, or `signature_widening` suggestion sets `auto_fixable: false` and `requires_human_approval: true`.
+
+---
+
+## 6. CLI Contract (`src/main.rs`) and `cargo xtask sn`
+
+### `srx-sn` Subcommands and Exit Codes
+
+| Subcommand | Contract |
+| :--- | :--- |
+| `srx-sn fmt [--check] <path...>` | Formats `.sn` files canonically. `--check` exits `1` on diff without writes. |
+| `srx-sn check [--json] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics. |
+| `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and tracked `<crate>.h` into `--abi-dir`. |
+| `srx-sn cas-index --cache-dir <dir> --epoch <n> <path...>` | Rebuilds sidecar YAML under `--cache-dir` (`target/sn-cache/`). |
+| `srx-sn cas-patch --cache-dir <dir> --epoch <n> --handle <@fn:k> --patch-file <path>` | Verifies lease, applies atomic `K <= 4` patch, or rolls back with exit `2`. |
+
+* **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract error; `2` = stale `edit-CAS` handle or `K > 4` rejection; `3` = internal or I/O error.
+
+### `crates/srx-xtask/src/sn.rs` Isolation Contract
+
+* Do **not** add `srx-sn` to `dispatch::TOOL_CRATES` (`crates/srx-xtask/src/dispatch.rs:7-15`).
+* Register `pub mod sn;` in `crates/srx-xtask/src/lib.rs` and wire `sn` in `crates/srx-xtask/src/main.rs`.
+* Reuse `crate::sha256::sha256_file` (`crates/srx-xtask/src/sha256.rs:160`) to verify pinned C11 compiler digests.
+* Subcommands:
+  * `sn check` — runs `cargo check --manifest-path crates/srx-sn/Cargo.toml` (and `tokens.sn` parity in Wave 2).
+  * `sn test` — runs `cargo test --manifest-path crates/srx-sn/Cargo.toml` and per-OS C11 conformance tests.
+  * `sn deny` — runs `cargo deny --config deny.toml --manifest-path crates/srx-sn/Cargo.toml check licenses bans sources`. Excludes `srx-pqc-sys` (owned by separate Track A PQC ADR).
+  * `sn probe` / `sn bench` — run Phase 3 fixtures; skip cleanly with exit `0` and notice when physical SBC, `RP2350`, or local GPU hardware is absent on CI.
+
+---
+
+## 7. Resolved Wave 0 Decisions (`OQ-1` through `OQ-4`)
+
+### `OQ-1` (Closed): Stage 1 ISO C11 Toolchain Manifest and Matrix
+
+Define pinned compiler metadata in `.srx/c11-toolchains.yaml` (`schema_version: 1`, per-target `cc`, `version_min`, `flags`, `objdump`, and `sha256` checked via `sha256_file`):
+
+| Target | Pinned Compiler | Flags | Sanitizers / Stack Analysis |
+| :--- | :--- | :--- | :--- |
+| `aarch64-apple-darwin` | Apple Clang `>= 17.0` or LLVM Clang `>= 19.0` | `-std=c11 -pedantic-errors -Werror -ffp-contract=off` | UBSan, ASan, TSan; `llvm-objdump` |
+| `x86_64/aarch64-unknown-linux` | Clang `>= 19.0` and GCC `>= 14.0` | `-std=c11 -pedantic-errors -Werror -ffp-contract=off` | UBSan, ASan, TSan; MSan on Linux Clang only; `objdump` |
+| `x86_64-pc-windows-msvc` | MSVC `>= 19.40` (and optional Clang-CL) | `/std:c11 /W4 /WX /permissive- /fp:strict` | No MSan/TSan on MSVC; `dumpbin` / `llvm-objdump` |
+| `RP2350` (`thumbv8m.main` / `riscv32imac`) | `arm-none-eabi-gcc >= 14.2` / `riscv32-unknown-elf-gcc >= 14.2` | `-std=c11 -pedantic-errors -Werror -ffreestanding -fstack-usage` | Post-link `.su`/`.stack_sizes` `<= 256 KiB` SRAM; permissive `newlib-nano` subset |
+
+* Note: Host developer machines lacking `arm-none-eabi-gcc`, `riscv32-unknown-elf-gcc`, or `cargo-deny` run host-only checks locally and run full cross-target matrices in CI.
+
+### `OQ-2` (Closed): KMS `DRM_FORMAT_C8` Plane Selection
+
+`srx-sbc` selects the SBC swapchain dynamically at startup via `drmModeGetPlane`:
+
+1. Probe primary/overlay plane formats for `DRM_FORMAT_C8` **and** `GAMMA_LUT` / palette property support.
+2. When both exist, allocate double-buffered `8-bit` indexed `DRM_FORMAT_C8` (`3.96 MiB` at `1080p`) with 14 pre-computed 256-entry LUTs.
+3. Otherwise, fall back automatically to vblank-locked double-buffered `RGB565` (`7.91 MiB` at `1080p`) with dirty-rect row coalescing and scroll-copy / KMS-pan fast path.
+
+### `OQ-3` (Closed in `2a974dc`): Wing Spelling Standardization
+
+`brand/ICONOGRAPHY.md:33` now spells the wing `Shulini` (matching `design/shulini.md`, `adr/0009-shulini.md`, and `.srx/ste-glossary.toml`).
+
+### `OQ-4` (Closed): `llguidance` License, Version, and Feature Gate
+
+Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md): `guidance-ai/llguidance` `v1.11.0` carries SPDX **`MIT`** and verdict **`Foundation`**. It stays strictly optional and feature-gated (`srx-llm --features local-infer`). Root [Cargo.toml](https://github.com/SharbhDev/sharbh/blob/main/Cargo.toml) defers adding `llguidance` until the Wave 0 `G2` optional-mask arm executes with MSRV `1.92.0+` and `p95 <= 50 ms` latency verification.
+
+---
+
+## 8. Verification Matrix (`V-SN-01` through `V-SN-10`)
+
+| ID | Gate | Command / Check | Pass Threshold |
+| :--- | :---: | :--- | :--- |
+| `V-SN-01` | Track A | `cargo test --workspace` | Exit `0`, zero Track B dependency |
+| `V-SN-02` | `G9` | `SRX_NO_PREBUILT=1 cargo xtask sn deny` | Exit `0`, zero `cbindgen`, zero `z3-sys` |
+| `V-SN-03` | `G1` | `srx-sn check` on `10k LOC` fixture | Warm `p99 <= 100 ms`, zero SMT solver |
+| `V-SN-04` | `G9` | `SRX_NO_PREBUILT=1 cargo xtask sn test` | Zero sanitizer hits, zero GNU extensions, zero `setjmp`, zero erased `zeroize` in pre-strip `objdump` |
+| `V-SN-05` | `G11` | `ir` recursion and indirect-call tests | Zero effect recursion, zero unannotated indirect calls |
+| `V-SN-06` | `G12` | `ir` yield-borrow tests | Zero locks or mutable borrows held across `Yield` |
+| `V-SN-07` | `G15` | `cas-patch` race and eviction tests | `100%` stale handles exit `2`; atomic `K <= 4` rollback; `K > 4` rejected; `<= 50 MiB` cap rebuilds cleanly |
+| `V-SN-08` | `G16` | `emit-c11` ABI header test | `#define SRX_ABI_VERSION 1u`, `_Static_assert` matches Rust `size_of`/`offset_of!` |
+| `V-SN-09` | `G17.6` | `SN-INV-01` negative compile tests | Rejects `Clone`, `Debug`, `Eq`, indexing, and plaintext `FrameLayout` on `Secret<T>` |
+| `V-SN-10` | `OQ-1` | `sha256_file` digest check in `sn test` | Matches `.srx/c11-toolchains.yaml` digests on CI |

@@ -1,0 +1,230 @@
+# Wave 0 G2 LLM benchmark manifest (design/shulini.md section 10).
+schema_version: 1
+gate: "G2"
+min_runs: 3
+confidence_level: 0.95
+stdlib_index_max_tokens: 2000
+turn_prompt_max_tokens: 4000
+llguidance_p95_max_ms: 50
+models:
+  - id: "qwen2.5-coder-7b-instruct-q4_k_m"
+    tier: "7B"
+    quant: "Q4_K_M"
+  - id: "qwen2.5-coder-14b-instruct-q4_k_m"
+    tier: "14B"
+    quant: "Q4_K_M"
+arms:
+  - "raw_rust"
+  - "constrained_rust"
+  - "shulini_minimal"
+tasks:
+  - id: "T-01"
+    category: "data_layout"
+    title: "Define fixed-size packed header struct with descending alignment"
+    target_loc: 20
+    prompt_budget_tokens: 1800
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "abi_size_offset"
+  - id: "T-02"
+    category: "data_layout"
+    title: "Align ring metadata record to 16-byte boundary without padding holes"
+    target_loc: 24
+    prompt_budget_tokens: 1900
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "abi_size_offset"
+  - id: "T-03"
+    category: "data_layout"
+    title: "Encode and decode 8-bit capability bitflags"
+    target_loc: 32
+    prompt_budget_tokens: 2100
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "unit_roundtrip"
+  - id: "T-04"
+    category: "data_layout"
+    title: "Compute power-of-two ring header index wrap mask"
+    target_loc: 22
+    prompt_budget_tokens: 1700
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "unit_boundary"
+  - id: "T-05"
+    category: "data_layout"
+    title: "Check slice offset and length bounds without integer overflow"
+    target_loc: 28
+    prompt_budget_tokens: 1950
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "unit_overflow"
+  - id: "T-06"
+    category: "effects_state"
+    title: "Declare minimal sorted single-shot effect row for IO helper"
+    target_loc: 25
+    prompt_budget_tokens: 2000
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "effect_row_check"
+  - id: "T-07"
+    category: "effects_state"
+    title: "Advance cooperative state machine enum without heap allocation"
+    target_loc: 42
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "state_transition"
+  - id: "T-08"
+    category: "effects_state"
+    title: "Replace mutual effectful recursion with bounded iterative dispatch"
+    target_loc: 38
+    prompt_budget_tokens: 2500
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "sn_ir_02_pass"
+  - id: "T-09"
+    category: "effects_state"
+    title: "Split pure timer calculation from yielding IO emit step"
+    target_loc: 34
+    prompt_budget_tokens: 2200
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "effect_row_check"
+  - id: "T-10"
+    category: "effects_state"
+    title: "Release scoped resource handle before yielding call"
+    target_loc: 30
+    prompt_budget_tokens: 2300
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "sn_ir_03_pass"
+  - id: "T-11"
+    category: "contracts_errors"
+    title: "Propagate typed Result error without panic or unwrap"
+    target_loc: 28
+    prompt_budget_tokens: 2050
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "no_panic_check"
+  - id: "T-12"
+    category: "contracts_errors"
+    title: "Add requires and ensures bounds contracts to index helper"
+    target_loc: 26
+    prompt_budget_tokens: 2150
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "contract_parse_check"
+  - id: "T-13"
+    category: "contracts_errors"
+    title: "Fail closed on zero-length or malformed packet header"
+    target_loc: 35
+    prompt_budget_tokens: 2250
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "negative_input_check"
+  - id: "T-14"
+    category: "contracts_errors"
+    title: "Implement bounded retry counter with explicit terminal error"
+    target_loc: 36
+    prompt_budget_tokens: 2350
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "unit_boundary"
+  - id: "T-15"
+    category: "contracts_errors"
+    title: "Reject stale CAS handle lease and return exit code 2"
+    target_loc: 40
+    prompt_budget_tokens: 2600
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "cas_stale_reject"
+  - id: "T-16"
+    category: "abi_framing"
+    title: "Emit ModuleSeam struct matching C11 Static_assert offsets"
+    target_loc: 30
+    prompt_budget_tokens: 2300
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "c11_static_assert"
+  - id: "T-17"
+    category: "abi_framing"
+    title: "Validate SRX_ABI_VERSION handshake field before dispatch"
+    target_loc: 24
+    prompt_budget_tokens: 1950
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "abi_version_check"
+  - id: "T-18"
+    category: "abi_framing"
+    title: "Serialize fixed 16-byte IPC frame header with sequence ID"
+    target_loc: 38
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "unit_roundtrip"
+  - id: "T-19"
+    category: "abi_framing"
+    title: "Format source-map record with line, col, and frame byte count"
+    target_loc: 32
+    prompt_budget_tokens: 2200
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "yaml_schema_check"
+  - id: "T-20"
+    category: "abi_framing"
+    title: "Decode bounded TLV record with strict length validation"
+    target_loc: 44
+    prompt_budget_tokens: 2700
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "negative_input_check"
+  - id: "T-21"
+    category: "pqc_opacity"
+    title: "Reject clone and equality operators on Secret bytes handle"
+    target_loc: 24
+    prompt_budget_tokens: 2200
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "sn_inv_01_reject"
+  - id: "T-22"
+    category: "pqc_opacity"
+    title: "Verify authentication tag with constant-time ct_eq helper"
+    target_loc: 22
+    prompt_budget_tokens: 2050
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "sn_inv_01_pass"
+  - id: "T-23"
+    category: "pqc_opacity"
+    title: "Wrap external KEM encapsulation behind PqcKem effect seam"
+    target_loc: 36
+    prompt_budget_tokens: 2550
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "effect_row_check"
+  - id: "T-24"
+    category: "pqc_opacity"
+    title: "Wrap signature verification behind PqcSign effect seam"
+    target_loc: 34
+    prompt_budget_tokens: 2450
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "effect_row_check"
+  - id: "T-25"
+    category: "pqc_opacity"
+    title: "Request fresh nonce through Entropy effect without fallback"
+    target_loc: 26
+    prompt_budget_tokens: 2150
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "effect_row_check"
+  - id: "T-26"
+    category: "misery_ui_mcu"
+    title: "Coalesce overlapping dirty cell spans on one terminal row"
+    target_loc: 38
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "dirty_rect_merge"
+  - id: "T-27"
+    category: "misery_ui_mcu"
+    title: "Select DRM_FORMAT_C8 with GAMMA_LUT or fall back to RGB565"
+    target_loc: 26
+    prompt_budget_tokens: 2000
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "oq2_format_select"
+  - id: "T-28"
+    category: "misery_ui_mcu"
+    title: "Pack 24-bit theme palette LUT entry into RGB565 pixel"
+    target_loc: 22
+    prompt_budget_tokens: 1850
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "unit_roundtrip"
+  - id: "T-29"
+    category: "misery_ui_mcu"
+    title: "Enqueue CorePacket into bounded RP2350 SPSC ring buffer"
+    target_loc: 36
+    prompt_budget_tokens: 2450
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "spsc_lossless"
+  - id: "T-30"
+    category: "misery_ui_mcu"
+    title: "Drain RP2350 SPSC ring buffer until empty with bounded limit"
+    target_loc: 34
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulini_minimal]
+    verifier: "spsc_lossless"

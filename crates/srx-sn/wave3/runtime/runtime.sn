@@ -1,0 +1,214 @@
+pub struct BufLeasePod {
+    index: U32,
+    generation: U32,
+}
+
+pub struct SlabStatePod {
+    capacity: U32,
+    active_count: U32,
+    draining_count: U32,
+    draining_cap: U32,
+    next_generation: U32,
+    slab_exhausted_count: U32,
+    stuck_fd_escalations: U32,
+    post_free_writes: U32,
+}
+
+pub struct LeaseSlotPod {
+    state: U32,
+    generation: U32,
+    cancel_deadline_ns: U64,
+    fd_id: U32,
+    reserved: U32,
+}
+
+pub struct DualChannelPod {
+    has_hook: Bool,
+    pad0: U8,
+    pad1: U16,
+    hook_state: U32,
+    hook_last_ns: U64,
+    osc_state: U32,
+    pad2: U32,
+}
+
+pub struct ComposerGuardPod {
+    last_human_keystroke_ns: U64,
+    prompt_empty: Bool,
+    copy_mode_active: Bool,
+    pad0: U16,
+    pad1: U32,
+}
+
+pub struct PoolPartitionPod {
+    net_active: U32,
+    net_cap: U32,
+    fs_active: U32,
+    fs_cap: U32,
+    db_active: U32,
+    db_cap: U32,
+}
+
+pub enum SlotState {
+    SlotFree,
+    SlotInFlight,
+    SlotDraining,
+    SlotEscalated,
+}
+
+pub enum CancelOutcome {
+    CancelOk,
+    CancelSlabExhausted,
+    CancelStaleLease,
+    CancelEscalatedFd,
+}
+
+pub enum BlockPoolKind {
+    PoolNet,
+    PoolFs,
+    PoolDb,
+}
+
+pub enum AgentStateCode {
+    AgentIdle,
+    AgentWorking,
+    AgentWaitingInput,
+    AgentError,
+}
+
+pub enum RuntimeBackend {
+    BackendRust,
+    BackendSn,
+}
+
+extern fn leaf_block_ffi_db_step(stmt_id: U32) -> U32 ! {BlockFfi}
+
+extern fn leaf_block_ffi_fs_sync(fd_id: U32) -> U32 ! {BlockFfi}
+
+extern fn leaf_block_ffi_net_dns(req_id: U32) -> U32 ! {BlockFfi}
+
+extern fn leaf_cancel_io_cooperative(fd_id: U32, generation: U32) -> U32 ! {Io}
+
+extern fn leaf_escalate_close_fd(fd_id: U32) -> U32 ! {Io}
+
+pub fn rt_lease_matches(slot: LeaseSlotPod, lease: BufLeasePod) -> Bool ! {} {
+    slot.state == SlotInFlight && slot.generation == lease.generation
+}
+
+pub fn rt_slab_init(capacity: U32, draining_cap: U32) -> SlabStatePod ! {} {
+    SlabStatePod { capacity: capacity, active_count: 0, draining_count: 0, draining_cap: draining_cap, next_generation: 1, slab_exhausted_count: 0, stuck_fd_escalations: 0, post_free_writes: 0 }
+}
+
+pub fn rt_slab_can_acquire(slab: SlabStatePod) -> Bool ! {} {
+    slab.active_count + slab.draining_count < slab.capacity
+}
+
+pub fn rt_slab_acquire(slab: SlabStatePod) -> SlabStatePod ! {} {
+    if rt_slab_can_acquire(slab) {
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count + 1, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation + 1, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+    } else {
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count + 1, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+    }
+}
+
+pub fn rt_slab_begin_drain(slab: SlabStatePod) -> SlabStatePod ! {} {
+    if slab.active_count > 0 && slab.draining_count < slab.draining_cap {
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count - 1, draining_count: slab.draining_count + 1, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+    } else {
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count + 1, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+    }
+}
+
+pub fn rt_slab_finish_drain(slab: SlabStatePod) -> SlabStatePod ! {} {
+    if slab.draining_count > 0 {
+        SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: slab.draining_count - 1, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations, post_free_writes: slab.post_free_writes }
+    } else {
+        slab
+    }
+}
+
+pub fn rt_slab_record_escalation(slab: SlabStatePod) -> SlabStatePod ! {} {
+    let next_draining = if slab.draining_count > 0 {
+        slab.draining_count - 1
+    } else {
+        0
+    }
+    SlabStatePod { capacity: slab.capacity, active_count: slab.active_count, draining_count: next_draining, draining_cap: slab.draining_cap, next_generation: slab.next_generation, slab_exhausted_count: slab.slab_exhausted_count, stuck_fd_escalations: slab.stuck_fd_escalations + 1, post_free_writes: slab.post_free_writes }
+}
+
+pub fn rt_slot_cancel_step(slot: LeaseSlotPod, lease: BufLeasePod, now_ns: U64) -> U32 ! {Io} {
+    if slot.generation != lease.generation {
+        CancelStaleLease
+    } else {
+        if slot.state == SlotInFlight {
+            let cancel_rc = leaf_cancel_io_cooperative(slot.fd_id, lease.generation)
+            if cancel_rc == 0 {
+                CancelSlabExhausted
+            } else {
+                CancelOk
+            }
+        } else {
+            if slot.state == SlotDraining && now_ns >= slot.cancel_deadline_ns {
+                let esc_rc = leaf_escalate_close_fd(slot.fd_id)
+                if esc_rc == 0 {
+                    CancelSlabExhausted
+                } else {
+                    CancelEscalatedFd
+                }
+            } else {
+                CancelStaleLease
+            }
+        }
+    }
+}
+
+pub fn rt_pool_can_submit(pools: PoolPartitionPod, kind: U32) -> Bool ! {} {
+    match kind {
+        PoolNet => pools.net_active < pools.net_cap,
+        PoolFs => pools.fs_active < pools.fs_cap,
+        PoolDb => pools.db_active < pools.db_cap,
+        _ => false,
+    }
+}
+
+pub fn rt_dispatch_block_ffi(kind: U32, id: U32) -> U32 ! {BlockFfi} {
+    match kind {
+        PoolNet => leaf_block_ffi_net_dns(id),
+        PoolFs => leaf_block_ffi_fs_sync(id),
+        PoolDb => leaf_block_ffi_db_step(id),
+        _ => 0,
+    }
+}
+
+pub fn rt_pty_effective_state(status: DualChannelPod, now_ns: U64) -> U32 ! {} {
+    let elapsed = if now_ns >= status.hook_last_ns {
+        now_ns - status.hook_last_ns
+    } else {
+        0
+    }
+    if status.has_hook && elapsed < 120000000000 {
+        status.hook_state
+    } else {
+        status.osc_state
+    }
+}
+
+pub fn rt_pty_composer_can_inject(guard: ComposerGuardPod, now_ns: U64) -> Bool ! {} {
+    guard.prompt_empty && !guard.copy_mode_active && now_ns >= guard.last_human_keystroke_ns && now_ns - guard.last_human_keystroke_ns >= 1500000000
+}
+
+pub fn rt_dormant_sqpoll_count() -> U32 ! {} {
+    0
+}
+
+pub fn rt_dormant_idle_timer_count() -> U32 ! {} {
+    0
+}
+
+pub fn rt_select_backend(prefer_sn: Bool) -> U32 ! {} {
+    if prefer_sn {
+        BackendSn
+    } else {
+        BackendRust
+    }
+}

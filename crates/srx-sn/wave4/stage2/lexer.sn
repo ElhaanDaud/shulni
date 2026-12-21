@@ -1,0 +1,215 @@
+pub struct LexTokenPod {
+    kind: U32,
+    start: U32,
+    len: U32,
+    line: U32,
+    col: U32,
+    pad0: U32,
+    hash64: U64,
+}
+
+pub struct LexStepPod {
+    kind: U32,
+    advance: U32,
+    is_forbidden: Bool,
+    is_effect: Bool,
+    pad0: U16,
+}
+
+pub enum TokKindCode {
+    TokIdent,
+    TokInt,
+    TokStr,
+    TokLBrace,
+    TokRBrace,
+    TokLParen,
+    TokRParen,
+    TokLBracket,
+    TokRBracket,
+    TokComma,
+    TokColon,
+    TokSemi,
+    TokDot,
+    TokBang,
+    TokQuestion,
+    TokArrow,
+    TokFatArrow,
+    TokEq,
+    TokEqEq,
+    TokNe,
+    TokLt,
+    TokLe,
+    TokGt,
+    TokGe,
+    TokPlus,
+    TokMinus,
+    TokStar,
+    TokSlash,
+    TokPercent,
+    TokAndAnd,
+    TokOrOr,
+    TokAt,
+    TokEof,
+    TokInvalid,
+}
+
+pub fn lex_is_ws_inline(b: U8) -> Bool ! {} {
+    b == 32 || b == 9 || b == 13
+}
+
+pub fn lex_is_newline(b: U8) -> Bool ! {} {
+    b == 10
+}
+
+pub fn lex_is_digit(b: U8) -> Bool ! {} {
+    b >= 48 && b <= 57
+}
+
+pub fn lex_is_ident_start(b: U8) -> Bool ! {} {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
+}
+
+pub fn lex_is_ident_cont(b: U8) -> Bool ! {} {
+    lex_is_ident_start(b) || lex_is_digit(b)
+}
+
+pub fn lex_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
+    acc * 131 + byte
+}
+
+pub fn lex_is_forbidden_kw(len: U32, poly: U64) -> Bool ! {} {
+    if len == 5 && poly == 28827113792 {
+        true
+    } else {
+        if len == 5 && poly == 28835693654 {
+            true
+        } else {
+            if len == 6 && poly == 4546455489022 {
+                true
+            } else {
+                if len == 5 && poly == 32320270200 {
+                    true
+                } else {
+                    if len == 3 && poly == 1732061 {
+                        true
+                    } else {
+                        if len == 5 && poly == 35872287505 {
+                            true
+                        } else {
+                            if len == 4 && poly == 233473551 {
+                                true
+                            } else {
+                                len == 6 && poly == 4466648413899
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn lex_is_effect_ident(len: U32, poly: U64) -> Bool ! {} {
+    if len == 5 && poly == 19387156721 {
+        true
+    } else {
+        if len == 8 && poly == 44246267385639788 {
+            true
+        } else {
+            if len == 7 && poly == 352998171009873 {
+                true
+            } else {
+                if len == 2 && poly == 9674 {
+                    true
+                } else {
+                    if len == 6 && poly == 3119861524577 {
+                        true
+                    } else {
+                        if len == 7 && poly == 408701877772283 {
+                            true
+                        } else {
+                            if len == 4 && poly == 190519433 {
+                                true
+                            } else {
+                                len == 5 && poly == 24975926813
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn lex_punct_step(b0: U8, b1: U8) -> LexStepPod ! {} {
+    if b0 == 45 && b1 == 62 {
+        LexStepPod { kind: TokArrow, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+    } else {
+        if b0 == 61 && b1 == 62 {
+            LexStepPod { kind: TokFatArrow, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+        } else {
+            if b0 == 61 && b1 == 61 {
+                LexStepPod { kind: TokEqEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+            } else {
+                if b0 == 33 && b1 == 61 {
+                    LexStepPod { kind: TokNe, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                } else {
+                    if b0 == 60 && b1 == 61 {
+                        LexStepPod { kind: TokLe, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                    } else {
+                        if b0 == 62 && b1 == 61 {
+                            LexStepPod { kind: TokGe, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                        } else {
+                            if b0 == 38 && b1 == 38 {
+                                LexStepPod { kind: TokAndAnd, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                            } else {
+                                if b0 == 124 && b1 == 124 {
+                                    LexStepPod { kind: TokOrOr, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                } else {
+                                    lex_punct_one(b0)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn lex_punct_one(b0: U8) -> LexStepPod ! {} {
+    let kind = match b0 {
+        123 => TokLBrace,
+        125 => TokRBrace,
+        40 => TokLParen,
+        41 => TokRParen,
+        91 => TokLBracket,
+        93 => TokRBracket,
+        44 => TokComma,
+        58 => TokColon,
+        59 => TokSemi,
+        46 => TokDot,
+        33 => TokBang,
+        63 => TokQuestion,
+        61 => TokEq,
+        60 => TokLt,
+        62 => TokGt,
+        43 => TokPlus,
+        45 => TokMinus,
+        42 => TokStar,
+        47 => TokSlash,
+        37 => TokPercent,
+        64 => TokAt,
+        _ => TokInvalid,
+    }
+    let adv = if kind == TokInvalid {
+        0
+    } else {
+        1
+    }
+    LexStepPod { kind: kind, advance: adv, is_forbidden: false, is_effect: false, pad0: 0 }
+}
+
+pub fn lex_stream_mix(acc: U64, kind: U32, len: U32, tok_poly: U64) -> U64 ! {} {
+    (acc * 131 + kind * 17 + len + tok_poly) % 2305843009213693951
+}
