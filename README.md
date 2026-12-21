@@ -46,7 +46,7 @@
 In classical Indian iconography, **Shulini** (*Ugra-Shulini*) wields the trident (*Trishula*) and forms one wing of Sharabheshwara. In the Sharbh Trinity, Shulni stands for the Right-Hand Path (*Dakshinacara*): strict order, static verification, and clear invariants before execution.
 
 <p align="center">
-  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing Prangri on the left wing, Sharbh at the center, and Shulni on the right wing" width="100%" />
+  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing Shulni on the viewer-left, Sharbh at the center, and Prangri on the viewer-right" width="100%" />
 </p>
 
 ## Documentation, Community, and License
