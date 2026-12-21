@@ -5,6 +5,9 @@ members = [
     "crates/sn-sys",
     "crates/srx-sn",
 ]
+exclude = [
+    "crates/sn-site",
+]
 
 [workspace.package]
 version = "0.0.1"

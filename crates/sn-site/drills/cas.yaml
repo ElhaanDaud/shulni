@@ -1,0 +1,78 @@
+slug: "cas"
+title: "edit-CAS Handle & Lease Recovery"
+eyebrow: "LOCAL LLM HARNESS"
+subtitle: "Master ephemeral @fn:k handles, stale-lease exit code 2, atomic K<=4 batches, and hash-free JSONL diagnostics."
+gate_ref: "G15 / specs/sn.md §5"
+rounds:
+  - prompt: "Where do regenerable edit-CAS sidecar YAML files live?"
+    code: "srx-sn cas-index --cache-dir target/sn-cache --epoch 7 src/ui.sn"
+    choices:
+      - label: "Inside protected .srx/"
+        correct: false
+        feedback: "Mutable sidecars never enter protected .srx/ configuration directories."
+      - label: "Gitignored target/sn-cache/ (<= 50 MiB LRU)"
+        correct: true
+        feedback: "Plain-text .sn files in Git stay authoritative. Sidecars live under target/sn-cache/."
+      - label: "Committed next to every .sn file"
+        correct: false
+        feedback: "Committing regenerable hashes creates merge conflicts on every branch."
+  - prompt: "What exit code does srx-sn cas-patch return when an @fn:k handle is stale?"
+    code: "srx-sn cas-patch --epoch 7 --handle @fn:3 --patch-file patch.sn"
+    choices:
+      - label: "Exit code 0 (auto-merge)"
+        correct: false
+        feedback: "Stale handles fail closed without modifying source files."
+      - label: "Exit code 2 (stale handle or K > 4)"
+        correct: true
+        feedback: "Exit 0 = pass, 1 = compile error, 2 = stale edit-CAS handle or K > 4, 3 = I/O error."
+      - label: "Exit code 3 (I/O error)"
+        correct: false
+        feedback: "Exit code 3 is reserved for internal or filesystem I/O failures."
+  - prompt: "Why are raw SHA-256 or BLAKE3 hashes excluded from LLM-visible JSONL diagnostics?"
+    code: "{\"ep\":7,\"h\":\"@fn:3\",\"op\":\"err\",\"code\":\"EFF_LEAK\",\"fix_kind\":\"signature_widening\"}"
+    choices:
+      - label: "Small 7B-14B models hallucinate 64-char hex hashes"
+        correct: true
+        feedback: "The harness stores full hashes sidecar-side and exposes short ephemeral handles like @fn:3."
+      - label: "JSON cannot encode hex strings"
+        correct: false
+        feedback: "JSON encodes strings easily; omission is a token-economy and reliability decision."
+      - label: "Hashes leak private keys"
+        correct: false
+        feedback: "Public AST hashes do not contain secrets; omitting them prevents wasted retries."
+  - prompt: "What is the maximum number of functions in one atomic edit-CAS batch?"
+    code: "pub const MAX_BATCH_FUNCTIONS: usize = ???;"
+    choices:
+      - label: "K <= 4 functions"
+        correct: true
+        feedback: "If any edit fails, cas-patch rolls back all files. Batches with K > 4 require a split refactor."
+      - label: "K <= 64 functions"
+        correct: false
+        feedback: "Large multi-file rewrites exceed compact local-model planning budgets."
+      - label: "Unlimited"
+        correct: false
+        feedback: "Unbounded batches violate Gate G15 safety rules."
+  - prompt: "Which fields are forced when a diagnostic has fix_kind: signature_widening?"
+    code: "\"fix_kind\":\"signature_widening\",\"auto_fixable\":???,\"requires_human_approval\":???"
+    choices:
+      - label: "auto_fixable: false, requires_human_approval: true"
+        correct: true
+        feedback: "Widening a public effect row or capability expands authority and requires human review."
+      - label: "auto_fixable: true, requires_human_approval: false"
+        correct: false
+        feedback: "Only mechanical edits may set auto_fixable: true."
+      - label: "Fields omitted"
+        correct: false
+        feedback: "Every JSONL line carries explicit fix_kind and approval flags."
+  - prompt: "What is the Gate G15 token budget for the compact sn-base/sn-sys stdlib index?"
+    code: "srx-sn stdlib-index --max-tokens ???"
+    choices:
+      - label: "<= 2,000 tokens"
+        correct: true
+        feedback: "MAX_STDLIB_INDEX_TOKENS is 2000 so local 7B-14B prompts stay within 4,000 tokens per turn."
+      - label: "<= 32,000 tokens"
+        correct: false
+        feedback: "32k tokens crowds out code context and slows local inference."
+      - label: "<= 100 tokens"
+        correct: false
+        feedback: "100 tokens cannot hold primitive, effect, crypto, and stdlib signatures."

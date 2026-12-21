@@ -1,0 +1,78 @@
+slug: "effects"
+title: "Effect Row Gatekeeper"
+eyebrow: "EFFECT SYSTEM"
+subtitle: "Practice sorted effect rows, SN-IR-01 seam rules, SN-IR-02 recursion bans, and BlockFfi isolation."
+gate_ref: "SN-IR-01 / SN-IR-02 / G11"
+rounds:
+  - prompt: "A public function calls extern fn io_emit() -> Unit ! {Io}. What must its signature declare?"
+    code: "extern fn io_emit(v: U64) -> Unit ! {Io}\npub fn send(v: U64) -> Unit ??? { io_emit(v) }"
+    choices:
+      - label: "! {} (inferred automatically)"
+        correct: false
+        feedback: "Private functions infer effects, but SN-IR-01 rejects undeclared effects on pub fn with EFF_LEAK."
+      - label: "! {Io}"
+        correct: true
+        feedback: "SN-IR-01 requires every pub fn to declare explicit parameter types, return type, and sorted effect row."
+      - label: "async fn"
+        correct: false
+        feedback: "async is a forbidden keyword in Shulni. Use sorted effect rows instead."
+  - prompt: "How does the canonical formatter sort multiple effects in a function row?"
+    code: "pub fn step() -> Unit ! {Timer, Io} { ... }"
+    choices:
+      - label: "! {Timer, Io} (declaration order)"
+        correct: false
+        feedback: "Unsorted rows produce formatter diffs and break deterministic signature hashes."
+      - label: "! {Io, Timer} (alphabetical)"
+        correct: true
+        feedback: "srx-sn fmt sorts effect identifiers alphabetically inside ! { ... } for stable sig_hash values."
+      - label: "! {Io | Timer}"
+        correct: false
+        feedback: "Shulni separates effect identifiers with commas inside braces."
+  - prompt: "Two functions step_a and step_b call each other while carrying ! {Timer}. What happens?"
+    code: "pub fn step_a() -> Unit ! {Timer} { step_b() }\npub fn step_b() -> Unit ! {Timer} { tick(); step_a() }"
+    choices:
+      - label: "Compiled with dynamic stack growth"
+        correct: false
+        feedback: "RP2350 has no MMU and caps total static SRAM at 256 KiB."
+      - label: "Rejected with SN_IR_02"
+        correct: true
+        feedback: "SN-IR-02 (G11) rejects direct and mutual recursion across any effectful or yielding function."
+      - label: "Lowered via setjmp/longjmp"
+        correct: false
+        feedback: "setjmp and longjmp are strictly forbidden in Shulni and Stage 1 ISO C11."
+  - prompt: "A function holds a variable named my_lock across a yielding io_flush() call. Which rule fires?"
+    code: "pub fn bad() -> Unit ! {Io} {\n    let my_lock = 1\n    io_flush()\n}"
+    choices:
+      - label: "SN_IR_03 (suspension safety)"
+        correct: true
+        feedback: "SN_IR_03 (G12) rejects locks or guards held across CallEffect or Yield terminators."
+      - label: "C11_NO_CRYPTO"
+        correct: false
+        feedback: "C11_NO_CRYPTO applies only to @crypto_leaf functions during Stage 1 C11 lowering."
+      - label: "Passes silently"
+        correct: false
+        feedback: "Holding locks across suspension points risks deadlock under cooperative scheduling."
+  - prompt: "Which effect isolates blocking C library calls that cannot yield cooperatively?"
+    code: "extern fn dns_lookup(host: Str) -> U32 ! {???}"
+    choices:
+      - label: "BlockFfi"
+        correct: true
+        feedback: "BlockFfi routes uninterruptible calls to bounded Net, Fs, or Db pools in sn-sys."
+      - label: "Alloc"
+        correct: false
+        feedback: "Alloc marks bounded host pool allocation and does not isolate blocking OS calls."
+      - label: "Entropy"
+        correct: false
+        feedback: "Entropy marks SP 800-90B hardware random source access."
+  - prompt: "Which Wave 0 effect set is allowed to be pure (non-yielding) inside srx-sn?"
+    code: "effects:\n  pure: [???]\n  yielding: [BlockFfi, Io, Task, Timer]"
+    choices:
+      - label: "Alloc, Entropy, PqcKem, PqcSign"
+        correct: true
+        feedback: "guide.rs partitions those four effects as pure and BlockFfi, Io, Task, Timer as yielding."
+      - label: "Io, Timer, Task, BlockFfi"
+        correct: false
+        feedback: "Those four effects can suspend execution in the cooperative reactor."
+      - label: "Unsafe, Async, Macro, Dyn"
+        correct: false
+        feedback: "All four of those keywords are forbidden in Shulni."

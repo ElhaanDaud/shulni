@@ -51,16 +51,54 @@ jobs:
           SRX_SN_CC: gcc
         run: cargo test --release -p srx-sn --test conformance
 
+  site-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/sn-site
+
+      - name: Check sn-site formatting
+        run: cargo fmt --manifest-path crates/sn-site/Cargo.toml -- --check
+
+      - name: Run sn-site clippy
+        run: cargo clippy --manifest-path crates/sn-site/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run sn-site tests
+        run: cargo test --manifest-path crates/sn-site/Cargo.toml
+
+      - name: Verify dual-target static site builds (website and gh-pages)
+        run: cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
+
   supply-chain:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check workspace against deny.toml
+      - name: Check root workspace against deny.toml
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
           arguments: --config deny.toml
           command-arguments: ""
           manifest-path: Cargo.toml
+
+      - name: Check sn-site workspace against deny.toml
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: crates/sn-site/Cargo.toml

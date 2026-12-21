@@ -1,0 +1,180 @@
+use crate::error::SiteError;
+use std::path::PathBuf;
+
+pub const CANONICAL_ORIGIN: &str = "https://shulni.sharbh.dev";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SiteTarget {
+    Website,
+    GhPages,
+}
+
+impl SiteTarget {
+    pub fn parse(raw: &str) -> Result<Self, SiteError> {
+        match raw.trim() {
+            "website" => Ok(Self::Website),
+            "gh-pages" => Ok(Self::GhPages),
+            other => Err(SiteError::CliUsage(format!(
+                "Unknown target '{other}'. Expected 'website' or 'gh-pages'."
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Website => "website",
+            Self::GhPages => "gh-pages",
+        }
+    }
+
+    pub fn default_origin(self) -> &'static str {
+        match self {
+            Self::Website => "https://shulni.sharbh.dev",
+            Self::GhPages => "https://sharbhdev.github.io",
+        }
+    }
+
+    pub fn default_base_path(self) -> &'static str {
+        match self {
+            Self::Website => "/",
+            Self::GhPages => "/shulni",
+        }
+    }
+
+    pub fn security_header_mode(self) -> &'static str {
+        match self {
+            Self::Website => "http_headers",
+            Self::GhPages => "meta_csp_only",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildOptions {
+    pub target: SiteTarget,
+    pub repo: PathBuf,
+    pub out: PathBuf,
+    pub origin: String,
+    pub base_path: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckOptions {
+    pub repo: PathBuf,
+    pub verify_targets: Vec<SiteTarget>,
+    pub out: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Command {
+    Build(BuildOptions),
+    Check(CheckOptions),
+    Help,
+    Version,
+}
+
+pub fn usage_text() -> &'static str {
+    "Usage:
+  sn-site build --target website|gh-pages --repo <dir> --out <dir> [--origin <url>] [--base-path <path>]
+  sn-site check --repo <dir> [--verify-target website|gh-pages ...] [--out <dir>]
+  sn-site --help | --version"
+}
+
+fn next_value(args: &[String], idx: &mut usize, flag: &str) -> Result<String, SiteError> {
+    *idx += 1;
+    args.get(*idx)
+        .cloned()
+        .ok_or_else(|| SiteError::CliUsage(format!("Missing value for flag '{flag}'.")))
+}
+
+pub fn parse_args(args: &[String]) -> Result<Command, SiteError> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err(SiteError::CliUsage(format!(
+            "Missing subcommand.\n{}",
+            usage_text()
+        )));
+    };
+    match first {
+        "-h" | "--help" | "help" => Ok(Command::Help),
+        "-V" | "--version" | "version" => Ok(Command::Version),
+        "build" => parse_build(&args[1..]),
+        "check" => parse_check(&args[1..]),
+        other => Err(SiteError::CliUsage(format!(
+            "Unknown subcommand '{other}'.\n{}",
+            usage_text()
+        ))),
+    }
+}
+
+fn parse_build(args: &[String]) -> Result<Command, SiteError> {
+    let mut target = SiteTarget::Website;
+    let mut repo = PathBuf::from(".");
+    let mut out: Option<PathBuf> = None;
+    let mut origin: Option<String> = None;
+    let mut base_path: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--target" => target = SiteTarget::parse(&next_value(args, &mut i, flag)?)?,
+            "--repo" => repo = PathBuf::from(next_value(args, &mut i, flag)?),
+            "--out" => out = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
+            "--origin" => origin = Some(next_value(args, &mut i, flag)?),
+            "--base-path" => base_path = Some(next_value(args, &mut i, flag)?),
+            other => {
+                return Err(SiteError::CliUsage(format!(
+                    "Unknown flag '{other}' for build."
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    let resolved_out =
+        out.ok_or_else(|| SiteError::CliUsage("build requires '--out <dir>'.".to_owned()))?;
+
+    Ok(Command::Build(BuildOptions {
+        target,
+        repo,
+        out: resolved_out,
+        origin: origin.unwrap_or_else(|| target.default_origin().to_owned()),
+        base_path: base_path.unwrap_or_else(|| target.default_base_path().to_owned()),
+    }))
+}
+
+fn parse_check(args: &[String]) -> Result<Command, SiteError> {
+    let mut repo = PathBuf::from(".");
+    let mut verify_targets: Vec<SiteTarget> = Vec::new();
+    let mut out: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--repo" => repo = PathBuf::from(next_value(args, &mut i, flag)?),
+            "--verify-target" => {
+                verify_targets.push(SiteTarget::parse(&next_value(args, &mut i, flag)?)?);
+            }
+            "--out" => out = Some(PathBuf::from(next_value(args, &mut i, flag)?)),
+            other => {
+                return Err(SiteError::CliUsage(format!(
+                    "Unknown flag '{other}' for check."
+                )));
+            }
+        }
+        i += 1;
+    }
+
+    if verify_targets.is_empty() {
+        verify_targets = vec![SiteTarget::Website, SiteTarget::GhPages];
+    }
+
+    Ok(Command::Check(CheckOptions {
+        repo,
+        verify_targets,
+        out,
+    }))
+}

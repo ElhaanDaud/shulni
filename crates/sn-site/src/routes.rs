@@ -1,0 +1,1359 @@
+use crate::cli::{CANONICAL_ORIGIN, SiteTarget};
+use crate::diagrams::{render_compiler_pipeline_svg, render_shulni_crest_svg};
+use crate::drills::{Drill, render_drill_page};
+use crate::error::SiteError;
+use crate::highlight::highlight_code;
+use crate::ingest::{DocPage, SiteData};
+use crate::markdown::{html_escape, render_markdown_doc};
+use crate::theme::icon;
+use crate::waves::{CompiledWaveModule, WaveBundle};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n";
+
+#[derive(Debug, Clone)]
+pub struct UrlResolver {
+    pub origin: String,
+    pub base_path: String,
+    pub asset_versions: BTreeMap<String, String>,
+}
+
+impl UrlResolver {
+    pub fn new(origin: &str, base_path: &str) -> Self {
+        let clean_origin = origin.trim_end_matches('/').to_owned();
+        let trimmed = base_path.trim().trim_matches('/');
+        let clean_base = if trimmed.is_empty() {
+            String::new()
+        } else {
+            format!("/{trimmed}")
+        };
+        Self {
+            origin: clean_origin,
+            base_path: clean_base,
+            asset_versions: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_asset_versions(mut self, versions: BTreeMap<String, String>) -> Self {
+        self.asset_versions = versions;
+        self
+    }
+
+    pub fn href(&self, route: &str) -> String {
+        if route.starts_with("http://") || route.starts_with("https://") {
+            return route.to_owned();
+        }
+        let path = if route.starts_with('/') {
+            route.to_owned()
+        } else {
+            format!("/{route}")
+        };
+        if self.base_path.is_empty() {
+            path
+        } else {
+            format!("{}{}", self.base_path, path)
+        }
+    }
+
+    pub fn canonical(&self, route: &str) -> String {
+        let path = if route.starts_with('/') {
+            route.to_owned()
+        } else {
+            format!("/{route}")
+        };
+        format!("{CANONICAL_ORIGIN}{path}")
+    }
+
+    pub fn mirror_url(&self, route: &str) -> String {
+        format!("{}{}", self.origin, self.href(route))
+    }
+
+    pub fn asset(&self, rel: &str) -> String {
+        let clean = rel.trim_start_matches('/');
+        let base = self.href(&format!("/assets/{clean}"));
+        match self.asset_versions.get(clean) {
+            Some(ver) => format!("{base}?v={ver}"),
+            None => base,
+        }
+    }
+}
+
+struct ShellCtx<'a> {
+    target: SiteTarget,
+    resolver: &'a UrlResolver,
+    version: &'a str,
+    git_sha: &'a str,
+}
+
+fn page_shell(
+    ctx: &ShellCtx<'_>,
+    route: &str,
+    title: &str,
+    description: &str,
+    body_html: &str,
+) -> String {
+    let nav_items: &[(&str, &str)] = &[
+        ("/waves/", "Waves"),
+        ("/reference/", "Reference"),
+        ("/gates/", "Gates"),
+        ("/docs/", "Docs"),
+        ("/learn/", "Learn"),
+    ];
+    let mut nav_links = String::new();
+    let mut mobile_links = String::new();
+    for (path, label) in nav_items {
+        let current = if route == *path || route.starts_with(path) {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        let url = html_escape(&ctx.resolver.href(path));
+        nav_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
+        mobile_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
+    }
+    mobile_links.push_str(&format!(
+        "<a href=\"{}\">Brand Kit</a>",
+        html_escape(&ctx.resolver.href("/brand/"))
+    ));
+    mobile_links.push_str(
+        "<a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
+    );
+
+    let meta_extras = match ctx.target {
+        SiteTarget::Website => String::new(),
+        SiteTarget::GhPages => format!(
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"{GH_PAGES_CSP}\">\n<meta name=\"robots\" content=\"noindex\">\n"
+        ),
+    };
+    let page_title = if title == "Shulni" {
+        "Shulni (.sn) — Systems & AI-Native Language for the Sharbh Trinity".to_owned()
+    } else {
+        format!("{title} — Shulni")
+    };
+    let short_sha: String = ctx.git_sha.chars().take(7).collect();
+    let canonical = ctx.resolver.canonical(route);
+    let og_image = format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg");
+
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+{meta_extras}\
+<title>{}</title>\n\
+<meta name=\"description\" content=\"{}\">\n\
+<link rel=\"canonical\" href=\"{}\">\n\
+<meta property=\"og:title\" content=\"{}\">\n\
+<meta property=\"og:description\" content=\"{}\">\n\
+<meta property=\"og:url\" content=\"{}\">\n\
+<meta property=\"og:type\" content=\"website\">\n\
+<meta property=\"og:image\" content=\"{}\">\n\
+<meta name=\"twitter:card\" content=\"summary_large_image\">\n\
+<link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">\n\
+<link rel=\"stylesheet\" href=\"{}\">\n\
+</head>\n<body>\n\
+<a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
+<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-auto\" checked>\
+<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-dark\">\
+<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
+<input class=\"theme-radio\" type=\"checkbox\" id=\"sn-cvd\">\n\
+<div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
+<header class=\"site-header\"><div class=\"header-inner\">\n\
+<a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--warn nav-pill-hide\">v{} &middot; Scaffold</span></a>\n\
+<nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
+<div class=\"nav-actions\">\n\
+<div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
+<label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
+<label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow OS color mode\">{}<span class=\"sr-only\">Auto</span></label>\
+<label class=\"mode-opt\" for=\"sn-mode-dark\" title=\"Dark mode (page preview)\">{}<span class=\"sr-only\">Dark</span></label>\
+</div>\n\
+<label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Colorblind-safe palette (page preview)\">{}<span>CVD</span></label>\n\
+<a class=\"nav-icon-btn\" href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\" aria-label=\"GitHub Repository\">{}</a>\n\
+<button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" aria-label=\"Open menu\">Menu</button>\n\
+</div></div><div class=\"read-progress\" aria-hidden=\"true\"></div></header>\n\
+<nav id=\"mobile-nav\" class=\"mobile-nav\" popover=\"auto\" aria-label=\"Mobile\">\
+<div class=\"pop-head\"><strong>Navigation</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"mobile-nav\" popovertargetaction=\"hide\">Close</button></div>\
+<div class=\"mobile-nav-list\">{mobile_links}</div>\
+<div class=\"mobile-mode-row\" role=\"group\" aria-label=\"Page preview color mode\">\
+<label class=\"mode-opt\" for=\"sn-mode-light\">{} Light</label>\
+<label class=\"mode-opt\" for=\"sn-mode-auto\">{} Auto</label>\
+<label class=\"mode-opt\" for=\"sn-mode-dark\">{} Dark</label>\
+</div>\
+<label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\">{} Colorblind-safe (CVD)</label>\
+</nav>\n\
+<main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
+<footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
+<div class=\"footer-col\"><h4>Shulni</h4><ul>\
+<li><a href=\"{}\">Overview</a></li>\
+<li><a href=\"{}\">Wave Gallery</a></li>\
+<li><a href=\"{}\">Grammar &amp; Stdlib</a></li>\
+<li><a href=\"{}\">Gates &amp; G2 Tasks</a></li>\
+</ul></div>\
+<div class=\"footer-col\"><h4>Learn &amp; Brand</h4><ul>\
+<li><a href=\"{}\">Zero-JS Drills</a></li>\
+<li><a href=\"{}\">Docs Hub</a></li>\
+<li><a href=\"{}\">Brand &amp; Tokens</a></li>\
+<li><a href=\"{}\">Invariant Proofs</a></li>\
+</ul></div>\
+<div class=\"footer-col\"><h4>Sharbh Trinity</h4><ul>\
+<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a></li>\
+<li><a href=\"https://shulni.sharbh.dev/\" rel=\"noopener noreferrer\">Shulni (.sn)</a></li>\
+<li><a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">Prangri (GUI)</a></li>\
+<li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
+</ul></div>\
+<div class=\"footer-col\"><h4>Machine Specs</h4><ul>\
+<li><a href=\"{}\">llms.txt</a></li>\
+<li><a href=\"{}\">stdlib-index.yaml</a></li>\
+<li><a href=\"{}\">grammar.lark</a></li>\
+<li><a href=\"{}\">build-manifest.json</a></li>\
+<li><a href=\"{}\">rss.xml</a></li>\
+</ul></div>\
+</div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
+<span><strong>SHULNI</strong> v{} &middot; MIT License &middot; ASD-STE100 Issue 9</span>\
+<span class=\"nowrap\">0 B JS &middot; 0 B WASM &middot; Commit <code>{}</code></span>\
+</div></div><!--/email_off--></footer>\n</body>\n</html>\n",
+        html_escape(&page_title),
+        html_escape(description),
+        html_escape(&canonical),
+        html_escape(&page_title),
+        html_escape(description),
+        html_escape(&canonical),
+        html_escape(&og_image),
+        html_escape(&ctx.resolver.asset("brand/mark.svg")),
+        html_escape(&ctx.resolver.asset("site.css")),
+        html_escape(&ctx.resolver.href("/")),
+        html_escape(&ctx.resolver.asset("brand/mark.svg")),
+        html_escape(ctx.version),
+        icon("sun"),
+        icon("sun-moon"),
+        icon("moon"),
+        icon("eye"),
+        icon("github"),
+        icon("sun"),
+        icon("sun-moon"),
+        icon("moon"),
+        icon("eye"),
+        html_escape(&ctx.resolver.href("/")),
+        html_escape(&ctx.resolver.href("/waves/")),
+        html_escape(&ctx.resolver.href("/reference/")),
+        html_escape(&ctx.resolver.href("/gates/")),
+        html_escape(&ctx.resolver.href("/learn/")),
+        html_escape(&ctx.resolver.href("/docs/")),
+        html_escape(&ctx.resolver.href("/brand/")),
+        html_escape(&ctx.resolver.href("/waves/invariants/")),
+        html_escape(&ctx.resolver.href("/llms.txt")),
+        html_escape(&ctx.resolver.href("/spec/stdlib-index.yaml")),
+        html_escape(&ctx.resolver.href("/spec/grammar.lark")),
+        html_escape(&ctx.resolver.href("/build-manifest.json")),
+        html_escape(&ctx.resolver.href("/rss.xml")),
+        html_escape(ctx.version),
+        html_escape(&short_sha),
+    )
+}
+
+fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for d in docs {
+        map.insert(d.rel_path.clone(), format!("/docs/{}/", d.slug));
+    }
+    map.insert("design/README.md".to_owned(), "/docs/".to_owned());
+    map.insert("specs/README.md".to_owned(), "/docs/".to_owned());
+    map.insert("adr/README.md".to_owned(), "/docs/".to_owned());
+    map.insert(".srx/gates.yaml".to_owned(), "/gates/".to_owned());
+    map.insert(
+        ".srx/c11-toolchains.yaml".to_owned(),
+        "/reference/".to_owned(),
+    );
+    map.insert(
+        "crates/srx-sn/bench/llm/tasks.yaml".to_owned(),
+        "/gates/".to_owned(),
+    );
+    map
+}
+
+pub fn emit_site(
+    data: &SiteData,
+    bundle: &WaveBundle,
+    drills: &[Drill],
+    target: SiteTarget,
+    resolver: &UrlResolver,
+    git_sha: &str,
+    out_dir: &Path,
+) -> Result<usize, SiteError> {
+    let mut pages: BTreeMap<String, String> = BTreeMap::new();
+    let mut static_files: BTreeMap<String, String> = BTreeMap::new();
+    let route_map = build_route_map(&data.docs);
+
+    let ctx = ShellCtx {
+        target,
+        resolver,
+        version: &data.version,
+        git_sha,
+    };
+
+    let mut insert = |route: &str, title: &str, desc: &str, body: &str| {
+        pages.insert(route.to_owned(), page_shell(&ctx, route, title, desc, body));
+    };
+
+    // Host adapter files.
+    match target {
+        SiteTarget::Website => {
+            static_files.insert("_headers".to_owned(), WEBSITE_HEADERS.to_owned());
+            static_files.insert("_redirects".to_owned(), WEBSITE_REDIRECTS.to_owned());
+            static_files.insert(
+                "robots.txt".to_owned(),
+                format!(
+                    "User-agent: *\nAllow: /\nSitemap: {}\n",
+                    resolver.canonical("/sitemap.xml")
+                ),
+            );
+        }
+        SiteTarget::GhPages => {
+            static_files.insert(".nojekyll".to_owned(), String::new());
+            static_files.insert(
+                "robots.txt".to_owned(),
+                "User-agent: *\nDisallow: /\n".to_owned(),
+            );
+        }
+    }
+
+    // Home page
+    let home = render_home(data, bundle, resolver);
+    insert(
+        "/",
+        "Shulni",
+        "Pure-Rust bootstrap compiler, strict ISO C11 backend, and typed effect language in the Sharbh Trinity.",
+        &home,
+    );
+
+    // Waves hub + 10 module pages + negative-invariant gallery
+    insert(
+        "/waves/",
+        "Pre-Compiled Wave Gallery",
+        "Build-time verified .sn to ISO C11 lowering across Waves 0, 1, 3, and 4.",
+        &render_waves_hub(bundle, resolver),
+    );
+    for m in &bundle.modules {
+        insert(
+            &format!("/waves/{}/", m.slug),
+            &m.title,
+            &m.summary,
+            &render_wave_module_page(m, bundle, resolver),
+        );
+    }
+    insert(
+        "/waves/invariants/",
+        "Negative-Invariant Rejection Proofs",
+        "Build-time verified compiler rejections for EFF_LEAK, SN_IR_02, SN_INV_01, and C11_NO_CRYPTO.",
+        &render_invariants_page(bundle, resolver),
+    );
+
+    // Reference page
+    insert(
+        "/reference/",
+        "Grammar, Stdlib & Toolchains",
+        "Live srx-sn llguidance EBNF, G15 compact stdlib index, crate summaries, C11 toolchains, and glossary.",
+        &render_reference_page(data, resolver),
+    );
+
+    // Gates & G2 benchmarks page
+    insert(
+        "/gates/",
+        "Gates & G2 Benchmarks",
+        "Canonical G0-G17 gate ledger, G17 PQC sub-gates, and 30-task G2 LLM benchmark manifest.",
+        &render_gates_page(data, resolver),
+    );
+
+    // Docs hub + rendered docs
+    insert(
+        "/docs/",
+        "Documentation Hub",
+        "Architecture, compiler specification, ADR-0001, governance rules, and changelog.",
+        &render_docs_hub(data, resolver),
+    );
+    for (idx, doc) in data.docs.iter().enumerate() {
+        let route = format!("/docs/{}/", doc.slug);
+        let rendered = render_markdown_doc(
+            &doc.body_md,
+            &resolver.base_path,
+            Some(&doc.source_dir),
+            &route_map,
+            &resolver.asset_versions,
+            &data.brand_dims,
+        );
+        let body = render_doc_article(data, idx, doc, &rendered, resolver);
+        insert(&route, &doc.title, &doc.summary, &body);
+    }
+
+    // Learn hub + 3 pure-CSS drill routes
+    let href_fn = |r: &str| resolver.href(r);
+    insert(
+        "/learn/",
+        "Zero-JS Self-Check Drills",
+        "Three compiler-grounded pure-CSS self-check exercises for Shulni.",
+        &render_learn_hub(drills, resolver),
+    );
+    for d in drills {
+        insert(
+            &format!("/learn/{}/", d.slug),
+            &d.title,
+            &d.subtitle,
+            &render_drill_page(d, drills, &href_fn),
+        );
+    }
+
+    // Brand Kit
+    insert(
+        "/brand/",
+        "Brand Kit & Theme Tokens",
+        "Dynamic Shulni Dark, Light, and colorblind-safe (CVD) tokens from brand/themes/shulni.toml.",
+        &render_brand_page(data, resolver),
+    );
+
+    // 404
+    let not_found = format!(
+        "<h1>404 &mdash; Page Not Found</h1>\n<p>Return to <a href=\"{}\">Home</a>, <a href=\"{}\">Wave Gallery</a>, <a href=\"{}\">Reference</a>, or <a href=\"{}\">Docs Hub</a>.</p>\n",
+        resolver.href("/"),
+        resolver.href("/waves/"),
+        resolver.href("/reference/"),
+        resolver.href("/docs/"),
+    );
+    insert("/404.html", "Not Found", "Page not found.", &not_found);
+
+    // Machine endpoints
+    static_files.insert(
+        "spec/stdlib-index.yaml".to_owned(),
+        data.stdlib_index_yaml.clone(),
+    );
+    static_files.insert("spec/grammar.lark".to_owned(), data.ebnf_grammar.clone());
+    static_files.insert("llms.txt".to_owned(), build_llms_txt(data, resolver));
+    static_files.insert("llms-full.txt".to_owned(), build_llms_full_txt(data));
+    static_files.insert(
+        "rss.xml".to_owned(),
+        render_changelog_rss(&data.changelog_md, resolver, &data.version),
+    );
+
+    // Write pages + sitemap
+    let mut sitemap_urls = Vec::new();
+    for (route, html) in &pages {
+        if route == "/404.html" {
+            fs::write(out_dir.join("404.html"), html)?;
+            continue;
+        }
+        let rel_dir = route.trim_matches('/');
+        let dir = if rel_dir.is_empty() {
+            out_dir.to_path_buf()
+        } else {
+            out_dir.join(rel_dir)
+        };
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("index.html"), html)?;
+        sitemap_urls.push(match target {
+            SiteTarget::Website => resolver.canonical(route),
+            SiteTarget::GhPages => resolver.mirror_url(route),
+        });
+    }
+    sitemap_urls.sort();
+    let mut sitemap = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+    );
+    for u in &sitemap_urls {
+        sitemap.push_str(&format!("  <url><loc>{}</loc></url>\n", html_escape(u)));
+    }
+    sitemap.push_str("</urlset>\n");
+    static_files.insert("sitemap.xml".to_owned(), sitemap);
+
+    for (rel, content) in &static_files {
+        let dest = out_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, content)?;
+    }
+
+    Ok(pages.len())
+}
+
+fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+    let blood = bundle.modules.first();
+    let (blood_sn, blood_sidecar, blood_c11) = match blood {
+        Some(m) => {
+            let c_excerpt: String = m.c11_source.lines().take(28).collect::<Vec<_>>().join("\n");
+            (
+                highlight_code(
+                    "sn title=\"crates/srx-sn/probes/blood/main.sn\"",
+                    &m.sn_source,
+                ),
+                highlight_code("yaml title=\"edit-CAS sidecar (epoch 1)\"", &m.sidecar_yaml),
+                highlight_code(
+                    "c11 title=\"emitted strict ISO C11 (first 28 lines)\"",
+                    &c_excerpt,
+                ),
+            )
+        }
+        None => (String::new(), String::new(), String::new()),
+    };
+
+    let gate_total = data.gates.primary.len() + data.gates.pqc.len();
+    let stage2_count = bundle.modules.iter().filter(|m| m.wave == "4").count();
+
+    format!(
+        "<section class=\"hero-center\">\n\
+{}\
+<div class=\"hero-pills\"><span class=\"eyebrow\">SHULNI (.SN) &middot; RIGHT WING OF SHARBH</span><span class=\"status-pill status-pill--warn\"><span class=\"beacon-dot\"></span>v{} &middot; Active Scaffold</span></div>\n\
+<h1 class=\"gradient-text\">Explicit effects, static memory, strict ISO C11.</h1>\n\
+<p class=\"lead\">A zero-dependency pure-Rust bootstrap compiler targeting constrained ARM SBCs, no-MMU RP2350 microcontrollers, and local 7B-14B coding models.</p>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"{}\">{} Explore {} Wave Modules {}</a>\
+<a class=\"btn\" href=\"{}\">{} Grammar &amp; Stdlib</a>\
+<a class=\"btn\" href=\"{}\">Gates &amp; Benchmarks</a>\
+</div>\n\
+<div class=\"forge-beam\"><div class=\"stage-card\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
+<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-2\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-3\">\
+<div class=\"stage-bar\">\
+<div class=\"stage-dots\"><span class=\"stage-dot stage-dot--a\"></span><span class=\"stage-dot stage-dot--b\"></span><span class=\"stage-dot stage-dot--c\"></span></div>\
+<div class=\"stage-tabs\">\
+<label class=\"stage-tab\" for=\"hs-1\">Source (.sn)</label>\
+<label class=\"stage-tab\" for=\"hs-2\">edit-CAS Sidecar</label>\
+<label class=\"stage-tab\" for=\"hs-3\">Emitted ISO C11</label>\
+</div></div>\
+<div class=\"stage-pane stage-pane-1\">{blood_sn}</div>\
+<div class=\"stage-pane stage-pane-2\">{blood_sidecar}</div>\
+<div class=\"stage-pane stage-pane-3\">{blood_c11}</div>\
+<p class=\"muted\">Build-time verified snapshot compiled directly by <code>srx-sn</code> (read-only, 0 B JS).</p>\
+</div></div>\n\
+</section>\n\
+<section class=\"telemetry-rail\"><div class=\"rail-grid\">\
+<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Zero-Dep Crates</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">0</span><span class=\"rail-lbl\">unsafe Blocks</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Wave .sn Modules</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{gate_total}</span><span class=\"rail-lbl\">Tracked Gates</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">G2 Spec Tasks</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">JS / WASM</span></div>\
+</div></section>\n\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Two Deterministic Outputs</h2><p class=\"muted\">Hover any stage below. Stage 1 emits strict ISO C11 for target hardware and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Negative Proofs {}</a></div>\
+<div class=\"pipe-wrap\">{}</div>\n\
+</section>\n\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">MISERY FLOOR BUDGETS</div><h2>Design Targets vs. Conventional Runtimes</h2></div><a class=\"btn\" href=\"{}\">View All Gates {}</a></div>\
+<div class=\"grid grid-2\">\
+<div class=\"card\"><div class=\"eyebrow\">TARGET MEMORY CEILINGS (PRE-GA)</div>\
+<div class=\"bar-list\">\
+<div class=\"bar-row\"><span>RP2350 Static SRAM</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--ok bar-w-4\"></div></div><span class=\"bar-num\">&le; 256 KiB</span></div>\
+<div class=\"bar-row\"><span>ARM SBC Idle VmRSS</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--info bar-w-14\"></div></div><span class=\"bar-num\">&le; 32 MiB</span></div>\
+<div class=\"bar-row\"><span>Desktop ADE (srx-ui)</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--accent bar-w-25\"></div></div><span class=\"bar-num\">&le; 180 MiB</span></div>\
+<div class=\"bar-row\"><span>Electron ADE Baseline</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--danger bar-w-100\"></div></div><span class=\"bar-num\">741+ MiB</span></div>\
+</div></div>\
+<div class=\"card\"><div class=\"eyebrow\">CORE GUARANTEES</div>\
+<h3>Built for Constrained Targets</h3>\
+<p>No lifetimes, no macros, no hidden exceptions, and zero <code>setjmp</code>/<code>longjmp</code>. Public exports declare sorted effect rows and optional contracts.</p>\
+<p>Wave 0-4 includes <strong>{stage2_count} Stage 2 self-host modules</strong> with tracked C-ABI headers checked byte-for-byte on every build.</p>\
+</div></div>\n\
+</section>\n\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">BUILD MATURITY LEDGER (v{})</div><h2>Built Today vs. Scaffold &amp; Planned</h2></div><a class=\"btn\" href=\"{}\">Read Spec {}</a></div>\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Component</th><th>Status</th><th>Evidence</th></tr></thead><tbody>\
+<tr><td><code>srx-sn</code> bootstrap compiler</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td>Zero external deps, <code>#![forbid(unsafe_code)]</code>, strict ISO C11 backend</td></tr>\
+<tr><td><code>sn-base</code> &amp; <code>sn-sys</code> crates</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td><code>#![no_std]</code> checked math, arenas, crypto handles, SP 800-90B entropy, tickless reactor</td></tr>\
+<tr><td>Wave 4 Stage 2 (5 modules)</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td>Lexer, parser, checker, emitter, and edit-CAS checked with tracked <code>abi/*.h</code></td></tr>\
+<tr><td>C11 toolchain SHA-256 lock</td><td><span class=\"status-pill status-pill--warn\">Unpinned (Dev)</span></td><td>All 6 targets in <code>.srx/c11-toolchains.yaml</code> use <code>unpinned-host-dev</code></td></tr>\
+<tr><td>G2 30-task LLM benchmark</td><td><span class=\"status-pill status-pill--warn\">Spec Only</span></td><td>Manifest ready in <code>tasks.yaml</code>; zero recorded model runs yet</td></tr>\
+<tr><td>Wave 2 (<code>srx-sbc</code> KMS GUI)</td><td><span class=\"status-pill status-pill--info\">External Repo</span></td><td>Tracked separately in <a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a></td></tr>\
+</tbody></table></div>\n\
+</section>\n\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">{} 10-SECOND CONCEPT CHECK</div><h2>Test Three Core Shulni Rules</h2></div><a class=\"btn\" href=\"{}\">All 3 Drills {}</a></div>\
+<div class=\"stage-card\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"mp\" id=\"mp-1\" checked>\
+<input class=\"tab-radio\" type=\"radio\" name=\"mp\" id=\"mp-2\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"mp\" id=\"mp-3\">\
+<div class=\"stage-bar\"><div class=\"stage-tabs\">\
+<label class=\"stage-tab\" for=\"mp-1\">01 &middot; Effects</label>\
+<label class=\"stage-tab\" for=\"mp-2\">02 &middot; Secret&lt;T&gt;</label>\
+<label class=\"stage-tab\" for=\"mp-3\">03 &middot; edit-CAS</label>\
+</div></div>\
+<div class=\"stage-pane stage-pane-1\">\
+<p><strong>A <code>pub fn</code> calls <code>io_emit()</code> (<code>! {{Io}}</code>) while declaring <code>! {{}}</code>. Result?</strong></p>\
+<input class=\"choice-input\" type=\"radio\" name=\"mp-ex\" id=\"mp-ex-ok\">\
+<input class=\"choice-input\" type=\"radio\" name=\"mp-ex\" id=\"mp-ex-bad\">\
+<div class=\"paddle-row paddle-row--3\">\
+<label class=\"choice-label\" for=\"mp-ex-ok\">Rejected with EFF_LEAK</label>\
+<label class=\"choice-label\" for=\"mp-ex-bad\">Inferred silently</label>\
+</div>\
+<div class=\"pg-result pg-r-ok\"><strong>PASS:</strong> SN-IR-01 fails closed on undeclared effects in public signatures. <a href=\"{}\">Open Effects Drill &rarr;</a></div>\
+<div class=\"pg-result pg-r-bad\"><strong>TRY AGAIN:</strong> Only private functions infer intra-module effect rows. Public seams must stay explicit.</div>\
+</div>\
+<div class=\"stage-pane stage-pane-2\">\
+<p><strong>How do you compare two <code>Secret&lt;Bytes&gt;</code> tags safely?</strong></p>\
+<input class=\"choice-input\" type=\"radio\" name=\"mp-sec\" id=\"mp-sec-ok\">\
+<input class=\"choice-input\" type=\"radio\" name=\"mp-sec\" id=\"mp-sec-bad\">\
+<div class=\"paddle-row paddle-row--3\">\
+<label class=\"choice-label\" for=\"mp-sec-ok\">ct_eq(a, b)</label>\
+<label class=\"choice-label\" for=\"mp-sec-bad\">a == b</label>\
+</div>\
+<div class=\"pg-result pg-r-ok\"><strong>PASS:</strong> <code>==</code> is blocked under SN-INV-01. Use <code>ct_eq</code> for constant-time compare. <a href=\"{}\">Open Secrets Drill &rarr;</a></div>\
+<div class=\"pg-result pg-r-bad\"><strong>TRY AGAIN:</strong> Standard equality fails Tier 0 check with <code>SN_INV_01</code>.</div>\
+</div>\
+<div class=\"stage-pane stage-pane-3\">\
+<p><strong>Which exit code fires when an <code>@fn:k</code> edit-CAS handle is stale?</strong></p>\
+<input class=\"choice-input\" type=\"radio\" name=\"mp-cas\" id=\"mp-cas-ok\">\
+<input class=\"choice-input\" type=\"radio\" name=\"mp-cas\" id=\"mp-cas-bad\">\
+<div class=\"paddle-row paddle-row--3\">\
+<label class=\"choice-label\" for=\"mp-cas-ok\">Exit code 2</label>\
+<label class=\"choice-label\" for=\"mp-cas-bad\">Exit code 0 (auto-merge)</label>\
+</div>\
+<div class=\"pg-result pg-r-ok\"><strong>PASS:</strong> Stale leases roll back and exit with code <code>2</code>. <a href=\"{}\">Open edit-CAS Drill &rarr;</a></div>\
+<div class=\"pg-result pg-r-bad\"><strong>TRY AGAIN:</strong> Stale handles fail closed with exit code <code>2</code>.</div>\
+</div>\
+</div>\n\
+</section>\n\
+<section class=\"section-head\"><div class=\"card\"><h2>Reproduce Locally</h2>\
+<p class=\"muted\">Verify the zero-dependency compiler workspace and this static site with Rust stable (no Node/npm required).</p>\
+<div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
+<pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo test --workspace &amp;&amp; cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo .</span></span></code></pre></div>\
+</div></section>\n",
+        render_shulni_crest_svg(),
+        html_escape(&data.version),
+        resolver.href("/waves/"),
+        icon("code"),
+        bundle.modules.len(),
+        icon("arrow-right"),
+        resolver.href("/reference/"),
+        icon("book-open"),
+        resolver.href("/gates/"),
+        data.crates.len(),
+        bundle.modules.len(),
+        data.g2.tasks.len(),
+        icon("cpu"),
+        resolver.href("/waves/invariants/"),
+        icon("arrow-right"),
+        render_compiler_pipeline_svg(),
+        resolver.href("/gates/"),
+        icon("arrow-right"),
+        html_escape(&data.version),
+        resolver.href("/docs/specs/sn/"),
+        icon("arrow-right"),
+        icon("sparkles"),
+        resolver.href("/learn/"),
+        icon("arrow-right"),
+        resolver.href("/learn/effects/"),
+        resolver.href("/learn/secrets/"),
+        resolver.href("/learn/cas/"),
+    )
+}
+
+fn render_waves_hub(bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Waves</p>\n\
+<div class=\"eyebrow\">{} BUILD-TIME COMPILED GALLERY &middot; 0 B JS SNAPSHOTS</div>\n\
+<h1>Pre-Compiled .sn &rarr; ISO C11 Gallery</h1>\n\
+<p class=\"lead\">Every module below compiles through <code>srx_sn::check_source</code> and <code>c11::emit_c11</code> during site generation. Tracked <code>abi/*.h</code> headers pass byte-for-byte parity checks.</p>\n\
+<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives in <a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>. This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>.</div>\n\
+<div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">{} Negative-Invariant Proofs ({}) {}</a></div>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Wave</th><th>Module</th><th>LOC</th><th>Fns</th><th>Effects</th><th>Max Frame</th><th>ABI Parity</th></tr></thead><tbody>\n",
+        resolver.href("/"),
+        icon("code"),
+        icon("layers"),
+        resolver.href("/waves/invariants/"),
+        icon("shield-alert"),
+        bundle.proofs.len(),
+        icon("arrow-right"),
+    );
+    for m in &bundle.modules {
+        let eff = if m.effects_used.is_empty() {
+            "Pure".to_owned()
+        } else {
+            m.effects_used.join(", ")
+        };
+        let abi = match m.abi_parity {
+            Some(true) => "<span class=\"status-pill status-pill--ok\">Exact Match</span>",
+            Some(false) => "<span class=\"status-pill status-pill--danger\">Drift</span>",
+            None => "<span class=\"badge-pill\">Probe</span>",
+        };
+        s.push_str(&format!(
+            "<tr><td><strong>Wave {}</strong></td><td><a href=\"{}\"><strong>{}</strong></a><br><code class=\"muted\">{}</code></td><td>{}</td><td>{}</td><td><code>{}</code></td><td class=\"nowrap\">{} B</td><td>{abi}</td></tr>\n",
+            html_escape(&m.wave),
+            resolver.href(&format!("/waves/{}/", m.slug)),
+            html_escape(&m.title),
+            html_escape(&m.source_path),
+            m.loc,
+            m.fn_count,
+            html_escape(&eff),
+            m.max_frame_bytes,
+        ));
+    }
+    s.push_str("</tbody></table></div>\n");
+    s
+}
+
+fn render_wave_module_page(
+    m: &CompiledWaveModule,
+    bundle: &WaveBundle,
+    resolver: &UrlResolver,
+) -> String {
+    let sn_html = highlight_code(&format!("sn title=\"{}\"", m.source_path), &m.sn_source);
+    let c11_html = highlight_code("c11 title=\"emitted strict ISO C11\"", &m.c11_source);
+    let h_title = m.abi_path.as_deref().unwrap_or("emitted ABI header");
+    let h_html = highlight_code(&format!("h title=\"{h_title}\""), &m.header_source);
+    let map_sidecar = format!(
+        "# Scrubbed Source Map (K-INV-12 verified)\n{}\n# edit-CAS Sidecar (epoch 1)\n{}",
+        m.source_map_yaml.trim(),
+        m.sidecar_yaml.trim()
+    );
+    let map_html = highlight_code("yaml title=\"source map & sidecar\"", &map_sidecar);
+    let eff = if m.effects_used.is_empty() {
+        "Pure (! {})".to_owned()
+    } else {
+        m.effects_used.join(", ")
+    };
+    let abi_badge = match m.abi_parity {
+        Some(true) => "<span class=\"status-pill status-pill--ok\">ABI Header Exact Match</span>",
+        Some(false) => "<span class=\"status-pill status-pill--danger\">ABI Drift</span>",
+        None => "<span class=\"badge-pill\">No Tracked ABI Header</span>",
+    };
+
+    let idx = bundle
+        .modules
+        .iter()
+        .position(|x| x.slug == m.slug)
+        .unwrap_or(0);
+    let prev_link = if idx > 0 {
+        let p = &bundle.modules[idx - 1];
+        format!(
+            "<a href=\"{}\"><span class=\"doc-pager-dir\">Previous</span><strong>{}</strong></a>",
+            resolver.href(&format!("/waves/{}/", p.slug)),
+            html_escape(&p.title)
+        )
+    } else {
+        "<span></span>".to_owned()
+    };
+    let next_link = if idx + 1 < bundle.modules.len() {
+        let n = &bundle.modules[idx + 1];
+        format!(
+            "<a class=\"doc-pager-next\" href=\"{}\"><span class=\"doc-pager-dir\">Next</span><strong>{}</strong></a>",
+            resolver.href(&format!("/waves/{}/", n.slug)),
+            html_escape(&n.title)
+        )
+    } else {
+        "<span></span>".to_owned()
+    };
+
+    format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Waves</a> / {}</p>\n\
+<div class=\"eyebrow\">WAVE {} &middot; {} &middot; PRE-COMPILED SNAPSHOT</div>\n\
+<h1>{}</h1>\n\
+<p class=\"lead\">{}</p>\n\
+<div class=\"doc-meta-bar\">\
+{abi_badge}\
+<span>LOC: <strong>{}</strong></span>\
+<span>Fns: <strong>{}</strong></span>\
+<span>Structs/Enums: <strong>{}/{}</strong></span>\
+<span>SCCs: <strong>{}</strong></span>\
+<span>Max Frame: <strong>{} B</strong></span>\
+<span>Effects: <code>{}</code></span>\
+</div>\n\
+<div class=\"stage-card\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-1\" checked>\
+<input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-2\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-3\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-4\">\
+<div class=\"stage-bar\"><div class=\"stage-tabs\">\
+<label class=\"stage-tab\" for=\"wv-1\">Source (.sn)</label>\
+<label class=\"stage-tab\" for=\"wv-2\">ISO C11 (.c)</label>\
+<label class=\"stage-tab\" for=\"wv-3\">ABI Header (.h)</label>\
+<label class=\"stage-tab\" for=\"wv-4\">Map &amp; Sidecar</label>\
+</div><span class=\"muted\">SHA-256: <code>{}</code></span></div>\
+<div class=\"stage-pane stage-pane-1\">{sn_html}</div>\
+<div class=\"stage-pane stage-pane-2\">{c11_html}</div>\
+<div class=\"stage-pane stage-pane-3\">{h_html}</div>\
+<div class=\"stage-pane stage-pane-4\">{map_html}</div>\
+</div>\n\
+<nav class=\"doc-pager\" aria-label=\"Module pagination\">{prev_link}{next_link}</nav>\n",
+        resolver.href("/"),
+        resolver.href("/waves/"),
+        html_escape(&m.title),
+        html_escape(&m.wave),
+        html_escape(&m.slug),
+        html_escape(&m.title),
+        html_escape(&m.summary),
+        m.loc,
+        m.fn_count,
+        m.struct_count,
+        m.enum_count,
+        m.scc_count,
+        m.max_frame_bytes,
+        html_escape(&eff),
+        html_escape(&m.source_sha256.chars().take(12).collect::<String>()),
+    )
+}
+
+fn render_invariants_page(bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Waves</a> / Invariant Proofs</p>\n\
+<div class=\"eyebrow\">{} BUILD-TIME NEGATIVE TESTS &middot; REAL srx-sn DIAGNOSTICS</div>\n\
+<h1>Negative-Invariant Rejection Gallery</h1>\n\
+<p class=\"lead\">Each snippet below fails closed inside <code>srx_sn</code> during website generation. If any check stops firing its expected code, the site build fails.</p>\n",
+        resolver.href("/"),
+        resolver.href("/waves/"),
+        icon("shield-alert"),
+    );
+    for p in &bundle.proofs {
+        s.push_str(&format!(
+            "<article class=\"card\">\n\
+<div class=\"doc-meta-bar\"><span class=\"status-pill status-pill--danger\">{}</span><span class=\"badge-pill\">{}</span><code>{}</code></div>\n\
+<h2>{}</h2>\n\
+{}\
+{}\
+<p><strong>Compiler message:</strong> {}</p>\
+<p><strong>Fix:</strong> {}</p>\
+</article>\n",
+            html_escape(&p.expected_code),
+            html_escape(&p.gate_ref),
+            html_escape(&p.source_file),
+            html_escape(&p.title),
+            highlight_code(&format!("sn title=\"{}\"", p.source_file), &p.sn_source),
+            highlight_code("json title=\"verbatim hash-free JSONL diagnostic\"", &p.diagnostic_jsonl),
+            html_escape(&p.message),
+            html_escape(&p.remediation),
+        ));
+    }
+    s
+}
+
+fn render_reference_page(data: &SiteData, resolver: &UrlResolver) -> String {
+    let pct = (data.stdlib_index_tokens.min(2000) * 100) / 2000;
+    let bar_cls = if pct <= 50 {
+        "bar-fill--ok"
+    } else if pct <= 85 {
+        "bar-fill--info"
+    } else {
+        "bar-fill--danger"
+    };
+    let bar_w_cls = if pct <= 25 {
+        "bar-w-25"
+    } else if pct <= 50 {
+        "bar-w-42"
+    } else {
+        "bar-w-100"
+    };
+
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Reference</p>\n\
+<div class=\"eyebrow\">{} LIVE EXPORTS FROM srx_sn::guide &amp; WORKSPACE CRATES</div>\n\
+<h1>Grammar, Stdlib &amp; Toolchains</h1>\n\
+<p class=\"lead\">Generated directly from <code>srx_sn::guide</code> and repository manifests at build time.</p>\n\
+<div class=\"alert alert-warning\"><span class=\"alert-head\">{} <strong>Spec vs. Compiler Delta:</strong></span> The live <code>llguidance</code> EBNF export below includes <code>while</code> and <code>return</code>, while target <code>specs/sn.md</code> §2 specifies <code>loop</code> and <code>?</code>. The live export is authoritative for current Wave 0-4 tooling.</div>\n\
+<h2>G15 Compact Stdlib Index ({} / 2,000 tokens)</h2>\n\
+<p>Download raw YAML at <a href=\"{}\"><code>/spec/stdlib-index.yaml</code></a>.</p>\n\
+<div class=\"bar-list\"><div class=\"bar-row\"><span>G15 Token Budget</span><div class=\"bar-track\"><div class=\"bar-fill {bar_cls} {bar_w_cls}\"></div></div><span class=\"bar-num\">{} / 2,000</span></div></div>\n\
+{}\
+<h2>G2 llguidance Lark EBNF ({} rules)</h2>\n\
+<p>Download raw grammar at <a href=\"{}\"><code>/spec/grammar.lark</code></a>.</p>\n\
+{}\
+<h2>Zero-Dependency Workspace Crates</h2>\n\
+<div class=\"grid grid-3\">\n",
+        resolver.href("/"),
+        icon("book-open"),
+        icon("shield-alert"),
+        data.stdlib_index_tokens,
+        resolver.href("/spec/stdlib-index.yaml"),
+        data.stdlib_index_tokens,
+        highlight_code(
+            "yaml title=\"srx_sn::guide::render_stdlib_index()\"",
+            &data.stdlib_index_yaml
+        ),
+        data.ebnf_rule_count,
+        resolver.href("/spec/grammar.lark"),
+        highlight_code(
+            "ebnf title=\"srx_sn::guide::render_llguidance_ebnf()\"",
+            &data.ebnf_grammar
+        ),
+    );
+    for c in &data.crates {
+        let env_badge = if c.no_std {
+            "<span class=\"status-pill status-pill--ok\">#![no_std]</span>"
+        } else {
+            "<span class=\"status-pill status-pill--info\">std</span>"
+        };
+        s.push_str(&format!(
+            "<div class=\"card\"><div class=\"doc-meta-bar\"><strong>{}</strong>{env_badge}</div><p>{}</p><p class=\"muted\"><code>{}</code> &middot; Modules: <code>{}</code></p></div>\n",
+            html_escape(&c.name),
+            html_escape(&c.summary),
+            html_escape(&c.path),
+            html_escape(&c.modules.join(", ")),
+        ));
+    }
+    s.push_str(&format!(
+        "</div>\n<h2>Stage 1 ISO C11 Toolchains (<code>.srx/c11-toolchains.yaml</code>)</h2>\n\
+<div class=\"alert alert-warning\"><span class=\"alert-head\">{} <strong>Digest Status:</strong></span> Entries marked <code>Unpinned (Dev)</code> currently carry <code>sha256: unpinned-host-dev</code> until CI runners lock release compiler digests.</div>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Target</th><th>Compiler</th><th>Flags</th><th>Sanitizers</th><th>Digest Status</th></tr></thead><tbody>\n",
+        icon("shield-alert")
+    ));
+    for tc in &data.toolchains {
+        let status = if tc.is_pinned {
+            "<span class=\"status-pill status-pill--ok\">Pinned</span>".to_owned()
+        } else {
+            "<span class=\"status-pill status-pill--warn\">Unpinned (Dev)</span>".to_owned()
+        };
+        let sans = if tc.sanitizers.is_empty() {
+            "none".to_owned()
+        } else {
+            tc.sanitizers.join(", ")
+        };
+        s.push_str(&format!(
+            "<tr><td><code>{}</code></td><td><code>{}</code> &ge; {}</td><td><code>{}</code></td><td>{}</td><td>{status}</td></tr>\n",
+            html_escape(&tc.target),
+            html_escape(&tc.cc),
+            html_escape(&tc.version_min),
+            html_escape(&tc.flags.join(" ")),
+            html_escape(&sans),
+        ));
+    }
+    s.push_str("</tbody></table></div>\n<h2>Shulni Glossary &amp; Nomenclature</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Term</th><th>Plain-English Definition</th></tr></thead><tbody>\n\
+<tr><td><strong>Shulni / Shulini</strong></td><td><code>Shulni</code> is the canonical product and repo name; historical Track B specs and <code>shulini_minimal</code> keep the Sanskrit transliteration <em>Shulini</em>.</td></tr>\n\
+<tr><td><strong>Prangri / Pratyangira</strong></td><td><code>Prangri</code> is the sibling GUI wing repo (<code>SharbhDev/prangri</code>); older docs write <em>Pratyangira</em>.</td></tr>\n\
+<tr><td><strong>Misery Floor</strong></td><td>Target hardware ceiling: 512 MiB ARM SBC (&le; 32 MiB idle RSS) and no-MMU RP2350 (&le; 256 KiB static SRAM).</td></tr>\n\
+<tr><td><strong>edit-CAS</strong></td><td>Ephemeral <code>@fn:k</code> function-handle patching for local 7B-14B models (not CPU compare-and-swap).</td></tr>\n\
+<tr><td><strong>SN-INV-01</strong></td><td>Static secret-opacity invariant banning <code>Clone</code>, <code>Debug</code>, <code>Eq</code>, and indexing on <code>Secret&lt;T&gt;</code>.</td></tr>\n\
+<tr><td><strong>Colorblind-safe (CVD)</strong></td><td>High-contrast status and diff hue remap toggle in the header (color vision deficiency overlay).</td></tr>\n\
+</tbody></table></div>\n");
+    s
+}
+
+fn render_gates_page(data: &SiteData, resolver: &UrlResolver) -> String {
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Gates</p>\n\
+<div class=\"eyebrow\">{} CANONICAL LEDGER &middot; .srx/gates.yaml</div>\n\
+<h1>Gates (G0&ndash;G17) &amp; G2 Benchmarks</h1>\n\
+<p class=\"lead\">All {} primary gates and {} post-quantum sub-gates parsed directly from <code>.srx/gates.yaml</code>.</p>\n\
+<h2>Primary Gates (G0&ndash;G17)</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Gate</th><th>Wave</th><th>Status</th><th>Threshold</th><th>Evidence</th></tr></thead><tbody>\n",
+        resolver.href("/"),
+        icon("shield"),
+        data.gates.primary.len(),
+        data.gates.pqc.len(),
+    );
+    for g in &data.gates.primary {
+        s.push_str(&render_gate_row(g));
+    }
+    s.push_str("</tbody></table></div>\n<h2>G17 Post-Quantum Sub-Gates</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Sub-Gate</th><th>Wave</th><th>Status</th><th>Threshold</th><th>Evidence</th></tr></thead><tbody>\n");
+    for g in &data.gates.pqc {
+        s.push_str(&render_gate_row(g));
+    }
+    s.push_str(&format!(
+        "</tbody></table></div>\n<h2>G2 Local LLM Benchmark Manifest ({} Tasks)</h2>\n\
+<div class=\"alert alert-warning\"><span class=\"alert-head\">{} <strong>Spec / Harness Only &mdash; Not Yet Executed:</strong></span> <code>tasks.yaml</code> defines {} three-arm tasks (<code>{}</code>) with <code>min_runs: {}</code>. No pass@1 scores exist yet at <code>v{}</code>.</div>\n\
+<div class=\"g2-stage\">\n\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-all\" checked>\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-data\">\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-effects\">\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-safety\">\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-interop\">\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-crypto\">\
+<input class=\"filter-input\" type=\"radio\" name=\"g2cat\" id=\"g2-cas\">\
+<div class=\"filter-bar\">\
+<label class=\"filter-pill\" for=\"g2-all\">All ({})</label>\
+<label class=\"filter-pill\" for=\"g2-data\">Data Layout</label>\
+<label class=\"filter-pill\" for=\"g2-effects\">Effects &amp; State</label>\
+<label class=\"filter-pill\" for=\"g2-safety\">Memory Safety</label>\
+<label class=\"filter-pill\" for=\"g2-interop\">FFI / ABI</label>\
+<label class=\"filter-pill\" for=\"g2-crypto\">Crypto Opacity</label>\
+<label class=\"filter-pill\" for=\"g2-cas\">CAS Refactor</label>\
+</div>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>ID</th><th>Category</th><th>Task</th><th>Target LOC</th><th>Prompt Budget</th><th>Verifier</th></tr></thead><tbody>\n",
+        data.g2.tasks.len(),
+        icon("shield-alert"),
+        data.g2.tasks.len(),
+        html_escape(&data.g2.arms.join(", ")),
+        data.g2.min_runs,
+        html_escape(&data.version),
+        data.g2.tasks.len(),
+    ));
+    for t in &data.g2.tasks {
+        s.push_str(&format!(
+            "<tr data-cat=\"{}\"><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>\n",
+            html_escape(&t.category),
+            html_escape(&t.id),
+            html_escape(&t.category),
+            html_escape(&t.title),
+            t.target_loc,
+            t.prompt_budget_tokens,
+            html_escape(&t.verifier),
+        ));
+    }
+    s.push_str("</tbody></table></div>\n</div>\n");
+    s
+}
+
+fn render_gate_row(g: &crate::ingest::GateEntry) -> String {
+    let (pill_cls, label) = match g.status.as_str() {
+        "harness_ready" => ("status-pill--ok", "Harness Ready"),
+        "scaffold" => ("status-pill--warn", "Scaffold"),
+        _ => ("status-pill--info", "Planned"),
+    };
+    let ev = if g.evidence.starts_with("https://") {
+        format!(
+            "<a href=\"{}\" rel=\"noopener noreferrer\">{}</a>",
+            html_escape(&g.evidence),
+            html_escape(&g.evidence.replace("https://github.com/", ""))
+        )
+    } else {
+        format!("<code>{}</code>", html_escape(&g.evidence))
+    };
+    format!(
+        "<tr><td><strong>{}</strong></td><td class=\"nowrap\">{}</td><td><span class=\"status-pill {pill_cls}\">{label}</span></td><td>{}</td><td>{ev}</td></tr>\n",
+        html_escape(&g.id),
+        html_escape(&g.wave),
+        html_escape(&g.threshold),
+    )
+}
+
+fn render_docs_hub(data: &SiteData, resolver: &UrlResolver) -> String {
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Docs</p>\n\
+<div class=\"eyebrow\">{} FULL IN-SITE DOCUMENTATION &middot; {} DOCUMENTS</div>\n\
+<h1>Shulni Documentation Hub</h1>\n\
+<p class=\"lead\">Read design briefs, normative specs, ADR-0001, and repository governance in-site with Mermaid SVGs and syntax highlighting.</p>\n\
+<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Nomenclature Note:</strong></span> <strong>Shulni</strong> and <strong>Prangri</strong> are the canonical product names. Historical Track B docs keep the Sanskrit transliterations <em>Shulini</em> and <em>Pratyangira</em>.</div>\n\
+<div class=\"grid grid-3\">\n",
+        resolver.href("/"),
+        icon("book-open"),
+        data.docs.len(),
+        icon("sparkles"),
+    );
+    for d in &data.docs {
+        s.push_str(&format!(
+            "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">{}</div><h3>{}</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">Read Doc {}</span></a>\n",
+            resolver.href(&format!("/docs/{}/", d.slug)),
+            html_escape(&d.group),
+            html_escape(&d.title),
+            html_escape(&d.summary),
+            icon("arrow-right"),
+        ));
+    }
+    s.push_str("</div>\n");
+    s
+}
+
+fn render_doc_article(
+    data: &SiteData,
+    idx: usize,
+    doc: &DocPage,
+    rendered: &crate::markdown::RenderedDoc,
+    resolver: &UrlResolver,
+) -> String {
+    let mut sidebar = String::from(
+        "<aside class=\"doc-sidebar\" aria-label=\"Documentation\">\n<div class=\"sidebar-title\">Documents</div><ul class=\"doc-nav-list\">\n",
+    );
+    for d in &data.docs {
+        let cur = if d.slug == doc.slug {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        sidebar.push_str(&format!(
+            "<li><a href=\"{}\"{cur}>{}</a></li>\n",
+            resolver.href(&format!("/docs/{}/", d.slug)),
+            html_escape(&d.title)
+        ));
+    }
+    sidebar.push_str("</ul></aside>\n");
+
+    let mut toc_html = String::new();
+    if !rendered.toc.is_empty() {
+        toc_html.push_str("<aside class=\"doc-toc\" aria-label=\"On this page\"><div class=\"sidebar-title\">On This Page</div><ul>\n");
+        for item in &rendered.toc {
+            let cls = if item.level == 3 {
+                " class=\"toc-h3\""
+            } else {
+                ""
+            };
+            toc_html.push_str(&format!(
+                "<li><a{cls} href=\"#{}\">{}</a></li>\n",
+                html_escape(&item.slug),
+                html_escape(&item.text)
+            ));
+        }
+        toc_html.push_str("</ul></aside>\n");
+    }
+
+    let prev_link = if idx > 0 {
+        let p = &data.docs[idx - 1];
+        format!(
+            "<a href=\"{}\"><span class=\"doc-pager-dir\">Previous</span><strong>{}</strong></a>",
+            resolver.href(&format!("/docs/{}/", p.slug)),
+            html_escape(&p.title)
+        )
+    } else {
+        "<span></span>".to_owned()
+    };
+    let next_link = if idx + 1 < data.docs.len() {
+        let n = &data.docs[idx + 1];
+        format!(
+            "<a class=\"doc-pager-next\" href=\"{}\"><span class=\"doc-pager-dir\">Next</span><strong>{}</strong></a>",
+            resolver.href(&format!("/docs/{}/", n.slug)),
+            html_escape(&n.title)
+        )
+    } else {
+        "<span></span>".to_owned()
+    };
+
+    format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Docs</a> / {}</p>\n\
+<div class=\"doc-layout\">{sidebar}<article class=\"doc-article\">\
+<div class=\"doc-meta-bar\"><span class=\"status-pill status-pill--accent\">{}</span><span>{} min read</span><span>Source: <a href=\"https://github.com/SharbhDev/shulni/blob/main/{}\" rel=\"noopener noreferrer\"><code>{}</code></a></span></div>\
+{}\n<nav class=\"doc-pager\" aria-label=\"Document pagination\">{prev_link}{next_link}</nav>\
+</article>{toc_html}</div>\n",
+        resolver.href("/"),
+        resolver.href("/docs/"),
+        html_escape(&doc.title),
+        html_escape(&doc.group),
+        rendered.read_minutes,
+        html_escape(&doc.rel_path),
+        html_escape(&doc.rel_path),
+        rendered.html,
+    )
+}
+
+fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
+    let total_rounds: usize = drills.iter().map(|d| d.rounds.len()).sum();
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
+<div class=\"eyebrow\">{} ZERO-JS SELF-CHECK EXERCISES &middot; {total_rounds} ROUNDS</div>\n\
+<h1>Learn Shulni by Compiler Rule</h1>\n\
+<p class=\"lead\">Interactive pure-HTML/CSS exercises backed by real <code>srx-sn</code> diagnostics. Zero JavaScript, zero cookies, zero external calls.</p>\n\
+<div class=\"grid grid-3\">\n",
+        resolver.href("/"),
+        icon("compass"),
+    );
+    for d in drills {
+        s.push_str(&format!(
+            "<a class=\"card-link\" href=\"{}\"><div><div class=\"icon-chip\">{}</div><div class=\"eyebrow\">{}</div><h3>{}</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">Start {} Rounds {}</span></a>\n",
+            resolver.href(&format!("/learn/{}/", d.slug)),
+            icon("shield"),
+            html_escape(&d.gate_ref),
+            html_escape(&d.title),
+            html_escape(&d.subtitle),
+            d.rounds.len(),
+            icon("arrow-right"),
+        ));
+    }
+    s.push_str("</div>\n");
+    s
+}
+
+fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "bg_canvas",
+            "--sn-bg",
+            "Ash-Violet Canvas / Lavender-White Canvas",
+        ),
+        ("bg_recessed", "--sn-band", "Recessed Code & Footer Surface"),
+        ("bg_elevated", "--sn-panel", "Card & Reader Surface"),
+        (
+            "accent_primary",
+            "--sn-accent",
+            "Sindoor Vermilion / Deep Rose Primary Accent",
+        ),
+        (
+            "accent_on_primary",
+            "--sn-accent-ink",
+            "Text On Primary Accent",
+        ),
+        ("fg_primary", "--sn-ink", "Primary Headline Ink"),
+        ("fg_secondary", "--sn-prose", "Body Prose Ink"),
+        ("fg_muted", "--sn-muted", "Secondary Caption Ink"),
+        ("focus_ring", "--sn-focus", "Keyboard Focus Ring"),
+        ("status_pass", "--sn-ok", "Pass / Exact Match"),
+        ("status_warn", "--sn-warn", "Warning / Scaffold / Unpinned"),
+        ("status_fail", "--sn-danger", "Fail / Rejection / SN-INV-01"),
+        ("status_info", "--sn-info", "Info / Planned / Links"),
+    ];
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Brand</p>\n\
+<div class=\"eyebrow\">{} GENERATED FROM brand/themes/shulni.toml</div>\n\
+<h1>Shulni Brand Kit &amp; Theme Tokens</h1>\n\
+<p class=\"lead\">Every color on this site compiles directly from <code>brand/themes/shulni.toml</code> (hex source values for dark, light, and colorblind-safe CVD overlays).</p>\n\
+<input class=\"filter-input\" type=\"checkbox\" id=\"brand-preview-light\">\
+<label class=\"btn\" for=\"brand-preview-light\">Toggle Light / Dark Preview Card</label>\
+<div class=\"brand-preview-box\"><div><strong>Shulni Ash-Violet &amp; Sindoor</strong><p class=\"muted\">Manual header mode and CVD toggles apply to the current page only.</p></div><span class=\"preview-cta\">Explore Waves</span></div>\n\
+<h2>Semantic Chrome Tokens</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>TOML Key</th><th>CSS Variable</th><th>Dark</th><th>Light</th><th>Role</th></tr></thead><tbody>\n",
+        resolver.href("/"),
+        icon("palette"),
+    );
+    for (key, var, role) in rows {
+        let d = data
+            .theme
+            .dark
+            .chrome
+            .get(*key)
+            .map(|c| c.to_hex())
+            .unwrap_or_default();
+        let l = data
+            .theme
+            .light
+            .chrome
+            .get(*key)
+            .map(|c| c.to_hex())
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "<tr><td><code>{key}</code></td><td><code>{var}</code></td><td><code>{d}</code></td><td><code>{l}</code></td><td>{role}</td></tr>\n"
+        ));
+    }
+    s.push_str("</tbody></table></div>\n<h2>Colorblind-Safe (CVD) Remap</h2>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>TOML Key</th><th>Dark CVD</th><th>Light CVD</th></tr></thead><tbody>\n");
+    for key in [
+        "status_pass",
+        "status_warn",
+        "status_fail",
+        "status_info",
+        "diff_add_fg",
+        "diff_del_fg",
+    ] {
+        let d = data
+            .theme
+            .dark
+            .cvd
+            .get(key)
+            .map(|c| c.to_hex())
+            .unwrap_or_default();
+        let l = data
+            .theme
+            .light
+            .cvd
+            .get(key)
+            .map(|c| c.to_hex())
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "<tr><td><code>{key}</code></td><td><code>{d}</code></td><td><code>{l}</code></td></tr>\n"
+        ));
+    }
+    s.push_str(
+        "</tbody></table></div>\n<h2>Official Brand Assets</h2>\n<div class=\"grid grid-2\">\n",
+    );
+    for (file, label, cls) in [
+        ("hero.jpg", "Shulni Hero", ""),
+        ("trinity-banner.jpg", "Sharbh Trinity Banner", ""),
+        ("social-banner.jpg", "Social Banner", ""),
+        ("social-preview.png", "GitHub Social Preview", ""),
+        ("emblem.jpg", "Shulni Emblem", "gallery-img--contain"),
+        ("icon.jpg", "Shulni App Icon", "gallery-img--contain"),
+        ("mark.svg", "Geometric Mark (SVG)", "gallery-img--contain"),
+        ("mono.svg", "Monochrome Mark (SVG)", "gallery-img--contain"),
+    ] {
+        let url = resolver.asset(&format!("brand/{file}"));
+        let (w, h) = data.brand_dims.get(file).copied().unwrap_or((1024, 1024));
+        s.push_str(&format!(
+            "<div class=\"gallery-card\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><div class=\"gallery-label\"><span>{label}</span><a href=\"{url}\">{file}</a></div></div>\n"
+        ));
+    }
+    s.push_str("</div>\n");
+    s
+}
+
+fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
+    let mut s = format!(
+        "# Shulni (.sn)\n\n> Zero-dependency pure-Rust bootstrap compiler and strict ISO C11 systems language in the Sharbh Trinity. Version: {}.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Wave Gallery]({})\n- [Negative-Invariant Proofs]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Docs Hub]({})\n",
+        data.version,
+        resolver.canonical("/spec/stdlib-index.yaml"),
+        resolver.canonical("/spec/grammar.lark"),
+        resolver.canonical("/build-manifest.json"),
+        resolver.canonical("/"),
+        resolver.canonical("/waves/"),
+        resolver.canonical("/waves/invariants/"),
+        resolver.canonical("/reference/"),
+        resolver.canonical("/gates/"),
+        resolver.canonical("/docs/"),
+    );
+    s.push_str("\n## Documentation\n");
+    for d in &data.docs {
+        s.push_str(&format!(
+            "- [{}]({})\n",
+            d.title,
+            resolver.canonical(&format!("/docs/{}/", d.slug))
+        ));
+    }
+    s
+}
+
+fn build_llms_full_txt(data: &SiteData) -> String {
+    let mut s = format!(
+        "# Shulni Normative Corpus (v{})\n\n> Compact stdlib index, llguidance grammar, and core repository documentation (generated C11 excluded).\n\n## G15 Stdlib Index\n\n```yaml\n{}\n```\n\n## G2 llguidance Lark EBNF\n\n```ebnf\n{}\n```\n",
+        data.version,
+        data.stdlib_index_yaml.trim(),
+        data.ebnf_grammar.trim(),
+    );
+    for d in &data.docs {
+        if matches!(
+            d.slug.as_str(),
+            "specs/sn" | "adr/0001-stage1-c11" | "agents"
+        ) {
+            s.push_str(&format!(
+                "\n---\n\n<!-- source: {} -->\n{}\n",
+                d.rel_path,
+                d.body_md.trim()
+            ));
+        }
+    }
+    s
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn render_changelog_rss(changelog_md: &str, _resolver: &UrlResolver, version: &str) -> String {
+    let mut items: Vec<(String, String)> = Vec::new();
+    let mut cur_title: Option<String> = None;
+    let mut cur_body = String::new();
+    for line in changelog_md.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            if let Some(t) = cur_title.take() {
+                items.push((t, std::mem::take(&mut cur_body)));
+            }
+            cur_title = Some(heading.trim().to_owned());
+        } else if cur_title.is_some() {
+            cur_body.push_str(line);
+            cur_body.push('\n');
+        }
+    }
+    if let Some(t) = cur_title {
+        items.push((t, cur_body));
+    }
+
+    let mut xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\">\n  <channel>\n    <title>Shulni Changelog (v{})</title>\n    <link>{CANONICAL_ORIGIN}/</link>\n    <description>Shulni releases and compiler changes.</description>\n",
+        xml_escape(version)
+    );
+    for (idx, (title, body)) in items.iter().enumerate() {
+        xml.push_str(&format!(
+            "    <item>\n      <title>{}</title>\n      <link>https://github.com/SharbhDev/shulni/blob/main/CHANGELOG.md</link>\n      <guid isPermaLink=\"false\">shulni-changelog-{idx}</guid>\n      <description>{}</description>\n    </item>\n",
+            xml_escape(title),
+            xml_escape(body.trim())
+        ));
+    }
+    xml.push_str("  </channel>\n</rss>\n");
+    xml
+}

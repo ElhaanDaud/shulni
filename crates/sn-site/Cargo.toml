@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "sn-site"
+version = "0.0.1"
+publish = false
+edition = "2024"
+rust-version = "1.92.0"
+license = "MIT"
+repository = "https://github.com/SharbhDev/shulni"
+authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
+description = "Pure-Rust zero-JS static site generator for Shulni (shulni.sharbh.dev)."
+
+[dependencies]
+srx-sn = { path = "../srx-sn", version = "0.0.1" }
+pulldown-cmark = { version = "0.13.0", default-features = false }
+flate2 = { version = "1.1.0", default-features = false, features = ["rust_backend"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+await_holding_lock = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"

@@ -6,7 +6,7 @@
 * **Status:** Normative (Track B Excluded — Wave 0)
 * **Standard:** ASD-STE100 Issue 9
 * **Owned Crates:** `srx-sn` (excluded Track B)
-* **Frozen ADRs:** [ADR-0009: Two-Track Architecture](../adr/0001-stage1-c11.md)
+* **Frozen ADRs:** [ADR-0001: Stage 1 Strict ISO C11 Backend](../adr/0001-stage1-c11.md) | [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md)
 * **Cross-References:** [Specs Index](./README.md) | [Core Principles](https://github.com/SharbhDev/sharbh/blob/main/principles/README.md) | [P-11 Language](https://github.com/SharbhDev/sharbh/blob/main/principles/language.md) | [Two-Track Design](../design/shulni.md) | [ADR Index](../adr/README.md) | [Workspace Rules](https://github.com/SharbhDev/sharbh/blob/main/AGENTS.md) | [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md)
 
 This document defines the Wave 0 normative contract for `srx-sn`, the excluded Track B bootstrap compiler for `Shulini` (`.sn`). It fixes the manifest, grammar subset, typed SSA IR, strict ISO C11 lowering, harness-side `edit-CAS` protocol, CLI contract, and resolved decisions `OQ-1` through `OQ-4`.

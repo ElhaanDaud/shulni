@@ -1,0 +1,111 @@
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "VERSION"
+      - "CHANGELOG.md"
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "design/**"
+      - "specs/**"
+      - "adr/**"
+      - "brand/assets/**"
+      - "brand/themes/**"
+      - ".srx/c11-toolchains.yaml"
+      - ".srx/gates.yaml"
+      - "crates/sn-site/**"
+      - "crates/sn-base/src/lib.rs"
+      - "crates/sn-sys/src/lib.rs"
+      - "crates/srx-sn/src/guide.rs"
+      - "crates/srx-sn/probes/**"
+      - "crates/srx-sn/wave*/**"
+      - "crates/srx-sn/bench/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/sn-site
+
+      - name: Build GitHub Pages mirror (gh-pages)
+        env:
+          SRX_GIT_SHA: ${{ github.sha }}
+        run: |
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- build \
+            --target gh-pages \
+            --repo . \
+            --out dist/gh-pages \
+            --origin https://sharbhdev.github.io \
+            --base-path /shulni
+
+      - name: Verify gh-pages target and archive limits
+        run: |
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target gh-pages
+          test -f dist/gh-pages/.nojekyll
+          size_bytes=$(du -sb dist/gh-pages | awk '{print $1}')
+          test "$size_bytes" -lt 26214400
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/gh-pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Verify deployed GitHub Pages mirror and git_sha
+        run: |
+          set -euo pipefail
+          base="https://sharbhdev.github.io/shulni"
+          for path in "/" "/waves/" "/reference/" "/gates/" "/docs/" "/learn/" "/brand/" "/llms.txt" "/rss.xml"; do
+            code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
+            echo "${base}${path} -> HTTP ${code}"
+            test "$code" -eq 200
+          done
+          for attempt in 1 2 3 4 5 6; do
+            manifest=$(curl -fsSL --retry 3 --retry-delay 2 "${base}/build-manifest.json")
+            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
+              echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
+              exit 0
+            fi
+            echo "Attempt ${attempt}: waiting for GitHub Pages edge propagation..."
+            sleep 5
+          done
+          echo "ERROR: git_sha=${GITHUB_SHA} did not propagate to ${base}/build-manifest.json"
+          exit 1
