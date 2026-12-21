@@ -250,3 +250,13 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `src/lease.rs`: ABA-safe `BufLease` `(index, generation)` handles and `SlabPool<SLOTS>` with bounded `Draining` quarantine (`G12`).
 * `src/math.rs`: `SRX_ABI_VERSION = 1` and deterministic checked/wrapping 64-bit arithmetic (`TrapKind`).
 * `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the 9-verb `PqcEngine` trait (`seal` omits caller-supplied nonces).
+
+---
+
+## 10. System Runtime Primitives (`crates/sn-sys`)
+
+`crates/sn-sys` implements pure `#![no_std]`, zero-alloc OS and hardware primitives (`#![forbid(unsafe_code)]`, depends only on `sn-base`).
+
+* `src/entropy.rs`: SP 800-90B-aligned (non-validated) `RCT`/`APT` health monitor, `PCN 28` `RP2350` stepping warm-up, power-loss reseed enforcement, and forward-secret FIPS 180-4 SHA-256 conditioning.
+* `src/reactor.rs`: per-core tickless `CoreReactor` (`PERIODIC_IDLE_TIMERS = 0`, `SQPOLL_ENABLED = false`), stuck-drain FD escalation, and partitioned `Net`/`Fs`/`Db` `BlockFfiPools` (`G12`).
+* `src/spsc.rs`: bounded FIFO `SpscRing<T, CAP>` for `RP2350` dual-core messaging (`G11`).

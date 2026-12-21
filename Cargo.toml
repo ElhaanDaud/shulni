@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/sn-base",
+    "crates/sn-sys",
     "crates/srx-sn",
 ]
 

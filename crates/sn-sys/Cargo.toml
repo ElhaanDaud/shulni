@@ -1,0 +1,15 @@
+[package]
+name = "sn-sys"
+description = "Pure no_std zero-alloc Shulni system runtime primitives: SP 800-90B entropy monitor, tickless G12 reactor, BlockFfi pools, and bounded SPSC ring."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+sn-base = { path = "../sn-base" }
+
+[lints]
+workspace = true
