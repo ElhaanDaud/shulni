@@ -1453,3 +1453,45 @@ fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result<(), String> {
+    let index = srx_sn::guide::render_stdlib_index();
+    let tokens = srx_sn::guide::validate_stdlib_index(&index, 2000)?;
+    assert_eq!(index, srx_sn::guide::render_stdlib_index());
+    assert!(
+        tokens <= 1500,
+        "expected conservative stdlib index <= 1500 tokens, got {tokens}"
+    );
+    assert!(srx_sn::guide::validate_stdlib_index(&index, 10).is_err());
+
+    let ebnf = srx_sn::guide::render_llguidance_ebnf();
+    let rule_count = srx_sn::guide::validate_ebnf_grammar(ebnf)?;
+    assert!(
+        rule_count >= 20,
+        "expected >= 20 Lark EBNF rules, got {rule_count}"
+    );
+    assert!(srx_sn::guide::validate_ebnf_grammar("start: \"async\"").is_err());
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let idx_ok = Command::new(bin)
+        .args(["stdlib-index", "--max-tokens", "2000"])
+        .output()
+        .map_err(|e| format!("run stdlib-index ok: {e}"))?;
+    assert!(idx_ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&idx_ok.stdout), index);
+
+    let idx_fail = Command::new(bin)
+        .args(["stdlib-index", "--max-tokens", "10"])
+        .output()
+        .map_err(|e| format!("run stdlib-index fail: {e}"))?;
+    assert_eq!(idx_fail.status.code(), Some(1));
+
+    let ebnf_ok = Command::new(bin)
+        .arg("grammar-ebnf")
+        .output()
+        .map_err(|e| format!("run grammar-ebnf: {e}"))?;
+    assert!(ebnf_ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&ebnf_ok.stdout), ebnf);
+    Ok(())
+}

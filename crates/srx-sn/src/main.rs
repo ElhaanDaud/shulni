@@ -1,6 +1,6 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
-use srx_sn::{c11, cas, check_source, frontend};
+use srx_sn::{c11, cas, check_source, frontend, guide};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 fn print_usage() {
-    eprintln!("Usage: srx-sn <fmt|check|emit-c11|cas-index|cas-patch|map-trap> [args...]");
+    eprintln!(
+        "Usage: srx-sn <fmt|check|emit-c11|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf> [args...]"
+    );
 }
 
 fn run() -> Result<(), (u8, String)> {
@@ -29,6 +31,8 @@ fn run() -> Result<(), (u8, String)> {
         "cas-index" => cmd_cas_index(rest),
         "cas-patch" => cmd_cas_patch(rest),
         "map-trap" => cmd_map_trap(rest),
+        "stdlib-index" => cmd_stdlib_index(rest),
+        "grammar-ebnf" => cmd_grammar_ebnf(rest),
         other => Err((3, format!("Unknown subcommand '{other}'."))),
     }
 }
@@ -311,6 +315,45 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
     };
     let report = c11::format_trap_report(&entry).map_err(|e| (1, e))?;
     println!("{report}");
+    Ok(())
+}
+
+fn cmd_stdlib_index(args: &[String]) -> Result<(), (u8, String)> {
+    let mut max_tokens = guide::MAX_STDLIB_INDEX_TOKENS;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--max-tokens" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "stdlib-index --max-tokens requires an integer.".to_owned(),
+                    ));
+                };
+                max_tokens = val
+                    .parse::<usize>()
+                    .map_err(|e| (3, format!("Bad --max-tokens value '{val}': {e}")))?;
+            }
+            other => {
+                return Err((3, format!("Unknown stdlib-index argument '{other}'.")));
+            }
+        }
+        i += 1;
+    }
+    let index = guide::render_stdlib_index();
+    let _tokens = guide::validate_stdlib_index(&index, max_tokens).map_err(|e| (1, e))?;
+    print!("{index}");
+    Ok(())
+}
+
+fn cmd_grammar_ebnf(args: &[String]) -> Result<(), (u8, String)> {
+    if let Some(other) = args.first() {
+        return Err((3, format!("Unknown grammar-ebnf argument '{other}'.")));
+    }
+    let ebnf = guide::render_llguidance_ebnf();
+    let _rules = guide::validate_ebnf_grammar(ebnf).map_err(|e| (1, e))?;
+    print!("{ebnf}");
     Ok(())
 }
 

@@ -173,6 +173,9 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and tracked `<crate>.h` into `--abi-dir`. |
 | `srx-sn cas-index --cache-dir <dir> --epoch <n> <path...>` | Rebuilds sidecar YAML under `--cache-dir` (`target/sn-cache/`). |
 | `srx-sn cas-patch --cache-dir <dir> --epoch <n> --handle <@fn:k> --patch-file <path>` | Verifies lease, applies atomic `K <= 4` patch, or rolls back with exit `2`. |
+| `srx-sn map-trap --map <path> <--symbol <sym> \| --line <n>>` | Maps a C11 trap symbol or line to canonical `.sn` coordinates and scrubs secrets. |
+| `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
+| `srx-sn grammar-ebnf` | Prints the `llguidance` Lark EBNF grammar with zero forbidden keywords (`G2`). |
 
 * **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract error; `2` = stale `edit-CAS` handle or `K > 4` rejection; `3` = internal or I/O error.
 
