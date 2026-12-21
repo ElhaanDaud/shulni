@@ -1,5 +1,5 @@
 <p align="left">
-  <img src="./brand/assets/mark.svg" alt="Shulni geometric mark: left vermilion flame wing blades, right-biased Trishula, and upright crescent moon" width="76" />
+  <img src="./brand/assets/mark.svg" alt="Shulni geometric mark: left emerald wing blades, right-biased Trishula, and upright crescent moon" width="76" />
 </p>
 
 # Shulni
