@@ -18,7 +18,7 @@
 [![License MIT](https://img.shields.io/badge/License-MIT-16A34A?style=flat-square)](./LICENSE)
 [![Standard ASD-STE100](https://img.shields.io/badge/Docs-ASD--STE100-0F766E?style=flat-square)](./AGENTS.md)
 
-[Problem Statement](#problem-statement) · [Architecture](#architecture) · [Language Preview](#language-preview) · [Misery Floor Budgets and Gates](#misery-floor-budgets-and-gates) · [Quick Start](#quick-start) · [Roadmap](#roadmap) · [Why the Name Shulni](#why-the-name-shulni)
+[Problem Statement](#problem-statement) · [Architecture](#architecture) · [Language Preview](#language-preview) · [Misery Floor Budgets and Gates](#misery-floor-budgets-and-gates) · [Security Model](#security-model) · [Quick Start](#quick-start) · [Roadmap](#roadmap) · [Why the Name Shulni](#why-the-name-shulni)
 
 > [!NOTE]
 > **Release status (`VERSION 0.0.1`):** This repository holds the `srx-sn` bootstrap compiler, Wave 0-4 language artifacts, specifications, brand assets, theme tokens, and static website ([shulni.sharbh.dev](https://shulni.sharbh.dev), mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni)) for **Shulni (`sn` / `.sn`)**. GUI toolkit artifacts live in [SharbhDev/prangri](https://github.com/SharbhDev/prangri). The host ADE lives in [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh).
@@ -36,6 +36,16 @@ Modern systems toolchains create five bottlenecks for local-first Agentic Develo
 3. **Local `7B`-`14B` model friction on Rust:** Small local models spend extra tokens and retries on explicit lifetimes, macros, split sync/async functions, and long compiler errors. Gate `G2` tests this hypothesis against harness-matched constrained Rust.
 4. **Divergent external research languages:** Experimental languages explore effects, AST hashing, and contracts, but none pairs syntax, capability seams, and Misery Floor targets under a clean-room `MIT` license.
 5. **Full-rewrite stall risk:** Halting Track A (`Sharbh` on stable Rust and `gpui`) to build a new compiler stops product delivery. Shulni runs in an isolated Track B repository behind pass/fail gates.
+
+### How Shulni Compares
+
+| Dimension | Shulni (`sn` / `.sn`) | Rust | ISO C11 | Experimental Effect Languages |
+| :--- | :--- | :--- | :--- | :--- |
+| **Memory and lifetime ergonomics** | Lexical arenas; inferred local lifetimes | Explicit lifetimes and borrow graphs | Manual `malloc`/`free`; UB risk | Varies; often GC or heap-first |
+| **Constrained hardware floor** | `<= 32 MiB` SBC; `<= 256 KiB` `RP2350` SRAM | Needs careful `#![no_std]` subset | Strong floor; weak safety | Rare bare-metal or no-MMU support |
+| **Algebraic effects** | Explicit single-shot `! { ... }` rows | Separate sync/async and trait stacks | None | Often multi-shot or runtime-heavy |
+| **`7B`-`14B` local LLM edits** | Sidecar `edit-CAS` `@fn:k` handles (`G15`) | Macros and long lifetime errors | Unsafe footguns without proofs | Unproven on local agent loops |
+| **Clean-room `MIT` + PQC opacity** | `MIT` core; `SN-INV-01` affine `Secret<T>` | Library-level secrecy conventions | No compiler-enforced opacity | Unaudited or incompatible licenses |
 
 ---
 
@@ -117,6 +127,18 @@ Every migration wave obeys quantitative pass/fail gates tracked in [.srx/gates.y
 | **`G15`** | `0 / 1` | `edit-CAS` `@fn:k` lease conflicts fail closed, atomic `K <= 4` rollback, stdlib index `<= 2,000` tokens. |
 | **`G16`** | `1-3` | Zero `cbindgen`; `SRX_ABI_VERSION`, tracked `abi/*.h`, `_Static_assert`, and Rust `size_of`/`offset_of!` parity. |
 | **`G17.1`–`G17.7`** | `3 / 4` | Hybrid PQC suite: NIST ACVP KATs, constant-time checks, non-LTO `.a` boundary, `<= 24 KiB` `CryptoArena`, `SN-INV-01` tests. |
+
+---
+
+## Security Model
+
+Shulni isolates cryptographic secrets, hardware entropy, and compiler safety boundaries at compile time:
+
+* **Compile-time secret opacity (`SN-INV-01`):** Affine `Secret<T>` handles stay confined inside `HostOsSlab` or `McuStaticVault` and reject copies, logs, or raw-byte leaks.
+* **External non-LTO PQC archive boundary:** Hybrid NIST primitives (`X25519MLKEM768`, `MLDSA65-Ed25519`, `XChaCha20-Poly1305`, `BLAKE3` / `SHA-384`) never compile through Stage 1 ISO C11.
+* **Fail-closed entropy supervision:** `sn-sys` runs continuous `RCT`/`APT` health checks and blocks cryptographic use on entropy faults.
+* **3-OS sanitizer conformance (`G9`):** Generated C11 passes UBSan, ASan, MSan, and TSan across GCC, Clang, and MSVC with `-std=c11 -pedantic-errors -Werror`.
+* **Memory-safe pure-Rust compiler:** All workspace crates enforce `#![forbid(unsafe_code)]`, `unwrap_used = "deny"`, and `expect_used = "deny"`.
 
 ---
 
