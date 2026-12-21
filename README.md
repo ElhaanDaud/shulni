@@ -21,9 +21,9 @@
 [Problem Statement](#problem-statement) · [Architecture](#architecture) · [Language Preview](#language-preview) · [Misery Floor Budgets and Gates](#misery-floor-budgets-and-gates) · [Quick Start](#quick-start) · [Roadmap](#roadmap) · [Why the Name Shulni](#why-the-name-shulni)
 
 > [!NOTE]
-> **Release status (`VERSION 0.0.1`):** This repository holds the `srx-sn` bootstrap compiler, Wave 0-4 language artifacts, specifications, brand assets, theme tokens, and static website ([shulni.sharbh.dev](https://shulni.sharbh.dev), mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni)) for **Shulni (`.sn`)**. GUI toolkit artifacts live in [SharbhDev/prangri](https://github.com/SharbhDev/prangri). The host ADE lives in [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh).
+> **Release status (`VERSION 0.0.1`):** This repository holds the `srx-sn` bootstrap compiler, Wave 0-4 language artifacts, specifications, brand assets, theme tokens, and static website ([shulni.sharbh.dev](https://shulni.sharbh.dev), mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni)) for **Shulni (`sn` / `.sn`)**. GUI toolkit artifacts live in [SharbhDev/prangri](https://github.com/SharbhDev/prangri). The host ADE lives in [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh).
 
-**Shulni (`.sn`)** is the systems and AI-native programming language in the **Sharbh Trinity**. It forms the **Right Wing (*Dakshinacara*)** paired with **Sharbh (`sr` / `srx`)** and **Prangri (`pg`)**.
+**Shulni (`sn` / `.sn`)** is the systems and AI-native programming language in the **Sharbh Trinity**. It forms the **Right Wing (*Dakshinacara*)** paired with **Sharbh (`sr` / `srx`)** and **Prangri (`pg`)**.
 
 ---
 

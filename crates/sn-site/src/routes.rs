@@ -199,9 +199,9 @@ fn page_shell(
 <li><a href=\"{}\">Invariant Proofs</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Sharbh Trinity</h4><ul>\
-<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a></li>\
-<li><a href=\"https://shulni.sharbh.dev/\" rel=\"noopener noreferrer\">Shulni (.sn)</a></li>\
-<li><a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">Prangri (GUI)</a></li>\
+<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (sr)</a></li>\
+<li><a href=\"https://shulni.sharbh.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
+<li><a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">Prangri (pg)</a></li>\
 <li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Machine Specs</h4><ul>\

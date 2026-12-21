@@ -7,7 +7,7 @@
 
 ## 1. Product Posture
 
-* Build **Shulni (`.sn`)** in pure stable Rust (`Edition 2024`, Cargo resolver `3`) as the Right Wing (*Dakshinacara*) of the Sharbh Trinity.
+* Build **Shulni (`sn` / `.sn`)** in pure stable Rust (`Edition 2024`, Cargo resolver `3`) as the Right Wing (*Dakshinacara*) of the Sharbh Trinity.
 * Keep core code under the `MIT` license (`LICENSE`).
 * Allow only permissive Cargo dependencies (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unlicense`, `CC0-1.0`, `Apache-2.0 WITH LLVM-exception`).
 * Do not copy copyleft, proprietary, or source-available code, prompts, templates, or verbatim schemas.

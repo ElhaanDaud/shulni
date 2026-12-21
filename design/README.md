@@ -5,7 +5,7 @@
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
 
-This directory stores architecture briefs, competitive audits, and concept notes for Shulni (`.sn`).
+This directory stores architecture briefs, competitive audits, and concept notes for Shulni (`sn` / `.sn`).
 
 | Document | Status | Contents |
 | :--- | :--- | :--- |
