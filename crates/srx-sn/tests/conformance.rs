@@ -1731,3 +1731,150 @@ fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Re
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_ubsan()
+-> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let emitter_sn = manifest_dir.join("wave4/stage2/emitter.sn");
+    let tracked_h = manifest_dir.join("wave4/stage2/abi/emitter.h");
+    let driver_c = manifest_dir.join("wave4/stage2/emitter_driver.c");
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let fmt_ok = Command::new(bin)
+        .args(["fmt", "--check"])
+        .arg(&emitter_sn)
+        .status()
+        .map_err(|e| format!("fmt check emitter.sn: {e}"))?;
+    assert!(fmt_ok.success(), "emitter.sn failed fmt --check");
+
+    let src = fs::read_to_string(&emitter_sn).map_err(|e| format!("read emitter.sn: {e}"))?;
+    let module = check_source("emitter.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "emitter").map_err(|e| format!("{e:?}"))?;
+    let expected_h = fs::read_to_string(&tracked_h).map_err(|e| format!("read emitter.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, expected_h,
+        "G16 ABI drift on wave4/stage2/abi/emitter.h"
+    );
+
+    let dir = temp_dir("stage2-emitter");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "emitter")?;
+
+    let cc = host_cc();
+    let emitter_bin = dir.join(format!("stage2_emitter{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(cc);
+    if cfg!(target_env = "msvc") {
+        cmd.args([
+            "/O2",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+        ])
+        .arg(format!("/I{}", abi_dir.display()))
+        .arg(out_dir.join("emitter.c"))
+        .arg(&driver_c)
+        .arg(format!("/Fe:{}", emitter_bin.display()));
+    } else {
+        cmd.args([
+            "-O2",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("emitter.c"))
+        .arg(&driver_c)
+        .args(["-o"])
+        .arg(&emitter_bin);
+    }
+    let compile = cmd
+        .status()
+        .map_err(|e| format!("compile emitter_driver.c: {e}"))?;
+    assert!(compile.success(), "emitter_driver.c compile failed");
+
+    let mut run_cmd = Command::new(&emitter_bin);
+    for (sn_rel, crate_name, h_rel) in [
+        ("wave4/stage2/lexer.sn", "lexer", "wave4/stage2/abi/lexer.h"),
+        (
+            "wave4/stage2/parser.sn",
+            "parser",
+            "wave4/stage2/abi/parser.h",
+        ),
+        (
+            "wave4/stage2/checker.sn",
+            "checker",
+            "wave4/stage2/abi/checker.h",
+        ),
+        (
+            "wave4/stage2/emitter.sn",
+            "emitter",
+            "wave4/stage2/abi/emitter.h",
+        ),
+    ] {
+        run_cmd
+            .arg("--verify-header")
+            .arg(manifest_dir.join(sn_rel))
+            .arg(crate_name)
+            .arg(manifest_dir.join(h_rel));
+    }
+    for rel in [
+        "probes/blood/main.sn",
+        "probes/rp2350/main.sn",
+        "wave1/lint/rules.sn",
+        "wave1/proto/proto.sn",
+        "wave3/runtime/runtime.sn",
+        "wave4/stage2/lexer.sn",
+        "wave4/stage2/parser.sn",
+        "wave4/stage2/checker.sn",
+        "wave4/stage2/emitter.sn",
+    ] {
+        run_cmd.arg(manifest_dir.join(rel));
+    }
+    let run = run_cmd
+        .output()
+        .map_err(|e| format!("run stage2_emitter: {e}"))?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "stage2_emitter failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("stage2 emitter ok: headers=4 files=9"),
+        "unexpected stage2_emitter output: {stdout}"
+    );
+
+    for (name, body) in [
+        (
+            "neg_crypto_leaf.sn",
+            "@crypto_leaf\npub fn bad() -> U32 ! {} { 0 }\n",
+        ),
+        (
+            "neg_secret_field.sn",
+            "pub struct BadSec { k: Secret<Seed32> }\n",
+        ),
+    ] {
+        let neg_path = dir.join(name);
+        fs::write(&neg_path, body).map_err(|e| format!("write {name}: {e}"))?;
+        let neg_out = Command::new(&emitter_bin)
+            .arg(&neg_path)
+            .output()
+            .map_err(|e| format!("run stage2_emitter {name}: {e}"))?;
+        assert!(
+            !neg_out.status.success(),
+            "stage2_emitter accepted negative fixture '{name}'"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
