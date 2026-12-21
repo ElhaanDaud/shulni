@@ -1819,6 +1819,7 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
             "emitter",
             "wave4/stage2/abi/emitter.h",
         ),
+        ("wave4/stage2/cas.sn", "cas", "wave4/stage2/abi/cas.h"),
     ] {
         run_cmd
             .arg("--verify-header")
@@ -1836,6 +1837,7 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
         "wave4/stage2/parser.sn",
         "wave4/stage2/checker.sn",
         "wave4/stage2/emitter.sn",
+        "wave4/stage2/cas.sn",
     ] {
         run_cmd.arg(manifest_dir.join(rel));
     }
@@ -1849,7 +1851,7 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
         String::from_utf8_lossy(&run.stderr)
     );
     assert!(
-        stdout.contains("stage2 emitter ok: headers=4 files=9"),
+        stdout.contains("stage2 emitter ok: headers=5 files=10"),
         "unexpected stage2_emitter output: {stdout}"
     );
 
@@ -1874,6 +1876,170 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
             "stage2_emitter accepted negative fixture '{name}'"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cas_sn = manifest_dir.join("wave4/stage2/cas.sn");
+    let tracked_cas_h = manifest_dir.join("wave4/stage2/abi/cas.h");
+    let driver_c = manifest_dir.join("wave4/stage2/srx_sn_stage2.c");
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let fmt_ok = Command::new(bin)
+        .args(["fmt", "--check"])
+        .arg(&cas_sn)
+        .status()
+        .map_err(|e| format!("fmt check cas.sn: {e}"))?;
+    assert!(fmt_ok.success(), "cas.sn failed fmt --check");
+
+    let dir = temp_dir("stage2-five-module");
+    let cc = host_cc();
+    let mut obj_paths = Vec::with_capacity(5);
+    let mut cas_abi_dir = PathBuf::new();
+
+    for name in ["lexer", "parser", "checker", "emitter", "cas"] {
+        let sn_path = manifest_dir.join(format!("wave4/stage2/{name}.sn"));
+        let tracked_h = manifest_dir.join(format!("wave4/stage2/abi/{name}.h"));
+        let src = fs::read_to_string(&sn_path).map_err(|e| format!("read {name}.sn: {e}"))?;
+        let module = check_source(&format!("{name}.sn"), &src).map_err(|e| format!("{e:?}"))?;
+        let artifacts = emit_c11(&module, name).map_err(|e| format!("{e:?}"))?;
+        let expected_h =
+            fs::read_to_string(&tracked_h).map_err(|e| format!("read {name}.h: {e}"))?;
+        assert_eq!(
+            artifacts.header_source, expected_h,
+            "G16 ABI drift on wave4/stage2/abi/{name}.h"
+        );
+        if name == "cas" {
+            assert_eq!(
+                artifacts.header_source,
+                fs::read_to_string(&tracked_cas_h).map_err(|e| format!("read cas.h: {e}"))?,
+                "cas.h mismatch"
+            );
+        }
+
+        let mod_out = dir.join(format!("{name}_out"));
+        let mod_abi = dir.join(format!("{name}_abi"));
+        write_artifacts(&artifacts, &mod_out, &mod_abi, name)?;
+        if name == "cas" {
+            cas_abi_dir = mod_abi.clone();
+        }
+        let obj_ext = if cfg!(target_env = "msvc") {
+            "obj"
+        } else {
+            "o"
+        };
+        let obj_path = dir.join(format!("{name}.{obj_ext}"));
+        let mut cmd = Command::new(cc);
+        if cfg!(target_env = "msvc") {
+            cmd.args([
+                "/O2",
+                "/std:c11",
+                "/W4",
+                "/WX",
+                "/permissive-",
+                "/fp:strict",
+                "/c",
+            ])
+            .arg(format!("/I{}", mod_abi.display()))
+            .arg(mod_out.join(format!("{name}.c")))
+            .arg(format!("/Fo:{}", obj_path.display()));
+        } else {
+            cmd.args([
+                "-O2",
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-ffp-contract=off",
+                "-fsanitize=undefined",
+                "-I",
+            ])
+            .arg(&mod_abi)
+            .args(["-c"])
+            .arg(mod_out.join(format!("{name}.c")))
+            .args(["-o"])
+            .arg(&obj_path);
+        }
+        let ok = cmd
+            .status()
+            .map_err(|e| format!("compile {name}.{obj_ext}: {e}"))?;
+        assert!(ok.success(), "failed compiling {name}.{obj_ext}");
+        obj_paths.push(obj_path);
+    }
+
+    let linked_bin = dir.join(format!("srx_sn_stage2{}", std::env::consts::EXE_SUFFIX));
+    let mut link = Command::new(cc);
+    if cfg!(target_env = "msvc") {
+        link.args([
+            "/O2",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+        ])
+        .arg(format!("/I{}", cas_abi_dir.display()));
+        for obj in &obj_paths {
+            link.arg(obj);
+        }
+        link.arg(&driver_c)
+            .arg(format!("/Fe:{}", linked_bin.display()));
+    } else {
+        link.args([
+            "-O2",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&cas_abi_dir);
+        for obj in &obj_paths {
+            link.arg(obj);
+        }
+        link.arg(&driver_c).args(["-o"]).arg(&linked_bin);
+    }
+    let link_ok = link
+        .status()
+        .map_err(|e| format!("link srx_sn_stage2: {e}"))?;
+    assert!(link_ok.success(), "failed linking srx_sn_stage2");
+
+    let mut run_cmd = Command::new(&linked_bin);
+    for rel in [
+        "probes/blood/main.sn",
+        "probes/rp2350/main.sn",
+        "wave1/lint/rules.sn",
+        "wave1/proto/proto.sn",
+        "wave3/runtime/runtime.sn",
+        "wave4/stage2/lexer.sn",
+        "wave4/stage2/parser.sn",
+        "wave4/stage2/checker.sn",
+        "wave4/stage2/emitter.sn",
+        "wave4/stage2/cas.sn",
+    ] {
+        run_cmd.arg(manifest_dir.join(rel));
+    }
+    let run = run_cmd
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2: {e}"))?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "srx_sn_stage2 failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("srx-sn-stage2 linked ok: modules=5 files=10 leases=10"),
+        "unexpected srx_sn_stage2 output: {stdout}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

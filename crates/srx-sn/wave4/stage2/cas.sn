@@ -1,0 +1,117 @@
+pub struct CasLeasePod {
+    prompt_epoch: U64,
+    fn_index: U32,
+    pad0: U32,
+    body_hash64: U64,
+    sig_hash64: U64,
+    file_hash64: U64,
+}
+
+pub struct CasBatchPod {
+    batch_len: U32,
+    max_batch: U32,
+    total_cache_bytes: U64,
+    max_cache_bytes: U64,
+}
+
+pub struct CasDiagPolicyPod {
+    fix_kind: U32,
+    auto_fixable: Bool,
+    requires_human_approval: Bool,
+    pad0: U16,
+}
+
+pub enum CasStatus {
+    CasOk,
+    CasStaleEpoch,
+    CasStaleBodyHash,
+    CasStaleSigHash,
+    CasStaleFileHash,
+    CasSplitRequired,
+    CasCacheEvictNeeded,
+}
+
+pub enum CasFixKind {
+    FixMechanical,
+    FixSignatureWidening,
+    FixCapabilityChange,
+    FixStaleHandle,
+    FixSplitRequired,
+    FixPqcUnsafe,
+}
+
+pub fn cas_max_batch_fns() -> U32 ! {} {
+    4
+}
+
+pub fn cas_max_cache_bytes() -> U64 ! {} {
+    52428800
+}
+
+pub fn cas_validate_batch_len(batch_len: U32) -> U32 ! {} {
+    if batch_len <= 4 {
+        CasOk
+    } else {
+        CasSplitRequired
+    }
+}
+
+pub fn cas_check_lease(lease: CasLeasePod, expect_epoch: U64, expect_body: U64, expect_sig: U64, expect_file: U64) -> U32 ! {} {
+    if lease.prompt_epoch != expect_epoch {
+        CasStaleEpoch
+    } else {
+        if lease.body_hash64 != expect_body {
+            CasStaleBodyHash
+        } else {
+            if lease.sig_hash64 != expect_sig {
+                CasStaleSigHash
+            } else {
+                if lease.file_hash64 != expect_file {
+                    CasStaleFileHash
+                } else {
+                    CasOk
+                }
+            }
+        }
+    }
+}
+
+pub fn cas_needs_eviction(total_bytes: U64, max_bytes: U64) -> Bool ! {} {
+    total_bytes > max_bytes
+}
+
+pub fn cas_evict_bytes(total_bytes: U64, entry_bytes: U64) -> U64 ! {} {
+    if entry_bytes >= total_bytes {
+        0
+    } else {
+        total_bytes - entry_bytes
+    }
+}
+
+pub fn cas_fix_policy(fix_kind: U32) -> CasDiagPolicyPod ! {} {
+    if fix_kind == FixMechanical {
+        CasDiagPolicyPod { fix_kind: fix_kind, auto_fixable: true, requires_human_approval: false, pad0: 0 }
+    } else {
+        if fix_kind == FixSignatureWidening || fix_kind == FixCapabilityChange || fix_kind == FixPqcUnsafe {
+            CasDiagPolicyPod { fix_kind: fix_kind, auto_fixable: false, requires_human_approval: true, pad0: 0 }
+        } else {
+            if fix_kind == FixStaleHandle || fix_kind == FixSplitRequired {
+                CasDiagPolicyPod { fix_kind: fix_kind, auto_fixable: false, requires_human_approval: false, pad0: 0 }
+            } else {
+                CasDiagPolicyPod { fix_kind: fix_kind, auto_fixable: false, requires_human_approval: true, pad0: 0 }
+            }
+        }
+    }
+}
+
+pub fn cas_exit_code_for_status(status: U32) -> U32 ! {} {
+    if status == CasOk {
+        0
+    } else {
+        if status == CasStaleEpoch || status == CasStaleBodyHash || status == CasStaleSigHash || status == CasStaleFileHash || status == CasSplitRequired {
+            2
+        } else {
+            1
+        }
+    }
+}
