@@ -1083,7 +1083,8 @@ int main(int argc, char **argv) {
             puts("srx-lint - Pure-Rust ASD-STE100 Issue 9 prose linter");
             puts("");
             puts("USAGE:");
-            puts("  srx-lint [--json | --sarif] [--errors-only] [--glossary <path>] [--asd-dict-path <path>] [--asd-dict-sha256 <hex>] [--] <file>...");
+            puts("  srx-lint [--json | --sarif] [--errors-only] [--glossary <path>] [--asd-dict-path <path>] [--asd-dict-sha256 <hex>] [--dir <dir>]... [--] [<file>...]");
+            puts("  srx-lint [--json | --sarif] [--errors-only] [--glossary <path>] [--asd-dict-path <path>] [--asd-dict-sha256 <hex>] --stdin [--stdin-name <name>]");
             puts("  srx-lint --self-test [--json]");
             puts("  srx-lint --help");
             puts("  srx-lint --version");
