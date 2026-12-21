@@ -27,7 +27,7 @@
 
 | Path | Purpose |
 | :--- | :--- |
-| `brand/assets/` | Official Shulni hero, emblem, app icon, vector marks, and Trinity banners. |
+| `brand/assets/` | Official Shulni hero, face card, emblem, app icon, vector marks, and Trinity banners. |
 | `brand/social/` | Platform-sized social media kits for X, YouTube, Instagram, Threads, and LinkedIn. |
 | `brand/themes/shulni.toml` | Canonical `shulni-dark` and `shulni-light` OKLCH theme definitions. |
 | `brand/drafts/` | Archived visual drafts and exploration renders for Shulni. |
@@ -42,13 +42,17 @@
 ## Why the Name Shulni?
 
 <p align="center">
-  <img src="./brand/assets/hero.jpg" alt="Ugra-Shulini: Eight-armed warm fair golden-ivory goddess inside a vermilion fire ring with Rudraksha garland and mountain lion" width="100%" />
+  <img src="./brand/assets/hero.jpg" alt="Shulni: Eight-armed emerald-green winged living-human goddess with emerald eagle wings, viewer-left silver crescent moon, hooded cobra, single Rudraksha garland, and four winged companions above a fiery sandstone temple canyon" width="100%" />
+</p>
+
+<p align="center">
+  <img src="./brand/assets/face.jpg" alt="Shulni close-up dark-oil face card portrait in emerald-green living-human realism with viewer-left silver crescent moon and hooded cobra" width="360" />
 </p>
 
 In classical Indian iconography, **Shulini** (*Ugra-Shulini*) wields the trident (*Trishula*) and forms one wing of Sharabheshwara. In the Sharbh Trinity, Shulni stands for the Right-Hand Path (*Dakshinacara*): strict order, static verification, and clear invariants before execution.
 
 <p align="center">
-  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing Shulni on the viewer-left, Sharbh at the center, and Prangri on the viewer-right" width="100%" />
+  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing emerald-green winged Shulni on the viewer-left, marbled emerald-sapphire Sharbh at the center apex, and cosmic sapphire-blue winged Prangri on the viewer-right" width="100%" />
 </p>
 
 ## Documentation, Community, and License
