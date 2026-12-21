@@ -28,6 +28,7 @@
 | Path | Purpose |
 | :--- | :--- |
 | `brand/assets/` | Official Shulni hero, emblem, app icon, vector marks, and Trinity banners. |
+| `brand/social/` | Platform-sized social media kits for X, YouTube, Instagram, Threads, and LinkedIn. |
 | `brand/themes/shulni.toml` | Canonical `shulni-dark` and `shulni-light` OKLCH theme definitions. |
 | `brand/drafts/` | Archived visual drafts and exploration renders for Shulni. |
 | `design/` | Language design briefs, syntax notes, and competitive audits. |
