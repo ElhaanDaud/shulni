@@ -1465,6 +1465,40 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
     );
     assert!(srx_sn::guide::validate_stdlib_index(&index, 10).is_err());
 
+    for needle in [
+        "ArenaSlice",
+        "FrameArena",
+        "BufLease",
+        "SlabPool",
+        "trap_add_u64",
+        "Secret<T>",
+        "validate_suite_for_profile",
+        "ConditionedEntropy",
+        "CoreReactor",
+        "BlockFfiPools",
+        "SpscRing",
+        "keygen",
+        "kem_encap",
+        "kem_decap",
+        "sign",
+        "verify",
+        "seal",
+        "open",
+        "wrap",
+        "unwrap",
+        "ct_eq",
+    ] {
+        assert!(index.contains(needle), "stdlib index missing '{needle}'");
+    }
+
+    let crypto_index = srx_sn::guide::render_crypto_index();
+    let crypto_tokens = srx_sn::guide::estimate_token_count(&crypto_index);
+    assert!(
+        crypto_tokens <= srx_sn::guide::MAX_CRYPTO_INDEX_TOKENS,
+        "sn-base-crypto index exceeded 260 tokens: got {crypto_tokens}"
+    );
+    assert!(index.contains(&crypto_index));
+
     let ebnf = srx_sn::guide::render_llguidance_ebnf();
     let rule_count = srx_sn::guide::validate_ebnf_grammar(ebnf)?;
     assert!(
@@ -1493,5 +1527,72 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
         .map_err(|e| format!("run grammar-ebnf: {e}"))?;
     assert!(ebnf_ok.status.success());
     assert_eq!(String::from_utf8_lossy(&ebnf_ok.stdout), ebnf);
+    Ok(())
+}
+
+#[test]
+fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let parser_sn = manifest_dir.join("wave4/stage2/parser.sn");
+    let lexer_sn = manifest_dir.join("wave4/stage2/lexer.sn");
+    let tracked_h = manifest_dir.join("wave4/stage2/abi/parser.h");
+    let driver_c = manifest_dir.join("wave4/stage2/parser_driver.c");
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let fmt_ok = Command::new(bin)
+        .args(["fmt", "--check"])
+        .arg(&parser_sn)
+        .status()
+        .map_err(|e| format!("fmt check parser.sn: {e}"))?;
+    assert!(fmt_ok.success(), "parser.sn failed fmt --check");
+
+    let src = fs::read_to_string(&parser_sn).map_err(|e| format!("read parser.sn: {e}"))?;
+    let module = check_source("parser.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "parser").map_err(|e| format!("{e:?}"))?;
+    let expected_h = fs::read_to_string(&tracked_h).map_err(|e| format!("read parser.h: {e}"))?;
+    assert_eq!(
+        artifacts.header_source, expected_h,
+        "G16 ABI drift on wave4/stage2/abi/parser.h"
+    );
+
+    let dir = temp_dir("stage2-parser");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "parser")?;
+
+    let cc = host_cc();
+    let parser_bin = dir.join(format!("parser_check{}", std::env::consts::EXE_SUFFIX));
+    let compile = Command::new(cc)
+        .args([
+            "-O2",
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-fsanitize=undefined",
+            "-I",
+        ])
+        .arg(&abi_dir)
+        .arg(out_dir.join("parser.c"))
+        .arg(&driver_c)
+        .args(["-o"])
+        .arg(&parser_bin)
+        .status()
+        .map_err(|e| format!("compile parser_driver.c: {e}"))?;
+    assert!(compile.success(), "parser_driver.c compile failed");
+
+    let run = Command::new(&parser_bin)
+        .arg(&lexer_sn)
+        .arg(&parser_sn)
+        .output()
+        .map_err(|e| format!("run parser_check: {e}"))?;
+    assert!(
+        run.status.success(),
+        "parser_check failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

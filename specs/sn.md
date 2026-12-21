@@ -260,3 +260,10 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `src/entropy.rs`: SP 800-90B-aligned (non-validated) `RCT`/`APT` health monitor, `PCN 28` `RP2350` stepping warm-up, power-loss reseed enforcement, and forward-secret FIPS 180-4 SHA-256 conditioning.
 * `src/reactor.rs`: per-core tickless `CoreReactor` (`PERIODIC_IDLE_TIMERS = 0`, `SQPOLL_ENABLED = false`), stuck-drain FD escalation, and partitioned `Net`/`Fs`/`Db` `BlockFfiPools` (`G12`).
 * `src/spsc.rs`: bounded FIFO `SpscRing<T, CAP>` for `RP2350` dual-core messaging (`G11`).
+
+---
+
+## 11. Wave 4 Stage 2 Parser and `G15` Index Sync
+
+* `crates/srx-sn/wave4/stage2/parser.sn`, `abi/parser.h`, and `parser_driver.c` verify delimiter balance, sorted effect rows, and `SN-INV-01` secret-op guards under strict ISO C11 UBSan.
+* `crates/srx-sn/src/guide.rs` syncs the `G15` stdlib index with live `sn-base` and `sn-sys` APIs while keeping `sn-base-crypto` within `260` tokens and the full index within `2,000` tokens.

@@ -1,0 +1,177 @@
+pub struct ParseStatePod {
+    mode: U32,
+    brace_depth: U32,
+    paren_depth: U32,
+    error_code: U32,
+}
+
+pub struct ItemCountsPod {
+    structs: U32,
+    enums: U32,
+    extern_fns: U32,
+    fns: U32,
+}
+
+pub struct EffectMaskPod {
+    bits: U16,
+    last_ord: U8,
+    sorted_ok: Bool,
+    has_crypto: Bool,
+    has_yielding: Bool,
+    pad0: U16,
+}
+
+pub enum ParseErrCode {
+    ParseOk,
+    ParseUnbalancedBrace,
+    ParseUnbalancedParen,
+    ParseUnsortedEffect,
+    ParseDuplicateEffect,
+    ParseForbiddenKw,
+    ParseSecretOpForbidden,
+}
+
+pub enum DeclKind {
+    DeclStruct,
+    DeclEnum,
+    DeclExternFn,
+    DeclFn,
+}
+
+pub enum DelimTok {
+    DelimOther,
+    DelimLBrace,
+    DelimRBrace,
+    DelimLParen,
+    DelimRParen,
+}
+
+pub enum SecretOpKind {
+    SecretOpCtEq,
+    SecretOpEq,
+    SecretOpClone,
+    SecretOpIndex,
+}
+
+pub fn parse_state_init() -> ParseStatePod ! {} {
+    ParseStatePod { mode: 0, brace_depth: 0, paren_depth: 0, error_code: ParseOk }
+}
+
+pub fn parse_step_delim(st: ParseStatePod, delim: U32) -> ParseStatePod ! {} {
+    if st.error_code != ParseOk {
+        st
+    } else {
+        if delim == DelimLBrace {
+            ParseStatePod { mode: st.mode, brace_depth: st.brace_depth + 1, paren_depth: st.paren_depth, error_code: ParseOk }
+        } else {
+            if delim == DelimRBrace {
+                if st.brace_depth == 0 {
+                    ParseStatePod { mode: st.mode, brace_depth: 0, paren_depth: st.paren_depth, error_code: ParseUnbalancedBrace }
+                } else {
+                    ParseStatePod { mode: st.mode, brace_depth: st.brace_depth - 1, paren_depth: st.paren_depth, error_code: ParseOk }
+                }
+            } else {
+                if delim == DelimLParen {
+                    ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: st.paren_depth + 1, error_code: ParseOk }
+                } else {
+                    if delim == DelimRParen {
+                        if st.paren_depth == 0 {
+                            ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: 0, error_code: ParseUnbalancedParen }
+                        } else {
+                            ParseStatePod { mode: st.mode, brace_depth: st.brace_depth, paren_depth: st.paren_depth - 1, error_code: ParseOk }
+                        }
+                    } else {
+                        st
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_finalize_delims(st: ParseStatePod) -> U32 ! {} {
+    if st.error_code != ParseOk {
+        st.error_code
+    } else {
+        if st.brace_depth != 0 {
+            ParseUnbalancedBrace
+        } else {
+            if st.paren_depth != 0 {
+                ParseUnbalancedParen
+            } else {
+                ParseOk
+            }
+        }
+    }
+}
+
+pub fn parse_effect_init() -> EffectMaskPod ! {} {
+    EffectMaskPod { bits: 0, last_ord: 0, sorted_ok: true, has_crypto: false, has_yielding: false, pad0: 0 }
+}
+
+pub fn parse_effect_bit(eff_ord: U8) -> U16 ! {} {
+    match eff_ord {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        3 => 8,
+        4 => 16,
+        5 => 32,
+        6 => 64,
+        7 => 128,
+        _ => 0,
+    }
+}
+
+pub fn parse_effect_push(m: EffectMaskPod, eff_ord: U8) -> EffectMaskPod ! {} {
+    let bit = parse_effect_bit(eff_ord)
+    if bit == 0 {
+        EffectMaskPod { bits: m.bits, last_ord: m.last_ord, sorted_ok: false, has_crypto: m.has_crypto, has_yielding: m.has_yielding, pad0: 0 }
+    } else {
+        let already_set = m.bits != 0 && eff_ord <= m.last_ord
+        let next_sorted = m.sorted_ok && already_set == false
+        let is_crypto = eff_ord == 2 || eff_ord == 4 || eff_ord == 5
+        let is_yield = eff_ord == 1 || eff_ord == 3 || eff_ord == 6 || eff_ord == 7
+        let next_crypto = m.has_crypto || is_crypto
+        let next_yield = m.has_yielding || is_yield
+        let next_bits = m.bits + bit
+        let next_last = if m.bits == 0 || eff_ord > m.last_ord {
+            eff_ord
+        } else {
+            m.last_ord
+        }
+        EffectMaskPod { bits: next_bits, last_ord: next_last, sorted_ok: next_sorted, has_crypto: next_crypto, has_yielding: next_yield, pad0: 0 }
+    }
+}
+
+pub fn parse_counts_init() -> ItemCountsPod ! {} {
+    ItemCountsPod { structs: 0, enums: 0, extern_fns: 0, fns: 0 }
+}
+
+pub fn parse_count_decl(c: ItemCountsPod, kind: U32) -> ItemCountsPod ! {} {
+    if kind == DeclStruct {
+        ItemCountsPod { structs: c.structs + 1, enums: c.enums, extern_fns: c.extern_fns, fns: c.fns }
+    } else {
+        if kind == DeclEnum {
+            ItemCountsPod { structs: c.structs, enums: c.enums + 1, extern_fns: c.extern_fns, fns: c.fns }
+        } else {
+            if kind == DeclExternFn {
+                ItemCountsPod { structs: c.structs, enums: c.enums, extern_fns: c.extern_fns + 1, fns: c.fns }
+            } else {
+                if kind == DeclFn {
+                    ItemCountsPod { structs: c.structs, enums: c.enums, extern_fns: c.extern_fns, fns: c.fns + 1 }
+                } else {
+                    c
+                }
+            }
+        }
+    }
+}
+
+pub fn parse_validate_secret_op(is_secret: Bool, op_kind: U32) -> U32 ! {} {
+    if is_secret == false || op_kind == SecretOpCtEq {
+        ParseOk
+    } else {
+        ParseSecretOpForbidden
+    }
+}

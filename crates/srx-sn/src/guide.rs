@@ -3,6 +3,9 @@
 /// Hard token budget for the `G15` `sn-base`/`sn-sys` LLM stdlib index.
 pub const MAX_STDLIB_INDEX_TOKENS: usize = 2000;
 
+/// Hard token budget for the `sn-base::crypto` summary (`design/shulni.md` §4).
+pub const MAX_CRYPTO_INDEX_TOKENS: usize = 260;
+
 /// Wave 0 effects declared by `frontend::Effect`.
 pub const REQUIRED_EFFECTS: [&str; 8] = [
     "Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer",
@@ -13,11 +16,19 @@ pub const FORBIDDEN_KEYWORDS: [&str; 8] = [
     "async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp",
 ];
 
+const CRYPTO_INDEX_YAML: &str = "\
+sn-base-crypto:
+  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]
+  guard: \"SN-INV-01 Secret<T> affine u64 no Clone/Debug/Eq; validate_suite_for_profile bans Aes256GcmSivHostOnly on RP2350\"
+  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]
+  note: \"seal omits caller nonce; Stage 1 C11 rejects @crypto_leaf\"
+";
+
 const STDLIB_INDEX_YAML: &str = "\
 schema_version: 1
 lang: shulni
 ext: .sn
-primitives: [Unit, Bool, U8, U16, U32, U64, I32, I64, F32, F64, Bytes, Slice<T>, \"[T; N]\", Secret<T>]
+primitives: [Unit, Bool, U8, U16, U32, U64, I32, I64, F32, F64, Bytes, ArenaSlice, \"[T; N]\", Secret<T>]
 effects:
   pure: [Alloc, Entropy, PqcKem, PqcSign]
   yielding: [BlockFfi, Io, Task, Timer]
@@ -28,17 +39,21 @@ rules:
   cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"
 helpers:
   sn-base:
-    - \"ct_eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {}\"
-    - \"zeroize(buf: Secret<Bytes>) -> Unit ! {}\"
-    - \"min_u32(a: U32, b: U32) -> U32 ! {}\"
-    - \"max_u32(a: U32, b: U32) -> U32 ! {}\"
-    - \"clamp_u32(v: U32, lo: U32, hi: U32) -> U32 ! {}\"
+    - \"ArenaSlice { arena_id: U32, offset: U32, len: U32, reserved: U32 }\"
+    - \"FrameArena<N>: alloc_bytes, alloc_zeroed, resolve, reset\"
+    - \"BufLease(u64) + SlabPool<SLOTS>: acquire, begin_drain, complete_drain, release_live\"
+    - \"math: trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_*_u64\"
+    - \"crypto: Secret<T>, DomainTag, Aad, KeyHandle, PqcEngine, validate_suite_for_profile\"
   sn-sys:
-    - \"spsc_push(seq: U32, payload: U64) -> Bool ! {Io}\"
-    - \"spsc_pop() -> U64 ! {Io}\"
-    - \"wfe_tick() -> Unit ! {Timer}\"
-    - \"drm_probe_plane() -> U32 ! {Io}\"
-    - \"drm_present_rect(x: U32, y: U32, w: U32, h: U32) -> Unit ! {Io}\"
+    - \"ConditionedEntropy: RCT/APT, SiliconStepping PCN 28, power-loss reseed, sha256_digest\"
+    - \"CoreReactor<SLOTS>: PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false, submit_io, cancel_io, sweep_stuck_drains\"
+    - \"BlockFfiPools: Net, Fs, Db independent bounded pools\"
+    - \"SpscRing<T, CAP>: push, pop, RingFull backpressure\"
+sn-base-crypto:
+  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]
+  guard: \"SN-INV-01 Secret<T> affine u64 no Clone/Debug/Eq; validate_suite_for_profile bans Aes256GcmSivHostOnly on RP2350\"
+  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]
+  note: \"seal omits caller nonce; Stage 1 C11 rejects @crypto_leaf\"
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
@@ -148,6 +163,11 @@ pub fn estimate_token_count(text: &str) -> usize {
 /// Renders the deterministic, compact `G15` `sn-base`/`sn-sys` stdlib index YAML.
 pub fn render_stdlib_index() -> String {
     STDLIB_INDEX_YAML.to_owned()
+}
+
+/// Renders the compact `sn-base::crypto` summary capped at [`MAX_CRYPTO_INDEX_TOKENS`].
+pub fn render_crypto_index() -> String {
+    CRYPTO_INDEX_YAML.to_owned()
 }
 
 /// Validates schema header, effect coverage, `SN-INV-01` presence, and token budget.
