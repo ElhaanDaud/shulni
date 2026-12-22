@@ -10,3 +10,4 @@ This directory stores architecture briefs, competitive audits, and concept notes
 | Document | Status | Contents |
 | :--- | :--- | :--- |
 | [shulni.md](./shulni.md) | Draft | Two-track architecture, Misery Floor budgets, and `G0`-`G17` gates. |
+| [arcade.md](./arcade.md) | Proposed | Standalone procedural 3D WebGL2 arcade (`sn-arcade`) and `EFFECT: BREAKER` design. |
