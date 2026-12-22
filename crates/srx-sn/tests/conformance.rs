@@ -1981,7 +1981,7 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
     )?;
 
     let mut run_cmd = Command::new(&linked_bin);
-    for rel in [
+    let corpus_paths: Vec<PathBuf> = [
         "probes/blood/main.sn",
         "probes/rp2350/main.sn",
         "wave1/lint/rules.sn",
@@ -1992,8 +1992,12 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
         "wave4/stage2/checker.sn",
         "wave4/stage2/emitter.sn",
         "wave4/stage2/cas.sn",
-    ] {
-        run_cmd.arg(manifest_dir.join(rel));
+    ]
+    .iter()
+    .map(|rel| manifest_dir.join(rel))
+    .collect();
+    for p in &corpus_paths {
+        run_cmd.arg(p);
     }
     let run = run_cmd
         .output()
@@ -2007,6 +2011,175 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
     assert!(
         stdout.contains("srx-sn-stage2 linked ok: modules=5 files=10 leases=10"),
         "unexpected srx_sn_stage2 output: {stdout}"
+    );
+
+    let help_out = Command::new(&linked_bin)
+        .arg("--help")
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --help: {e}"))?;
+    assert!(
+        help_out.status.success(),
+        "srx_sn_stage2 --help failed: {}",
+        String::from_utf8_lossy(&help_out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&help_out.stdout).contains("--verify-header"),
+        "missing --verify-header in --help"
+    );
+
+    let bad_flag = Command::new(&linked_bin)
+        .arg("--bogus")
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --bogus: {e}"))?;
+    assert_eq!(
+        bad_flag.status.code(),
+        Some(2),
+        "expected exit 2 on --bogus"
+    );
+
+    let self_out = Command::new(&linked_bin)
+        .arg("--self-test")
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --self-test: {e}"))?;
+    assert!(
+        self_out.status.success()
+            && String::from_utf8_lossy(&self_out.stdout)
+                .contains("srx-sn-stage2 self-test ok: modules=5"),
+        "srx_sn_stage2 --self-test failed: {}",
+        String::from_utf8_lossy(&self_out.stderr)
+    );
+
+    let lex_out = Command::new(&linked_bin)
+        .arg("--lex")
+        .arg(manifest_dir.join("wave4/stage2/lexer.sn"))
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --lex: {e}"))?;
+    let lex_stdout = String::from_utf8_lossy(&lex_out.stdout);
+    assert!(
+        lex_out.status.success()
+            && lex_stdout.contains("token_count:")
+            && lex_stdout.contains("stream_digest:"),
+        "srx_sn_stage2 --lex failed: {}",
+        String::from_utf8_lossy(&lex_out.stderr)
+    );
+
+    let mut parse_cmd = Command::new(&linked_bin);
+    parse_cmd.arg("--parse");
+    for p in &corpus_paths {
+        parse_cmd.arg(p);
+    }
+    let parse_out = parse_cmd
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --parse: {e}"))?;
+    assert!(
+        parse_out.status.success()
+            && String::from_utf8_lossy(&parse_out.stdout).contains("stage2 parser ok: files=10"),
+        "srx_sn_stage2 --parse failed: {}",
+        String::from_utf8_lossy(&parse_out.stderr)
+    );
+
+    let mut check_cmd = Command::new(&linked_bin);
+    check_cmd.arg("--check");
+    for p in &corpus_paths {
+        check_cmd.arg(p);
+    }
+    let check_out = check_cmd
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --check: {e}"))?;
+    assert!(
+        check_out.status.success()
+            && String::from_utf8_lossy(&check_out.stdout).contains("stage2 checker ok: files=10"),
+        "srx_sn_stage2 --check failed: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+
+    let mut vh_cmd = Command::new(&linked_bin);
+    vh_cmd.arg("--verify-header");
+    for name in ["lexer", "parser", "checker", "emitter", "cas"] {
+        vh_cmd
+            .arg(manifest_dir.join(format!("wave4/stage2/{name}.sn")))
+            .arg(name)
+            .arg(manifest_dir.join(format!("wave4/stage2/abi/{name}.h")));
+    }
+    let vh_out = vh_cmd
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --verify-header: {e}"))?;
+    assert!(
+        vh_out.status.success()
+            && String::from_utf8_lossy(&vh_out.stdout)
+                .contains("srx-sn-stage2 verify-header ok: headers=5"),
+        "srx_sn_stage2 --verify-header failed: {}",
+        String::from_utf8_lossy(&vh_out.stderr)
+    );
+
+    let mut cas_cmd = Command::new(&linked_bin);
+    cas_cmd.arg("--cas-check");
+    for p in &corpus_paths {
+        cas_cmd.arg(p);
+    }
+    let cas_out = cas_cmd
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --cas-check: {e}"))?;
+    assert!(
+        cas_out.status.success()
+            && String::from_utf8_lossy(&cas_out.stdout)
+                .contains("srx-sn-stage2 linked ok: modules=5 files=10 leases=10"),
+        "srx_sn_stage2 --cas-check failed: {}",
+        String::from_utf8_lossy(&cas_out.stderr)
+    );
+
+    let mut all_cmd = Command::new(&linked_bin);
+    all_cmd.arg("--all");
+    for p in &corpus_paths {
+        all_cmd.arg(p);
+    }
+    let all_out = all_cmd
+        .output()
+        .map_err(|e| format!("run srx_sn_stage2 --all: {e}"))?;
+    assert!(
+        all_out.status.success()
+            && String::from_utf8_lossy(&all_out.stdout)
+                .contains("srx-sn-stage2 all ok: modules=5 files=10"),
+        "srx_sn_stage2 --all failed: {}",
+        String::from_utf8_lossy(&all_out.stderr)
+    );
+
+    // Negative fixtures rejected by unified --lex and --check subcommands.
+    let bad_kw = dir.join("bad_kw.sn");
+    fs::write(&bad_kw, "pub fn f() -> U64 ! {} { async }\n").map_err(|e| format!("write: {e}"))?;
+    let bad_kw_lex = Command::new(&linked_bin)
+        .arg("--lex")
+        .arg(&bad_kw)
+        .output()
+        .map_err(|e| format!("run --lex bad_kw: {e}"))?;
+    assert!(
+        !bad_kw_lex.status.success(),
+        "--lex accepted forbidden 'async'"
+    );
+    let bad_kw_chk = Command::new(&linked_bin)
+        .arg("--check")
+        .arg(&bad_kw)
+        .output()
+        .map_err(|e| format!("run --check bad_kw: {e}"))?;
+    assert!(
+        !bad_kw_chk.status.success(),
+        "--check accepted forbidden 'async'"
+    );
+
+    let bad_sec = dir.join("bad_sec.sn");
+    fs::write(
+        &bad_sec,
+        "pub fn leak(k: Secret<U64>) -> U64 ! {} { k.clone() }\n",
+    )
+    .map_err(|e| format!("write: {e}"))?;
+    let bad_sec_chk = Command::new(&linked_bin)
+        .arg("--check")
+        .arg(&bad_sec)
+        .output()
+        .map_err(|e| format!("run --check bad_sec: {e}"))?;
+    assert!(
+        !bad_sec_chk.status.success(),
+        "--check accepted Secret<U64>.clone()"
     );
 
     let _ = fs::remove_dir_all(&dir);
