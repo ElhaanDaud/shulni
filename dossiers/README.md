@@ -1,0 +1,34 @@
+# Shulni Peer Language Dossier Catalog (`15` Tier-1 Dossiers)
+
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Version:** `0.0.1`
+* **Status:** Active Catalog
+* **Standard:** ASD-STE100 Issue 9
+* **References:** [Landscape Matrix](../design/landscape.md) | [Primary Sources](./sources.md) | [Vision & SWOT](../design/vision.md) | [GTM Strategy](../design/gtm.md)
+
+This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary performance-targeting agentic languages (`9`) and systems/effect/linear baselines (`6`). Every dossier contains all five analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`) and `## How Shulni Surpasses or Uses This`.
+
+## Group 1 — Contemporary Agentic & AI-Native Performance Languages (`9`)
+
+| Dossier | Upstream | License | Verdict | Key Takeaway for Shulni |
+| :--- | :--- | :--- | :--- | :--- |
+| [rattle](./rattle/README.md) | `anthropics/rattle` | `Apache-2.0` (exc.) | `Disqualified` | Proof-carrying `SKILL.md` concept; preview unmaintained, Linux x86-64 only. |
+| [zerolang](./zerolang/README.md) | `vercel-labs/zerolang` | `Apache-2.0` | `Supersede` | Great JSON `fix --plan` UX; Shulni drops Node/TS and adds MCU + PQC. |
+| [blood](./blood/README.md) | `anomalyco/blood` | `MIT` | `Interop` / `Supersede` | `G0` wave study; Shulni drops `LLVM 18` & blanket gen-check overhead. |
+| [moonbit](./moonbit/README.md) | `moonbitlang/*` | `Apache-2.0` / **Relaxed SSPL** | `Disqualified` (compiler) | Strong Wasm DX; Shulni stays `MIT`, zero-GC, and `WasmGC`-free. |
+| [fire](./fire/README.md) | `justrach/firelang` | `MIT` | `Supersede` | `SHA-256` pkgs & contracts; Shulni drops hard `Zig`/`Z3` runtime deps. |
+| [mojo](./mojo/README.md) | `modular/modular` | `Apache-2.0 + LLVM` | `Interop` | GPU/MLIR kernels (`1.0`); opposite hardware floor from SBC/MCU/ADE. |
+| [with](./with/README.md) | `withlang-dev/with` | `MIT` | `Supersede` | Self-hosted `MIT` + `c_import`; Shulni drops bundled LLVM & adds effects/PQC. |
+| [x07](./x07/README.md) | `x07lang/x07` | `MIT OR Apache-2.0` | `Supersede` | Structural patches; Shulni keeps plain-text `.sn` in Git via sidecar `edit-CAS`. |
+| [llmlang](./llmlang/README.md) | `paulprogrammer/llmlang` | `GPL-3.0` (+ exc.) | `Disqualified` | Alien De Bruijn syntax collapses `MultiPL-E`; `GPL-3.0` barred. |
+
+## Group 2 — Systems, Effect, Linear & Formal Baselines (`6`)
+
+| Dossier | Upstream | License | Verdict | Key Takeaway for Shulni |
+| :--- | :--- | :--- | :--- | :--- |
+| [rust](./rust/README.md) | `rust-lang/rust` + `verus` | `MIT OR Apache-2.0` | `Foundation` / `Supersede` | Bootstrap & `FoundationBridge` host; Shulni removes `'a`, macros, `async` split. |
+| [zig](./zig/README.md) | `codeberg.org/ziglang/zig` | `MIT` | `Interop` / `Supersede` | Clean explicit allocators & `zig cc`; Shulni adds compile-time safety & effects. |
+| [c11](./c11/README.md) | `ISO/IEC 9899:2011` (`C23`) | Open std | `Foundation` / `Supersede` | `Backend Tier 1` portable target; superseded as authoring language. |
+| [koka](./koka/README.md) | `koka-lang/koka` | `Apache-2.0` | `Supersede` | Row effects pioneer; Shulni drops Perceus heap RC & multi-shot handlers. |
+| [austral](./austral/README.md) | `austral/austral` | `Apache-2.0 + LLVM` | `Supersede` | Non-storable borrow pioneer; Shulni adds `Handle<T>` & Rust-transfer syntax. |
+| [vale](./vale/README.md) | `ValeLang/Vale` (archived) | `Apache-2.0` | `Disqualified` | Archived; clean-room generational `Handle<T>` inspiration for `SlabPool`. |

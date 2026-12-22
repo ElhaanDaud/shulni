@@ -11,8 +11,8 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 18 (`3` done, `1` in progress, `0` in review, `0` blocked, `14` todo, `0` backlog, `0` cancelled)
-* **Next Ready Task:** none
+* **Epics:** 6 | **Tasks:** 18 (`4` done, `0` in progress, `0` in review, `0` blocked, `14` todo, `0` backlog, `0` cancelled)
+* **Next Ready Task:** `t-canon-site-wire` (Wire canon into sn-site and update README/CHANGELOG)
 <!-- srx:plan:end:summary -->
 
 ## Epics
@@ -20,7 +20,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 <!-- srx:plan:start:epics -->
 | Epic | Status | Priority | Milestone | Progress | Title |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [`e-canon-foundation`](./epics/e-canon-foundation.md) | `in_progress` | `p0` | `v0.0.1` | `3/5` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
+| [`e-canon-foundation`](./epics/e-canon-foundation.md) | `in_progress` | `p0` | `v0.0.1` | `4/5` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
 | [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `0/4` | Bootstrap Parity, Real Types, and Yield Lowering |
 | [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `todo` | `p1` | `v0.2.0` | `0/5` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
 | [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `todo` | `p1` | `v0.3.0` | `0/2` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
@@ -35,7 +35,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 flowchart TD
     n_t_canon_brand_specs["[DONE] Add brand specs, plan DAG, freeze, DEFERRED, ADRs, spe"]
     n_t_canon_constitution["[DONE] Author research, SN-P01 to SN-P12, vision, roadmap, GT"]
-    n_t_canon_dossiers["[WIP] Verify and write 15 agentic/systems dossiers and lands"]
+    n_t_canon_dossiers["[DONE] Verify and write 15 agentic/systems dossiers and lands"]
     n_t_canon_site_wire["[TODO] Wire canon into sn-site and update README/CHANGELOG"]
     n_t_canon_xtask_agents["[DONE] Build zero-dep sn-xtask, .agents doors, and CI checks"]
     n_t_v01_ebnf_sync["[TODO] Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar"]
@@ -80,7 +80,7 @@ flowchart TD
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | [`t-canon-brand-specs`](./tasks/t-canon-brand-specs.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G13, G16 | t-canon-constitution | Add brand specs, plan DAG, freeze, DEFERRED, ADRs, specs |
 | [`t-canon-constitution`](./tasks/t-canon-constitution.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G0, G2 | t-canon-xtask-agents | Author research, SN-P01 to SN-P12, vision, roadmap, GTM |
-| [`t-canon-dossiers`](./tasks/t-canon-dossiers.md) | `in_progress` | `p0` | `e-canon-foundation` | `v0.0.1` | G0 | t-canon-brand-specs | Verify and write 15 agentic/systems dossiers and landscape |
+| [`t-canon-dossiers`](./tasks/t-canon-dossiers.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G0 | t-canon-brand-specs | Verify and write 15 agentic/systems dossiers and landscape |
 | [`t-canon-site-wire`](./tasks/t-canon-site-wire.md) | `todo` | `p0` | `e-canon-foundation` | `v0.0.1` | G15 | t-canon-dossiers | Wire canon into sn-site and update README/CHANGELOG |
 | [`t-canon-xtask-agents`](./tasks/t-canon-xtask-agents.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G16 | - | Build zero-dep sn-xtask, .agents doors, and CI checks |
 | [`t-v01-ebnf-sync`](./tasks/t-v01-ebnf-sync.md) | `todo` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-canon-site-wire | Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar |
