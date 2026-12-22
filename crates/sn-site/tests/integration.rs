@@ -228,6 +228,20 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     assert!(effects_html.contains("data-wasm-integrity=\"sha256-"));
     assert!(effects_html.contains("integrity=\"sha256-"));
     assert!(!effects_html.contains("<noscript"));
+    for url in [
+        "https://sharbh.dev/learn/play/cedar/",
+        "https://prangri.sharbh.dev/play/capsule/",
+    ] {
+        assert!(effects_html.contains(url), "effects page missing {url}");
+    }
+    let learn_html =
+        fs::read_to_string(web_out.join("learn/index.html")).map_err(|e| e.to_string())?;
+    for url in [
+        "https://sharbh.dev/learn/play/cedar/",
+        "https://prangri.sharbh.dev/play/capsule/",
+    ] {
+        assert!(learn_html.contains(url), "learn hub missing {url}");
+    }
     let secrets_html =
         fs::read_to_string(web_out.join("learn/secrets/index.html")).map_err(|e| e.to_string())?;
     assert!(!secrets_html.contains("<script"));

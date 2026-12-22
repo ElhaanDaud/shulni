@@ -567,6 +567,13 @@ fn render_effects_arcade_body(classic_drill_html: &str) -> String {
 <div class=\"arcade-classic-wrap\">\n\
 {classic_drill_html}\n\
 </div>\n\
+<section class=\"trinity-arcades\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
+<div class=\"grid grid-2\">\n\
+<a class=\"card-link\" href=\"https://sharbh.dev/learn/play/cedar/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>CEDAR: BREACH</h3><p class=\"muted\">Defend an agent sandbox against secret leaks, DNS-rebind SSRF, and voice traps across 3 lanes.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/cedar/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/capsule/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>CAPSULE: OCCLUDE</h3><p class=\"muted\">Defend SafetyCapsuleCard against clipboard spoofs, clickjack veils, contrast drift, and idle timers.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/capsule/</span></a>\n\
+</div>\n\
+</section>\n\
 </div>\n"
     )
 }
@@ -1235,26 +1242,39 @@ fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
     let total_rounds: usize = drills.iter().map(|d| d.rounds.len()).sum();
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
-<div class=\"eyebrow\">{} ZERO-JS SELF-CHECK EXERCISES &middot; {total_rounds} ROUNDS</div>\n\
+<div class=\"eyebrow\">{} SELF-CHECK EXERCISES &amp; EFFECT: BREAKER &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
-<p class=\"lead\">Interactive pure-HTML/CSS exercises backed by real <code>srx-sn</code> diagnostics. Zero JavaScript, zero cookies, zero external calls.</p>\n\
+<p class=\"lead\">Interactive exercises backed by real <code>srx-sn</code> diagnostics. Open <code>EFFECT: BREAKER</code> at <code>/learn/effects/</code> for the scoped WebGL2 3D arcade on <code>shulni.sharbh.dev</code>, with pure-HTML/CSS fallback everywhere.</p>\n\
 <div class=\"grid grid-3\">\n",
         resolver.href("/"),
         icon("compass"),
     );
     for d in drills {
+        let foot = if d.slug == "effects" {
+            "Open EFFECT: BREAKER".to_owned()
+        } else {
+            format!("Start {} Rounds", d.rounds.len())
+        };
         s.push_str(&format!(
-            "<a class=\"card-link\" href=\"{}\"><div><div class=\"icon-chip\">{}</div><div class=\"eyebrow\">{}</div><h3>{}</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">Start {} Rounds {}</span></a>\n",
+            "<a class=\"card-link\" href=\"{}\"><div><div class=\"icon-chip\">{}</div><div class=\"eyebrow\">{}</div><h3>{}</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">{foot} {}</span></a>\n",
             resolver.href(&format!("/learn/{}/", d.slug)),
             icon("shield"),
             html_escape(&d.gate_ref),
             html_escape(&d.title),
             html_escape(&d.subtitle),
-            d.rounds.len(),
             icon("arrow-right"),
         ));
     }
-    s.push_str("</div>\n");
+    s.push_str(
+        "</div>\n\
+<section class=\"trinity-arcades\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
+<div class=\"grid grid-2\">\n\
+<a class=\"card-link\" href=\"https://sharbh.dev/learn/play/cedar/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>CEDAR: BREACH</h3><p class=\"muted\">Defend an agent sandbox against secret leaks, DNS-rebind SSRF, and voice traps across 3 lanes.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/cedar/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/capsule/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>CAPSULE: OCCLUDE</h3><p class=\"muted\">Defend SafetyCapsuleCard against clipboard spoofs, clickjack veils, contrast drift, and idle timers.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/capsule/</span></a>\n\
+</div>\n\
+</section>\n",
+    );
     s
 }
 
