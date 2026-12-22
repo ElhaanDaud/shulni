@@ -7,6 +7,7 @@ pub mod c11;
 pub mod cas;
 pub mod frontend;
 pub mod guide;
+pub mod inspect;
 pub mod ir;
 pub mod sha256;
 

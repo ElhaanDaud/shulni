@@ -1,0 +1,426 @@
+//! Machine-readable `graph`, `budget`, and `fix-plan` JSON introspection (`specs/sn.md` §11).
+//!
+//! Emits deterministic, hash-free JSON scrubbed against `K-INV-12` secret prefixes.
+
+use crate::c11;
+use crate::frontend::{self, FixKind};
+use crate::guide;
+use crate::ir::{self, EffectSet, ModuleIr};
+use std::fmt::Write as _;
+
+/// `G5` `RP2350` static SRAM ceiling (`256 KiB`).
+pub const RP2350_STATIC_SRAM_BYTES: usize = 256 * 1024;
+
+/// Static footprint and token estimate for one `.sn` source module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileBudget {
+    pub file: String,
+    pub loc: usize,
+    pub bytes: usize,
+    pub estimated_tokens: usize,
+    pub fn_count: usize,
+    pub struct_bytes: usize,
+    pub total_frame_bytes: usize,
+    pub max_fn_frame_bytes: usize,
+    pub max_fn_name: String,
+}
+
+/// Aggregated footprint and token budget across one or more `.sn` modules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorpusBudget {
+    pub files: Vec<FileBudget>,
+    pub total_loc: usize,
+    pub total_bytes: usize,
+    pub total_estimated_tokens: usize,
+    pub total_struct_bytes: usize,
+    pub total_frame_bytes: usize,
+    pub max_fn_frame_bytes: usize,
+    pub max_fn_name: String,
+    pub rp2350_sram_limit_bytes: usize,
+    pub within_rp2350_sram: bool,
+}
+
+/// Typed repair recommendation produced by `srx-sn fix-plan --json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepairItem {
+    pub code: String,
+    pub line: usize,
+    pub col: usize,
+    pub fn_name: String,
+    pub handle: String,
+    pub fix_kind: FixKind,
+    pub action: String,
+    pub message: String,
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn scrub_secret_text(raw: &str) -> String {
+    if c11::scrub_source_map_for_diagnostics(raw).is_err() {
+        "[REDACTED:K-INV-12]".to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn write_str_array(out: &mut String, items: &[String]) {
+    out.push('[');
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(&json_escape(item));
+        out.push('"');
+    }
+    out.push(']');
+}
+
+fn effect_names(effects: EffectSet) -> Vec<String> {
+    effects
+        .to_vec()
+        .into_iter()
+        .map(|e| e.as_str().to_owned())
+        .collect()
+}
+
+/// Renders one checked module's types, effects, frames, and call graph as hash-free JSON.
+pub fn render_graph_json(module: &ModuleIr) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"{}\",\"structs\":[",
+        json_escape(&module.module_path)
+    );
+    for (idx, s) in module.structs.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"is_pub\":{},\"size_bytes\":{},\"align_bytes\":{},\"field_count\":{}}}",
+            json_escape(&s.name),
+            s.is_pub,
+            s.size,
+            s.align,
+            s.fields.len()
+        );
+    }
+    out.push_str("],\"enums\":[");
+    for (idx, en) in module.enums.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"is_pub\":{},\"variant_count\":{}}}",
+            json_escape(&en.name),
+            en.is_pub,
+            en.variants.len()
+        );
+    }
+    out.push_str("],\"externs\":[");
+    for (idx, ex) in module.externs.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{{\"name\":\"{}\",\"effects\":", json_escape(&ex.name));
+        write_str_array(&mut out, &effect_names(ex.effects));
+        out.push('}');
+    }
+    out.push_str("],\"functions\":[");
+    for (idx, f) in module.functions.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"handle\":\"@fn:{}\",\"name\":\"{}\",\"is_pub\":{},\"is_crypto_leaf\":{},\"effects\":",
+            f.id,
+            json_escape(&f.name),
+            f.is_pub,
+            f.is_crypto_leaf
+        );
+        write_str_array(&mut out, &effect_names(f.declared_effects));
+        let _ = write!(
+            out,
+            ",\"has_yield\":{},\"frame_bytes\":{},\"callees\":",
+            f.has_yield, f.frame_layout.frame_bytes
+        );
+        write_str_array(&mut out, &f.body_callees);
+        out.push('}');
+    }
+    out.push_str("],\"edges\":[");
+    for (idx, (caller, callee)) in module.dep_edges.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "[\"{}\",\"{}\"]",
+            json_escape(caller),
+            json_escape(callee)
+        );
+    }
+    out.push_str("]}");
+    out
+}
+
+/// Computes static SRAM and token metrics for one checked `.sn` module.
+pub fn compute_file_budget(module: &ModuleIr, src: &str) -> FileBudget {
+    let mut struct_bytes = 0usize;
+    for s in &module.structs {
+        struct_bytes = struct_bytes.saturating_add(s.size);
+    }
+    let mut total_frame_bytes = 0usize;
+    let mut max_fn_frame_bytes = 0usize;
+    let mut max_fn_name = String::new();
+    for f in &module.functions {
+        total_frame_bytes = total_frame_bytes.saturating_add(f.frame_layout.frame_bytes);
+        if f.frame_layout.frame_bytes >= max_fn_frame_bytes && !f.name.is_empty() {
+            max_fn_frame_bytes = f.frame_layout.frame_bytes;
+            max_fn_name = f.name.clone();
+        }
+    }
+    FileBudget {
+        file: module.module_path.clone(),
+        loc: src.lines().count(),
+        bytes: src.len(),
+        estimated_tokens: guide::estimate_token_count(src),
+        fn_count: module.functions.len(),
+        struct_bytes,
+        total_frame_bytes,
+        max_fn_frame_bytes,
+        max_fn_name,
+    }
+}
+
+/// Aggregates static SRAM and token metrics across a slice of checked modules.
+pub fn compute_corpus_budget(entries: &[(&ModuleIr, &str)]) -> CorpusBudget {
+    let mut files = Vec::with_capacity(entries.len());
+    let mut total_loc = 0usize;
+    let mut total_bytes = 0usize;
+    let mut total_estimated_tokens = 0usize;
+    let mut total_struct_bytes = 0usize;
+    let mut total_frame_bytes = 0usize;
+    let mut max_fn_frame_bytes = 0usize;
+    let mut max_fn_name = String::new();
+
+    for (module, src) in entries {
+        let fb = compute_file_budget(module, src);
+        total_loc = total_loc.saturating_add(fb.loc);
+        total_bytes = total_bytes.saturating_add(fb.bytes);
+        total_estimated_tokens = total_estimated_tokens.saturating_add(fb.estimated_tokens);
+        total_struct_bytes = total_struct_bytes.saturating_add(fb.struct_bytes);
+        total_frame_bytes = total_frame_bytes.saturating_add(fb.total_frame_bytes);
+        if fb.max_fn_frame_bytes >= max_fn_frame_bytes && !fb.max_fn_name.is_empty() {
+            max_fn_frame_bytes = fb.max_fn_frame_bytes;
+            max_fn_name = fb.max_fn_name.clone();
+        }
+        files.push(fb);
+    }
+    let combined_sram = total_struct_bytes.saturating_add(total_frame_bytes);
+    CorpusBudget {
+        files,
+        total_loc,
+        total_bytes,
+        total_estimated_tokens,
+        total_struct_bytes,
+        total_frame_bytes,
+        max_fn_frame_bytes,
+        max_fn_name,
+        rp2350_sram_limit_bytes: RP2350_STATIC_SRAM_BYTES,
+        within_rp2350_sram: combined_sram <= RP2350_STATIC_SRAM_BYTES,
+    }
+}
+
+/// Renders aggregated budget metrics as JSON and returns whether optional limits passed.
+pub fn render_budget_json(
+    budget: &CorpusBudget,
+    max_frame_limit: Option<usize>,
+    max_sram_limit: Option<usize>,
+) -> (String, bool) {
+    let combined_sram = budget
+        .total_struct_bytes
+        .saturating_add(budget.total_frame_bytes);
+    let frame_ok = max_frame_limit.is_none_or(|lim| budget.max_fn_frame_bytes <= lim);
+    let sram_ok = max_sram_limit.is_none_or(|lim| combined_sram <= lim);
+    let within_budget = frame_ok && sram_ok;
+
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"schema_version\":1,\"abi_version\":1,\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{},\"files\":[",
+        budget.files.len(),
+        budget.total_loc,
+        budget.total_bytes,
+        budget.total_estimated_tokens,
+        budget.total_struct_bytes,
+        budget.total_frame_bytes,
+        combined_sram,
+        budget.max_fn_frame_bytes,
+        json_escape(&budget.max_fn_name),
+        budget.rp2350_sram_limit_bytes,
+        budget.within_rp2350_sram,
+        within_budget
+    );
+    for (idx, f) in budget.files.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"file\":\"{}\",\"loc\":{},\"bytes\":{},\"estimated_tokens\":{},\"fn_count\":{},\"struct_bytes\":{},\"total_frame_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\"}}",
+            json_escape(&f.file),
+            f.loc,
+            f.bytes,
+            f.estimated_tokens,
+            f.fn_count,
+            f.struct_bytes,
+            f.total_frame_bytes,
+            f.max_fn_frame_bytes,
+            json_escape(&f.max_fn_name)
+        );
+    }
+    out.push_str("]}");
+    (out, within_budget)
+}
+
+fn action_for_fix_kind(kind: FixKind) -> &'static str {
+    match kind {
+        FixKind::Mechanical => "apply_mechanical_fix",
+        FixKind::SignatureWidening => "review_signature_change",
+        FixKind::CapabilityChange => "review_effect_grant",
+        FixKind::StaleHandle => "refresh_cas_handle",
+        FixKind::SplitRequired => "split_edit_batch",
+        FixKind::PqcUnsafe => "reject_pqc_unsafe_op",
+    }
+}
+
+/// Builds a non-destructive repair plan covering syntax, formatting, and IR invariants.
+pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
+    let ast = match frontend::parse_module(file, src) {
+        Ok(ast) => ast,
+        Err(errs) => {
+            return errs
+                .into_iter()
+                .enumerate()
+                .map(|(idx, d)| {
+                    let action = if matches!(d.fix_kind, FixKind::Mechanical) {
+                        "syntax_repair"
+                    } else {
+                        "manual_review"
+                    };
+                    RepairItem {
+                        code: d.code,
+                        line: d.span.line,
+                        col: d.span.col,
+                        fn_name: d.fn_name,
+                        handle: format!("@fn:{idx}"),
+                        fix_kind: d.fix_kind,
+                        action: action.to_owned(),
+                        message: d.message,
+                    }
+                })
+                .collect();
+        }
+    };
+
+    let mut repairs = Vec::new();
+    if frontend::format_module(&ast) != src {
+        repairs.push(RepairItem {
+            code: "FMT_DRIFT".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: String::new(),
+            handle: "@file".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            action: "run_fmt".to_owned(),
+            message: "Run srx-sn fmt to restore canonical formatting.".to_owned(),
+        });
+    }
+
+    if let Err(errs) = ir::lower_and_check(&ast, src) {
+        for d in errs {
+            let handle = ast
+                .functions
+                .iter()
+                .position(|f| !d.fn_name.is_empty() && f.name == d.fn_name)
+                .map_or_else(|| "@file".to_owned(), |idx| format!("@fn:{idx}"));
+            repairs.push(RepairItem {
+                code: d.code,
+                line: d.span.line,
+                col: d.span.col,
+                fn_name: d.fn_name,
+                handle,
+                action: action_for_fix_kind(d.fix_kind).to_owned(),
+                fix_kind: d.fix_kind,
+                message: d.message,
+            });
+        }
+    }
+    repairs
+}
+
+/// Renders a typed repair plan as deterministic, secret-scrubbed JSON.
+pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
+    let mut auto_fixable_count = 0usize;
+    let mut human_approval_count = 0usize;
+    for item in items {
+        if matches!(item.fix_kind, FixKind::Mechanical) {
+            auto_fixable_count += 1;
+        } else {
+            human_approval_count += 1;
+        }
+    }
+    let status = if items.is_empty() {
+        "clean"
+    } else {
+        "needs_repair"
+    };
+
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"{}\",\"status\":\"{status}\",\"auto_fixable_count\":{auto_fixable_count},\"human_approval_count\":{human_approval_count},\"repairs\":[",
+        json_escape(file)
+    );
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let auto_fixable = matches!(item.fix_kind, FixKind::Mechanical);
+        let requires_human_approval = !auto_fixable;
+        let safe_msg = scrub_secret_text(&item.message);
+        let _ = write!(
+            out,
+            "{{\"code\":\"{}\",\"line\":{},\"col\":{},\"fn\":\"{}\",\"handle\":\"{}\",\"fix_kind\":\"{}\",\"action\":\"{}\",\"auto_fixable\":{auto_fixable},\"requires_human_approval\":{requires_human_approval},\"msg\":\"{}\"}}",
+            json_escape(&item.code),
+            item.line,
+            item.col,
+            json_escape(&item.fn_name),
+            json_escape(&item.handle),
+            item.fix_kind.as_str(),
+            json_escape(&item.action),
+            json_escape(&safe_msg)
+        );
+    }
+    out.push_str("]}");
+    out
+}

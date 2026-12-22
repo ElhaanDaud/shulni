@@ -1,6 +1,6 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
-use srx_sn::{c11, cas, check_source, frontend, guide};
+use srx_sn::{c11, cas, check_source, frontend, guide, inspect};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|check|emit-c11|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf> [args...]"
+        "Usage: srx-sn <fmt|check|emit-c11|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf|graph|budget|fix-plan> [args...]"
     );
 }
 
@@ -33,6 +33,9 @@ fn run() -> Result<(), (u8, String)> {
         "map-trap" => cmd_map_trap(rest),
         "stdlib-index" => cmd_stdlib_index(rest),
         "grammar-ebnf" => cmd_grammar_ebnf(rest),
+        "graph" => cmd_graph(rest),
+        "budget" => cmd_budget(rest),
+        "fix-plan" => cmd_fix_plan(rest),
         other => Err((3, format!("Unknown subcommand '{other}'."))),
     }
 }
@@ -354,6 +357,121 @@ fn cmd_grammar_ebnf(args: &[String]) -> Result<(), (u8, String)> {
     let ebnf = guide::render_llguidance_ebnf();
     let _rules = guide::validate_ebnf_grammar(ebnf).map_err(|e| (1, e))?;
     print!("{ebnf}");
+    Ok(())
+}
+
+fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
+    let mut target: Option<PathBuf> = None;
+    for a in args {
+        if a == "--json" {
+            continue;
+        }
+        if a.starts_with('-') {
+            return Err((3, format!("Unknown graph argument '{a}'.")));
+        }
+        if target.is_some() {
+            return Err((3, "graph accepts exactly one .sn path.".to_owned()));
+        }
+        target = Some(PathBuf::from(a));
+    }
+    let Some(path) = target else {
+        return Err((3, "graph requires one .sn path.".to_owned()));
+    };
+    let src = fs::read_to_string(&path)
+        .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+    let module = check_source(&path.display().to_string(), &src)
+        .map_err(|_| (1, "Check failed before graph output.".to_owned()))?;
+    println!("{}", inspect::render_graph_json(&module));
+    Ok(())
+}
+
+fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
+    let mut max_frame_bytes: Option<usize> = None;
+    let mut max_sram_bytes: Option<usize> = None;
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => {}
+            "--max-frame-bytes" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "budget --max-frame-bytes requires a non-negative integer.".to_owned(),
+                    ));
+                };
+                max_frame_bytes = Some(
+                    val.parse::<usize>()
+                        .map_err(|e| (3, format!("Bad --max-frame-bytes value '{val}': {e}")))?,
+                );
+            }
+            "--max-sram-bytes" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "budget --max-sram-bytes requires a non-negative integer.".to_owned(),
+                    ));
+                };
+                max_sram_bytes = Some(
+                    val.parse::<usize>()
+                        .map_err(|e| (3, format!("Bad --max-sram-bytes value '{val}': {e}")))?,
+                );
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown budget argument '{other}'.")));
+            }
+            p => paths.push(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        return Err((3, "budget requires at least one .sn path.".to_owned()));
+    }
+    let mut loaded = Vec::with_capacity(paths.len());
+    for path in paths {
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let module = check_source(&path.display().to_string(), &src)
+            .map_err(|_| (1, "Check failed before budget computation.".to_owned()))?;
+        loaded.push((module, src));
+    }
+    let refs: Vec<(&srx_sn::ir::ModuleIr, &str)> =
+        loaded.iter().map(|(m, s)| (m, s.as_str())).collect();
+    let budget = inspect::compute_corpus_budget(&refs);
+    let (json, within_budget) =
+        inspect::render_budget_json(&budget, max_frame_bytes, max_sram_bytes);
+    println!("{json}");
+    if within_budget {
+        Ok(())
+    } else {
+        Err((1, "Static budget limit exceeded.".to_owned()))
+    }
+}
+
+fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
+    let mut target: Option<PathBuf> = None;
+    for a in args {
+        if a == "--json" {
+            continue;
+        }
+        if a.starts_with('-') {
+            return Err((3, format!("Unknown fix-plan argument '{a}'.")));
+        }
+        if target.is_some() {
+            return Err((3, "fix-plan accepts exactly one .sn path.".to_owned()));
+        }
+        target = Some(PathBuf::from(a));
+    }
+    let Some(path) = target else {
+        return Err((3, "fix-plan requires one .sn path.".to_owned()));
+    };
+    let src = fs::read_to_string(&path)
+        .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+    let path_str = path.display().to_string();
+    let repairs = inspect::build_fix_plan(&path_str, &src);
+    println!("{}", inspect::render_fix_plan_json(&path_str, &repairs));
     Ok(())
 }
 

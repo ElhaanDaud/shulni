@@ -2130,3 +2130,136 @@ int main(void) { return (int)sn_shift_right(1u, 64u); }
     }
     Ok(())
 }
+
+#[test]
+fn agent_introspection_graph_budget_and_fix_plan_cli_contracts() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let sn_bin = env!("CARGO_BIN_EXE_srx-sn");
+
+    let checker_sn = manifest_dir.join("wave4/stage2/checker.sn");
+    let checker_src =
+        fs::read_to_string(&checker_sn).map_err(|e| format!("read checker.sn: {e}"))?;
+    let checker_mod = check_source(&checker_sn.display().to_string(), &checker_src)
+        .map_err(|e| format!("check checker.sn: {e:?}"))?;
+
+    let graph_out = Command::new(sn_bin)
+        .args(["graph", "--json"])
+        .arg(&checker_sn)
+        .output()
+        .map_err(|e| format!("run srx-sn graph: {e}"))?;
+    assert!(
+        graph_out.status.success(),
+        "graph failed: {}",
+        String::from_utf8_lossy(&graph_out.stderr)
+    );
+    let graph_stdout = String::from_utf8_lossy(&graph_out.stdout);
+    assert!(graph_stdout.contains("\"schema_version\":1"));
+    assert!(graph_stdout.contains("\"abi_version\":1"));
+    assert!(graph_stdout.contains("\"handle\":\"@fn:0\""));
+    assert!(graph_stdout.contains("\"functions\":["));
+    assert!(graph_stdout.contains("\"edges\":["));
+    assert!(
+        !graph_stdout.contains(&checker_mod.source_hash),
+        "graph JSON leaked raw 64-hex source hash"
+    );
+
+    let budget_files = [
+        manifest_dir.join("probes/blood/main.sn"),
+        manifest_dir.join("probes/rp2350/main.sn"),
+        manifest_dir.join("wave4/stage2/lexer.sn"),
+        manifest_dir.join("wave4/stage2/cas.sn"),
+    ];
+    let mut budget_cmd = Command::new(sn_bin);
+    budget_cmd.args(["budget", "--json", "--max-sram-bytes", "262144"]);
+    for f in &budget_files {
+        budget_cmd.arg(f);
+    }
+    let budget_out = budget_cmd
+        .output()
+        .map_err(|e| format!("run srx-sn budget: {e}"))?;
+    assert!(
+        budget_out.status.success(),
+        "budget failed: {}",
+        String::from_utf8_lossy(&budget_out.stderr)
+    );
+    let budget_stdout = String::from_utf8_lossy(&budget_out.stdout);
+    assert!(budget_stdout.contains("\"within_rp2350_sram\":true"));
+    assert!(budget_stdout.contains("\"within_budget\":true"));
+    assert!(budget_stdout.contains("\"estimated_tokens\""));
+
+    let tight_out = Command::new(sn_bin)
+        .args(["budget", "--json", "--max-sram-bytes", "1"])
+        .arg(manifest_dir.join("wave4/stage2/lexer.sn"))
+        .output()
+        .map_err(|e| format!("run tight srx-sn budget: {e}"))?;
+    assert_eq!(tight_out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&tight_out.stdout).contains("\"within_budget\":false"));
+
+    let dir = temp_dir("fix-plan");
+    let clean_path = dir.join("clean.sn");
+    let fmt_path = dir.join("unfmt.sn");
+    let secret_path = dir.join("secret.sn");
+
+    let clean_src = "pub fn id(x: U64) -> U64 ! {} {\n    x\n}\n";
+    let unfmt_src = "extern fn tick() -> Unit ! {Timer}\nextern fn ping() -> Unit ! {Io}\npub fn run() -> Unit ! {Timer, Io} {\n    tick()\n    ping()\n}\n";
+    let secret_src = "pub fn bad(k: Secret<Bytes>) -> U64 ! {} {\n    k & 1\n}\n";
+
+    fs::write(&clean_path, clean_src).map_err(|e| e.to_string())?;
+    fs::write(&fmt_path, unfmt_src).map_err(|e| e.to_string())?;
+    fs::write(&secret_path, secret_src).map_err(|e| e.to_string())?;
+
+    let clean_out = Command::new(sn_bin)
+        .args(["fix-plan", "--json"])
+        .arg(&clean_path)
+        .output()
+        .map_err(|e| format!("run fix-plan clean: {e}"))?;
+    assert!(clean_out.status.success());
+    let clean_text = String::from_utf8_lossy(&clean_out.stdout);
+    assert!(clean_text.contains("\"status\":\"clean\""));
+    assert!(clean_text.contains("\"auto_fixable_count\":0"));
+    assert!(clean_text.contains("\"human_approval_count\":0"));
+
+    let fmt_out = Command::new(sn_bin)
+        .args(["fix-plan", "--json"])
+        .arg(&fmt_path)
+        .output()
+        .map_err(|e| format!("run fix-plan unfmt: {e}"))?;
+    assert!(fmt_out.status.success());
+    let fmt_text = String::from_utf8_lossy(&fmt_out.stdout);
+    assert!(fmt_text.contains("\"status\":\"needs_repair\""));
+    assert!(fmt_text.contains("\"code\":\"FMT_DRIFT\""));
+    assert!(fmt_text.contains("\"auto_fixable\":true"));
+    assert!(fmt_text.contains("\"requires_human_approval\":false"));
+
+    let sec_out = Command::new(sn_bin)
+        .args(["fix-plan", "--json"])
+        .arg(&secret_path)
+        .output()
+        .map_err(|e| format!("run fix-plan secret: {e}"))?;
+    assert!(sec_out.status.success());
+    let sec_text = String::from_utf8_lossy(&sec_out.stdout);
+    assert!(sec_text.contains("\"status\":\"needs_repair\""));
+    assert!(sec_text.contains("\"code\":\"SN_INV_01\""));
+    assert!(sec_text.contains("\"auto_fixable\":false"));
+    assert!(sec_text.contains("\"requires_human_approval\":true"));
+    assert!(sec_text.contains("\"action\":\"reject_pqc_unsafe_op\""));
+
+    let scrubbed = srx_sn::inspect::render_fix_plan_json(
+        "leak.sn",
+        &[srx_sn::inspect::RepairItem {
+            code: "SN_INV_01".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: "bad".to_owned(),
+            handle: "@fn:0".to_owned(),
+            fix_kind: FixKind::PqcUnsafe,
+            action: "reject_pqc_unsafe_op".to_owned(),
+            message: "SRX-PQC-SK1:secret-material".to_owned(),
+        }],
+    );
+    assert!(scrubbed.contains("[REDACTED:K-INV-12]"));
+    assert!(!scrubbed.contains("secret-material"));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
