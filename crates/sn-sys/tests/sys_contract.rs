@@ -1,11 +1,15 @@
 //! Contract tests for pure `#![no_std]`, zero-alloc `sn-sys`.
 
-use sn_base::{CryptoError, LeaseError};
+use sn_base::{
+    COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError, LeaseError,
+};
 use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind, ConditionedEntropy,
-    CoreReactor, ENTROPY_COMPLIANCE_LABEL, IdleWaitMode, MAX_BYTES_PER_RESEED,
-    PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull, SQPOLL_ENABLED,
-    STARTUP_HEALTH_SAMPLES, SiliconStepping, SpscRing, sha256_digest,
+    CoreReactor, ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode,
+    MAX_BYTES_PER_RESEED, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull,
+    SHA512_DIGEST_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, SiliconStepping, SpscRing,
+    compsig_prehash_m_prime, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha256_digest,
+    sha512_digest,
 };
 
 #[test]
@@ -213,5 +217,133 @@ fn spsc_ring_bounded_fifo_and_backpressure() -> Result<(), RingFull> {
     let mut zero = SpscRing::<u8, 0>::new();
     assert_eq!(zero.push(1), Err(RingFull));
     assert_eq!(zero.pop(), None);
+    Ok(())
+}
+
+fn hex_decode<const N: usize>(hex: &str) -> [u8; N] {
+    let bytes = hex.as_bytes();
+    assert_eq!(bytes.len(), N * 2);
+    let mut out = [0u8; N];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = match bytes[i * 2] {
+            b'0'..=b'9' => bytes[i * 2] - b'0',
+            b'a'..=b'f' => bytes[i * 2] - b'a' + 10,
+            b'A'..=b'F' => bytes[i * 2] - b'A' + 10,
+            _ => panic!("invalid hex digit"),
+        };
+        let lo = match bytes[i * 2 + 1] {
+            b'0'..=b'9' => bytes[i * 2 + 1] - b'0',
+            b'a'..=b'f' => bytes[i * 2 + 1] - b'a' + 10,
+            b'A'..=b'F' => bytes[i * 2 + 1] - b'A' + 10,
+            _ => panic!("invalid hex digit"),
+        };
+        *slot = (hi << 4) | lo;
+    }
+    out
+}
+
+#[test]
+fn sha512_matches_nist_fips_180_4_vectors() {
+    let empty_expected = hex_decode::<SHA512_DIGEST_BYTES>(
+        "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
+         47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+    );
+    assert_eq!(sha512_digest(b""), empty_expected);
+
+    let abc_expected = hex_decode::<SHA512_DIGEST_BYTES>(
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+         2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    );
+    assert_eq!(sha512_digest(b"abc"), abc_expected);
+
+    let long_msg = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno\
+                     ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+    let long_expected = hex_decode::<SHA512_DIGEST_BYTES>(
+        "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018\
+         501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+    );
+    assert_eq!(sha512_digest(long_msg), long_expected);
+}
+
+#[test]
+fn hmac_and_hkdf_sha256_match_rfc4231_and_rfc5869_vectors() -> Result<(), CryptoError> {
+    // RFC 4231 Test Case 1
+    let key1 = [0x0bu8; 20];
+    let expected1 =
+        hex_decode::<32>("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+    assert_eq!(hmac_sha256(&key1, b"Hi There"), expected1);
+
+    // RFC 4231 Test Case 2 (Jefe)
+    let expected2 =
+        hex_decode::<32>("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+    assert_eq!(
+        hmac_sha256(b"Jefe", b"what do ya want for nothing?"),
+        expected2
+    );
+
+    // RFC 5869 Test Case 1
+    let ikm = [0x0bu8; 22];
+    let salt = hex_decode::<13>("000102030405060708090a0b0c");
+    let info = hex_decode::<10>("f0f1f2f3f4f5f6f7f8f9");
+    let prk_expected =
+        hex_decode::<32>("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5");
+    let okm_expected = hex_decode::<42>(
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+    );
+    let prk = hkdf_sha256_extract(&salt, &ikm);
+    assert_eq!(prk, prk_expected);
+    let mut okm = [0u8; 42];
+    hkdf_sha256_expand(&prk, &info, &mut okm)?;
+    assert_eq!(okm, okm_expected);
+
+    // RFC 5869 Test Case 3 (empty salt, empty info)
+    let prk3_expected =
+        hex_decode::<32>("19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04");
+    let okm3_expected = hex_decode::<42>(
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+    );
+    let prk3 = hkdf_sha256_extract(&[], &ikm);
+    assert_eq!(prk3, prk3_expected);
+    let mut okm3 = [0u8; 42];
+    hkdf_sha256_expand(&prk3, &[], &mut okm3)?;
+    assert_eq!(okm3, okm3_expected);
+
+    let mut oversized = vec![0u8; HKDF_SHA256_MAX_OUTPUT_BYTES + 1];
+    assert_eq!(
+        hkdf_sha256_expand(&prk, &info, &mut oversized),
+        Err(CryptoError::BufferTooSmall)
+    );
+    Ok(())
+}
+
+#[test]
+fn compsig_prehash_m_prime_matches_adr_0010_wire_framing() -> Result<(), CryptoError> {
+    let msg = b"sharbh-pqc-vector";
+    let ctx = b"srx-test-ctx";
+    let r = [0x42u8; COMPSIG_RAND_BYTES];
+
+    let mut expected_ph_input = Vec::with_capacity(r.len() + msg.len());
+    expected_ph_input.extend_from_slice(&r);
+    expected_ph_input.extend_from_slice(msg);
+    let expected_ph = sha512_digest(&expected_ph_input);
+
+    let mut out = [0u8; 256];
+    let len = compsig_prehash_m_prime(msg, ctx, &r, &mut out)?;
+    assert_eq!(len, 171);
+    assert_eq!(&out[..32], &COMPOSITE_PREFIX);
+    assert_eq!(&out[32..62], COMPSIG_MLDSA65_ED25519_LABEL.as_bytes());
+    assert_eq!(out[62], ctx.len() as u8);
+    assert_eq!(&out[63..75], ctx);
+    assert_eq!(&out[75..107], &r);
+    assert_eq!(&out[107..171], &expected_ph);
+
+    assert_eq!(
+        compsig_prehash_m_prime(msg, &[0u8; 256], &r, &mut [0u8; 512]),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    assert_eq!(
+        compsig_prehash_m_prime(msg, ctx, &r, &mut [0u8; 170]),
+        Err(CryptoError::BufferTooSmall)
+    );
     Ok(())
 }

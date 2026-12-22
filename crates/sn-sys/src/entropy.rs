@@ -423,15 +423,23 @@ const SHA256_K: [u32; 64] = [
     0xc671_78f2,
 ];
 
-struct Sha256 {
+/// Incremental FIPS 180-4 SHA-256 digest state.
+pub struct Sha256 {
     h: [u32; 8],
     buf: [u8; 64],
     buf_len: usize,
     total_bits: u64,
 }
 
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Sha256 {
-    const fn new() -> Self {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             h: SHA256_INIT,
             buf: [0u8; 64],
@@ -440,7 +448,7 @@ impl Sha256 {
         }
     }
 
-    fn update(&mut self, data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
         self.total_bits = self.total_bits.wrapping_add((data.len() as u64) * 8);
         let mut idx = 0usize;
         while idx < data.len() {
@@ -456,7 +464,8 @@ impl Sha256 {
         }
     }
 
-    fn finalize(mut self) -> [u8; 32] {
+    #[must_use]
+    pub fn finalize(mut self) -> [u8; 32] {
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
         if self.buf_len > 56 {

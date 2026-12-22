@@ -249,7 +249,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `src/slice.rs`: `ArenaSlice` (`16 B`, matching `srx_slice_t`) and `FrameArena<N>` bump allocator with cursor reset.
 * `src/lease.rs`: ABA-safe `BufLease` `(index, generation)` handles and `SlabPool<SLOTS>` with bounded `Draining` quarantine (`G12`).
 * `src/math.rs`: `SRX_ABI_VERSION = 1` and deterministic checked/wrapping 64-bit arithmetic (`TrapKind`).
-* `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the 9-verb `PqcEngine` trait (`seal` omits caller-supplied nonces).
+* `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, `PqcSuiteMeta` (`24 B`, `ADR-0010`), OID/label/share validators, `encode_compsig_m_prime`, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the 9-verb `PqcEngine` trait (`seal` omits caller-supplied nonces).
 
 ---
 
@@ -257,6 +257,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 
 `crates/sn-sys` implements pure `#![no_std]`, zero-alloc OS and hardware primitives (`#![forbid(unsafe_code)]`, depends only on `sn-base`).
 
+* `src/digest.rs`: FIPS 180-4 `Sha512`, RFC 2104 `hmac_sha256`, RFC 5869 `hkdf_sha256_extract`/`hkdf_sha256_expand`, and `compsig_prehash_m_prime` reusing `entropy::Sha256`.
 * `src/entropy.rs`: SP 800-90B-aligned (non-validated) `RCT`/`APT` health monitor, `PCN 28` `RP2350` stepping warm-up, power-loss reseed enforcement, and forward-secret FIPS 180-4 SHA-256 conditioning.
 * `src/reactor.rs`: per-core tickless `CoreReactor` (`PERIODIC_IDLE_TIMERS = 0`, `SQPOLL_ENABLED = false`), stuck-drain FD escalation, and partitioned `Net`/`Fs`/`Db` `BlockFfiPools` (`G12`).
 * `src/spsc.rs`: bounded FIFO `SpscRing<T, CAP>` for `RP2350` dual-core messaging (`G11`).

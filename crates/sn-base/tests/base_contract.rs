@@ -3,15 +3,19 @@
 use core::mem::{offset_of, size_of};
 
 use sn_base::{
-    Aad, AeadKey, ArenaSlice, BufLease, COMPSIG_SIG_BYTES, COMPSIG_VK_BYTES, CryptoError,
-    CryptoSuite, DomainTag, FrameArena, KemDecapKey, KeyHandle, KeyMeta, LeaseError, LeaseState,
-    MCU_CRYPTO_ARENA_MAX_BYTES, MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES, MLKEM768_CT_BYTES,
-    MLKEM768_EK_BYTES, MLKEM768_SS_BYTES, PqcEngine, SRX_ABI_VERSION, Secret, Seed32, SharedSecret,
-    SignKey, SlabPool, SliceError, TargetProfile, TrapKind, XCHACHA20_NONCE_BYTES,
-    XCHACHA20_TAG_BYTES, XWING_CT_BYTES, XWING_PK_BYTES, trap_add_i64, trap_add_u64, trap_div_i64,
-    trap_div_u64, trap_mul_i64, trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_sub_i64,
-    trap_sub_u64, validate_sign_suite, validate_suite_for_profile, wrap_add_u64, wrap_mul_u64,
-    wrap_sub_u64,
+    Aad, AeadKey, ArenaSlice, BufLease, COMPOSITE_PREFIX, COMPSIG_M_PRIME_FIXED_BYTES,
+    COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_PH_SHA512_BYTES, COMPSIG_RAND_BYTES, COMPSIG_SIG_BYTES,
+    COMPSIG_VK_BYTES, CryptoError, CryptoSuite, DomainTag, FrameArena, KemDecapKey, KeyHandle,
+    KeyMeta, LeaseError, LeaseState, MCU_CRYPTO_ARENA_MAX_BYTES, MLDSA65_MAX_CTX_BYTES,
+    MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES, MLKEM768_CT_BYTES, MLKEM768_EK_BYTES, MLKEM768_SS_BYTES,
+    OID_MLDSA65_ED25519_SHA512, PqcEngine, PqcSuiteMeta, SRX_ABI_VERSION, SRX_PQC_ABI_VERSION,
+    Secret, Seed32, SharedSecret, SignKey, SlabPool, SliceError, TargetProfile, TrapKind,
+    X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, XCHACHA20_NONCE_BYTES,
+    XCHACHA20_TAG_BYTES, XWING_CT_BYTES, XWING_LABEL, XWING_PK_BYTES, encode_compsig_m_prime,
+    suite_metadata, trap_add_i64, trap_add_u64, trap_div_i64, trap_div_u64, trap_mul_i64,
+    trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_sub_i64, trap_sub_u64, validate_compsig_oid,
+    validate_sign_suite, validate_suite_for_profile, validate_x25519_mlkem768_shares,
+    validate_xwing_label, wrap_add_u64, wrap_mul_u64, wrap_sub_u64,
 };
 
 #[test]
@@ -383,5 +387,67 @@ fn crypto_secret_opacity_profile_guards_and_nine_verb_engine() -> Result<(), Cry
     assert_eq!(unwrapped.generation(), 1);
     let _raw_seed = unwrapped.into_raw_handle();
 
+    Ok(())
+}
+
+#[test]
+fn pqc_suite_metadata_oid_label_and_m_prime_framing_match_adr_0010() -> Result<(), CryptoError> {
+    assert_eq!(size_of::<PqcSuiteMeta>(), 24);
+    assert_eq!(offset_of!(PqcSuiteMeta, xwing_label), 16);
+    assert_eq!(SRX_PQC_ABI_VERSION, 1);
+
+    let meta = suite_metadata();
+    assert_eq!(meta.abi_version, 1);
+    assert_eq!(
+        meta.client_share_bytes,
+        X25519MLKEM768_CLIENT_SHARE_BYTES as u32
+    );
+    assert_eq!(
+        meta.server_share_bytes,
+        X25519MLKEM768_SERVER_SHARE_BYTES as u32
+    );
+    assert_eq!(meta.xwing_label_len, 6);
+    assert_eq!(meta.xwing_label, XWING_LABEL);
+    assert_eq!(meta.reserved, [0, 0]);
+
+    validate_compsig_oid(OID_MLDSA65_ED25519_SHA512)?;
+    assert_eq!(
+        validate_compsig_oid("1.3.6.1.5.5.7.6.47"),
+        Err(CryptoError::DowngradeRejected)
+    );
+    validate_xwing_label(&XWING_LABEL)?;
+    assert_eq!(
+        validate_xwing_label(b"WRONG!"),
+        Err(CryptoError::DowngradeRejected)
+    );
+    validate_x25519_mlkem768_shares(1216, 1120)?;
+    assert_eq!(
+        validate_x25519_mlkem768_shares(1184, 1088),
+        Err(CryptoError::DowngradeRejected)
+    );
+
+    let ctx = b"srx-test-ctx";
+    let r = [0x42u8; COMPSIG_RAND_BYTES];
+    let ph = [0xABu8; COMPSIG_PH_SHA512_BYTES];
+    let mut out = [0u8; 256];
+    let written = encode_compsig_m_prime(ctx, &r, &ph, &mut out)?;
+    assert_eq!(written, COMPSIG_M_PRIME_FIXED_BYTES + ctx.len());
+    assert_eq!(&out[..32], &COMPOSITE_PREFIX);
+    assert_eq!(&out[32..62], COMPSIG_MLDSA65_ED25519_LABEL.as_bytes());
+    assert_eq!(out[62], 12);
+    assert_eq!(&out[63..75], ctx);
+    assert_eq!(&out[75..107], &r);
+    assert_eq!(&out[107..171], &ph);
+
+    let too_long_ctx = [0x11u8; MLDSA65_MAX_CTX_BYTES + 1];
+    assert_eq!(
+        encode_compsig_m_prime(&too_long_ctx, &r, &ph, &mut [0u8; 512]),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    let mut short = [0u8; 170];
+    assert_eq!(
+        encode_compsig_m_prime(ctx, &r, &ph, &mut short),
+        Err(CryptoError::BufferTooSmall)
+    );
     Ok(())
 }

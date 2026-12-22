@@ -19,6 +19,129 @@ pub const COMPSIG_SIG_BYTES: usize = 3405;
 pub const XCHACHA20_NONCE_BYTES: usize = 24;
 pub const XCHACHA20_TAG_BYTES: usize = 16;
 pub const MCU_CRYPTO_ARENA_MAX_BYTES: usize = 24 * 1024;
+pub const SRX_PQC_ABI_VERSION: u32 = 1;
+pub const OID_MLDSA65_ED25519_SHA512: &str = "1.3.6.1.5.5.7.6.48";
+pub const COMPSIG_MLDSA65_ED25519_LABEL: &str = "COMPSIG-MLDSA65-Ed25519-SHA512";
+pub const COMPOSITE_PREFIX: [u8; 32] = *b"CompositeAlgorithmSignatures2025";
+pub const XWING_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+pub const X25519MLKEM768_CLIENT_SHARE_BYTES: usize = 1216;
+pub const X25519MLKEM768_SERVER_SHARE_BYTES: usize = 1120;
+pub const MLDSA65_MAX_CTX_BYTES: usize = 255;
+pub const COMPSIG_RAND_BYTES: usize = 32;
+pub const COMPSIG_PH_SHA512_BYTES: usize = 64;
+pub const COMPSIG_M_PRIME_FIXED_BYTES: usize = COMPOSITE_PREFIX.len()
+    + COMPSIG_MLDSA65_ED25519_LABEL.len()
+    + 1
+    + COMPSIG_RAND_BYTES
+    + COMPSIG_PH_SHA512_BYTES;
+
+/// C-ABI suite metadata descriptor matching `srx_pqc_suite_meta_t` in `srx-pqc-sys`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqcSuiteMeta {
+    pub abi_version: u32,
+    pub client_share_bytes: u32,
+    pub server_share_bytes: u32,
+    pub xwing_label_len: u32,
+    pub xwing_label: [u8; 6],
+    pub reserved: [u8; 2],
+}
+
+const _: () = {
+    assert!(size_of::<PqcSuiteMeta>() == 24);
+    assert!(core::mem::offset_of!(PqcSuiteMeta, xwing_label) == 16);
+    assert!(COMPSIG_M_PRIME_FIXED_BYTES == 159);
+};
+
+/// Returns pinned `ADR-0010` suite metadata matching `srx_pqc_suite_metadata`.
+#[must_use]
+pub const fn suite_metadata() -> PqcSuiteMeta {
+    PqcSuiteMeta {
+        abi_version: SRX_PQC_ABI_VERSION,
+        client_share_bytes: X25519MLKEM768_CLIENT_SHARE_BYTES as u32,
+        server_share_bytes: X25519MLKEM768_SERVER_SHARE_BYTES as u32,
+        xwing_label_len: XWING_LABEL.len() as u32,
+        xwing_label: XWING_LABEL,
+        reserved: [0; 2],
+    }
+}
+
+const fn const_bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0usize;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Validates exact composite signature OID matching `ADR-0010`.
+pub const fn validate_compsig_oid(oid: &str) -> Result<(), CryptoError> {
+    if const_bytes_eq(oid.as_bytes(), OID_MLDSA65_ED25519_SHA512.as_bytes()) {
+        Ok(())
+    } else {
+        Err(CryptoError::DowngradeRejected)
+    }
+}
+
+/// Validates exact 6-byte `X-Wing` combiner label `\.//^\`.
+pub const fn validate_xwing_label(label: &[u8]) -> Result<(), CryptoError> {
+    if const_bytes_eq(label, &XWING_LABEL) {
+        Ok(())
+    } else {
+        Err(CryptoError::DowngradeRejected)
+    }
+}
+
+/// Validates pinned `RFC 10024` `X25519MLKEM768` share lengths (`1216`, `1120`).
+pub const fn validate_x25519_mlkem768_shares(
+    client_len: usize,
+    server_len: usize,
+) -> Result<(), CryptoError> {
+    if client_len == X25519MLKEM768_CLIENT_SHARE_BYTES
+        && server_len == X25519MLKEM768_SERVER_SHARE_BYTES
+    {
+        Ok(())
+    } else {
+        Err(CryptoError::DowngradeRejected)
+    }
+}
+
+/// Encodes composite `id-MLDSA65-Ed25519-SHA512` `M'` pre-hash framing without allocation.
+pub fn encode_compsig_m_prime(
+    ctx: &[u8],
+    r: &[u8; COMPSIG_RAND_BYTES],
+    ph_sha512: &[u8; COMPSIG_PH_SHA512_BYTES],
+    out: &mut [u8],
+) -> Result<usize, CryptoError> {
+    if ctx.len() > MLDSA65_MAX_CTX_BYTES {
+        return Err(CryptoError::InvalidDomainTag);
+    }
+    let total = COMPSIG_M_PRIME_FIXED_BYTES + ctx.len();
+    if out.len() < total {
+        return Err(CryptoError::BufferTooSmall);
+    }
+    let label = COMPSIG_MLDSA65_ED25519_LABEL.as_bytes();
+    let mut pos = 0usize;
+    out[pos..pos + COMPOSITE_PREFIX.len()].copy_from_slice(&COMPOSITE_PREFIX);
+    pos += COMPOSITE_PREFIX.len();
+    out[pos..pos + label.len()].copy_from_slice(label);
+    pos += label.len();
+    out[pos] = u8::try_from(ctx.len()).map_err(|_| CryptoError::InvalidDomainTag)?;
+    pos += 1;
+    out[pos..pos + ctx.len()].copy_from_slice(ctx);
+    pos += ctx.len();
+    out[pos..pos + COMPSIG_RAND_BYTES].copy_from_slice(r);
+    pos += COMPSIG_RAND_BYTES;
+    out[pos..pos + COMPSIG_PH_SHA512_BYTES].copy_from_slice(ph_sha512);
+    pos += COMPSIG_PH_SHA512_BYTES;
+    Ok(pos)
+}
 
 /// Zero-sized key class marker for KEM decapsulation keys.
 pub struct KemDecapKey;
