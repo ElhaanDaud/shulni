@@ -301,7 +301,14 @@ pub fn render_markdown_doc(
                 push_target(&mut out, &mut heading_html, in_heading, &esc);
             }
             Event::Html(raw) | Event::InlineHtml(raw) => {
-                let sanitized = sanitize_raw_html(&raw, base_path, asset_versions, brand_dims);
+                let sanitized = sanitize_raw_html(
+                    &raw,
+                    source_dir,
+                    base_path,
+                    route_map,
+                    asset_versions,
+                    brand_dims,
+                );
                 push_target(&mut out, &mut heading_html, in_heading, &sanitized);
             }
             Event::SoftBreak => push_target(&mut out, &mut heading_html, in_heading, "\n"),
@@ -586,7 +593,9 @@ fn render_image_sized(
 
 fn sanitize_raw_html(
     raw: &str,
+    source_dir: Option<&str>,
     base_path: &str,
+    route_map: &BTreeMap<String, String>,
     asset_versions: &BTreeMap<String, String>,
     brand_dims: &BTreeMap<String, (u32, u32)>,
 ) -> String {
@@ -594,16 +603,34 @@ fn sanitize_raw_html(
     if trimmed.contains('\n') {
         return trimmed
             .lines()
-            .map(|line| sanitize_raw_html_line(line, base_path, asset_versions, brand_dims))
+            .map(|line| {
+                sanitize_raw_html_line(
+                    line,
+                    source_dir,
+                    base_path,
+                    route_map,
+                    asset_versions,
+                    brand_dims,
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
     }
-    sanitize_raw_html_line(raw, base_path, asset_versions, brand_dims)
+    sanitize_raw_html_line(
+        raw,
+        source_dir,
+        base_path,
+        route_map,
+        asset_versions,
+        brand_dims,
+    )
 }
 
 fn sanitize_raw_html_line(
     raw: &str,
+    source_dir: Option<&str>,
     base_path: &str,
+    route_map: &BTreeMap<String, String>,
     asset_versions: &BTreeMap<String, String>,
     brand_dims: &BTreeMap<String, (u32, u32)>,
 ) -> String {
@@ -625,11 +652,36 @@ fn sanitize_raw_html_line(
     if lower == "</p>" {
         return "</div>\n".to_owned();
     }
+    if let Some(inner) = trimmed
+        .strip_prefix("<h1 align=\"center\">")
+        .and_then(|s| s.strip_suffix("</h1>"))
+    {
+        return format!(
+            "<h1 class=\"md-align-center\">{}</h1>",
+            html_escape(inner.trim())
+        );
+    }
     match lower.as_str() {
-        "<details>" | "</details>" | "<summary>" | "</summary>" | "<sub>" | "</sub>" => {
-            return lower;
+        "<picture>" | "</picture>" | "<details>" | "</details>" | "<summary>" | "</summary>"
+        | "<sub>" | "</sub>" | "<br>" | "<br/>" | "<br />" => {
+            return if lower.starts_with("<br") {
+                "<br>".to_owned()
+            } else {
+                lower
+            };
         }
         _ => {}
+    }
+    if lower.starts_with("<source ") && lower.ends_with('>') {
+        if let Some(srcset) = extract_attr(trimmed, "srcset")
+            && let Some((_, local)) = rewrite_brand_asset(&srcset, base_path, asset_versions)
+        {
+            let media = extract_attr(trimmed, "media")
+                .map(|m| format!(" media=\"{}\"", html_escape(&m)))
+                .unwrap_or_default();
+            return format!("<source{media} srcset=\"{}\">", html_escape(&local));
+        }
+        return String::new();
     }
     if lower.starts_with("<img ") && lower.ends_with('>') {
         if let Some(src) = extract_attr(trimmed, "src") {
@@ -647,7 +699,76 @@ fn sanitize_raw_html_line(
         }
         return String::new();
     }
+    if let Some(safe) = sanitize_inline_hero_line(
+        trimmed,
+        source_dir,
+        base_path,
+        route_map,
+        asset_versions,
+        brand_dims,
+    ) {
+        return safe;
+    }
     html_escape(raw)
+}
+
+fn sanitize_inline_hero_line(
+    trimmed: &str,
+    source_dir: Option<&str>,
+    base_path: &str,
+    route_map: &BTreeMap<String, String>,
+    asset_versions: &BTreeMap<String, String>,
+    brand_dims: &BTreeMap<String, (u32, u32)>,
+) -> Option<String> {
+    if !trimmed.contains('<') {
+        return None;
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    let mut rest = trimmed;
+    while let Some(lt) = rest.find('<') {
+        let before = &rest[..lt];
+        if !before.is_empty() {
+            out.push_str(&before.replace("&nbsp;", "\u{00a0}"));
+        }
+        let after_lt = &rest[lt..];
+        let gt = after_lt.find('>')?;
+        let tag = &after_lt[..=gt];
+        let tag_lower = tag.to_ascii_lowercase();
+        match tag_lower.as_str() {
+            "<strong>" | "</strong>" | "<em>" | "</em>" | "<code>" | "</code>" | "</a>"
+            | "<sub>" | "</sub>" => {
+                out.push_str(&tag_lower);
+            }
+            "<br>" | "<br/>" | "<br />" => {
+                out.push_str("<br>");
+            }
+            _ if tag_lower.starts_with("<a ") => {
+                let href = extract_attr(tag, "href")?;
+                let safe_href = sanitize_href(&href, source_dir, base_path, route_map);
+                out.push_str(&format!("<a href=\"{}\">", html_escape(&safe_href)));
+            }
+            _ if tag_lower.starts_with("<img ") => {
+                let src = extract_attr(tag, "src")?;
+                let alt = extract_attr(tag, "alt").unwrap_or_default();
+                let explicit_w = extract_attr(tag, "width")
+                    .and_then(|w| w.trim().trim_end_matches("px").parse::<u32>().ok());
+                out.push_str(&render_image_sized(
+                    &src,
+                    &alt,
+                    explicit_w,
+                    base_path,
+                    asset_versions,
+                    brand_dims,
+                ));
+            }
+            _ => return None,
+        }
+        rest = &after_lt[gt + 1..];
+    }
+    if !rest.is_empty() {
+        out.push_str(&rest.replace("&nbsp;", "\u{00a0}"));
+    }
+    Some(out)
 }
 
 fn extract_attr(tag: &str, attr: &str) -> Option<String> {

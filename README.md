@@ -1,68 +1,62 @@
 <p align="center">
-  <img src="./brand/assets/mark.svg" alt="Shulni geometric mark: left emerald wing blades, right-biased Trishula, and upright crescent moon" width="76" />
+  <img src="./brand/assets/mark.svg" width="84" height="84" alt="Shulni geometric mark: left emerald wing blades, right-biased Trishula, and upright crescent moon" />
 </p>
 
-# Shulni
+<h1 align="center">Shulni</h1>
 
-* **Author:** Sarvex ☠ Jatasra
-* **Version:** `0.0.1`
-* **Status:** Active Scaffold
-* **Standard:** ASD-STE100 Issue 9
+<p align="center">
+  <strong>Systems and AI-native programming language for constrained hardware.</strong><br />
+  Explicit single-shot effects, lexical arenas, and strict ISO C11 lowering — zero lifetimes, zero macros, zero heap on <code>RP2350</code>.<br />
+  Built in pure Rust as the <strong>Right Wing (<code>sn</code> / <code>.sn</code>)</strong> of the Sharbh Trinity.
+</p>
 
-[![CI](https://github.com/SharbhDev/shulni/actions/workflows/ci.yml/badge.svg)](https://github.com/SharbhDev/shulni/actions/workflows/ci.yml)
-[![Website shulni.sharbh.dev](https://img.shields.io/badge/Website-shulni.sharbh.dev-059669?style=flat-square)](https://shulni.sharbh.dev/)
-[![Version 0.0.1](https://img.shields.io/badge/Version-0.0.1-0369A1?style=flat-square)](./VERSION)
-[![Rust Edition 2024](https://img.shields.io/badge/Rust-Edition_2024_%7C_1.92.0+-EA580C?style=flat-square&logo=rust&logoColor=white)](./Cargo.toml)
-[![Unsafe Code Forbidden](https://img.shields.io/badge/Unsafe-forbid(unsafe__code)-16A34A?style=flat-square)](./Cargo.toml)
-[![Backend Strict ISO C11](https://img.shields.io/badge/Backend-Strict_ISO_C11-475569?style=flat-square)](./adr/0001-stage1-c11.md)
-[![License MIT](https://img.shields.io/badge/License-MIT-16A34A?style=flat-square)](./LICENSE)
-[![Standard ASD-STE100](https://img.shields.io/badge/Docs-ASD--STE100-0F766E?style=flat-square)](./AGENTS.md)
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669?style=flat-square" alt="License: MIT" /></a>
+  <a href="./adr/0001-stage1-c11.md"><img src="https://img.shields.io/badge/Backend-Strict_ISO_C11-120A16?style=flat-square" alt="Backend: Strict ISO C11" /></a>
+  <a href="./.srx/gates.yaml"><img src="https://img.shields.io/badge/Floor-512_MiB_SBC_%C2%B7_256_KiB_RP2350-24172A?style=flat-square" alt="Misery Floor: 512 MiB SBC and 256 KiB RP2350" /></a>
+  <a href="./Cargo.toml"><img src="https://img.shields.io/badge/Safety-forbid(unsafe__code)_%C2%B7_SN--INV--01-0F766E?style=flat-square" alt="Safety: forbid unsafe_code and SN-INV-01" /></a>
+  <a href="https://github.com/SharbhDev/shulni/actions/workflows/ci.yml"><img src="https://github.com/SharbhDev/shulni/actions/workflows/ci.yml/badge.svg" alt="CI status" /></a>
+</p>
 
-[Problem Statement](#problem-statement) · [Architecture](#architecture) · [Language Preview](#language-preview) · [Misery Floor Budgets and Gates](#misery-floor-budgets-and-gates) · [Security Model](#security-model) · [Quick Start](#quick-start) · [Roadmap](#roadmap) · [Why the Name Shulni](#why-the-name-shulni)
+<p align="center">
+  <a href="https://shulni.sharbh.dev/"><strong>Website</strong></a> &nbsp;·&nbsp;
+  <a href="#architecture">Pipeline</a> &nbsp;·&nbsp;
+  <a href="#problem-statement">Problem</a> &nbsp;·&nbsp;
+  <a href="#language-preview">Language</a> &nbsp;·&nbsp;
+  <a href="#misery-floor-budgets-and-gates">Budgets &amp; Gates</a> &nbsp;·&nbsp;
+  <a href="#security-model">Security</a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
+  <a href="#roadmap">Roadmap</a>
+</p>
+
+<p align="center">
+  <img src="./brand/assets/social-preview.png" alt="Shulni — Systems and AI-native programming language lowering typed SSA IR to strict ISO C11 for 512 MiB ARM SBCs and RP2350 MCUs" width="100%" />
+</p>
+
+> **In one line:** One clean-room, pure-Rust compiler that turns explicit-effect `.sn` modules into strict ISO C11 for `512 MiB` SBCs, `520 KiB` SRAM MCUs, and local `7B`–`14B` coding agents.
+
+**Shulni (`sn` / `.sn`)** forms the **Right Wing (*Dakshinacara*)** of the **Sharbh Trinity**, paired with [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`) and [**Prangri**](https://prangri.sharbh.dev/) (`pg`). Zero `setjmp`/`longjmp`, zero GNU extensions, zero hidden runtime reflection.
+
+* **Predictable memory and effects:** Lexical arenas replace explicit lifetime graphs; public functions declare exact `! { ... }` effect rows.
+* **Strict ISO C11 lowering (`sn-emit-core`):** Emits portable C11 (`-std=c11 -pedantic-errors -Werror`), tracked `abi/*.h` headers, and deterministic source maps across GCC, Clang, and MSVC.
+* **Agent-friendly `edit-CAS` protocol (`G15`):** Local `7B`–`14B` models patch functions via `@fn:k` sidecar leases and compact JSONL errors with zero raw hashes.
 
 > [!NOTE]
 > **Release status (`VERSION 0.0.1`):** This repository holds the `srx-sn` bootstrap compiler, Wave 0-4 language artifacts, specifications, brand assets, theme tokens, and static website ([shulni.sharbh.dev](https://shulni.sharbh.dev), mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni)) for **Shulni (`sn` / `.sn`)**. GUI toolkit artifacts live in [SharbhDev/prangri](https://github.com/SharbhDev/prangri). The host ADE lives in [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh).
-
-**Shulni (`sn` / `.sn`)** is the systems and AI-native programming language in the **Sharbh Trinity**. It forms the **Right Wing (*Dakshinacara*)** paired with **Sharbh (`sr` / `srx`)** and **Prangri (`pg`)**.
-
----
-
-## Problem Statement
-
-Modern systems toolchains create five bottlenecks for local-first Agentic Development Environments (`ADE`) and constrained hardware:
-
-1. **GUI lifetime and observer friction in Rust:** Cyclic widget trees push Rust UIs toward `Rc<RefCell<...>>` or `Entity<T>` graphs and observer leaks. Slow incremental UI rebuilds delay agent edit cycles.
-2. **Hardware and power floor mismatch:** Desktop GPU stacks require Metal, Vulkan, DirectX, or Mesa `Lavapipe`. That footprint fails on a `512 MiB` Linux ARM SBC (`<= 32 MiB` idle `VmRSS`) and cannot emit static no-MMU binaries for `RP2350` (`520 KiB` SRAM).
-3. **Local `7B`-`14B` model friction on Rust:** Small local models spend extra tokens and retries on explicit lifetimes, macros, split sync/async functions, and long compiler errors. Gate `G2` tests this hypothesis against harness-matched constrained Rust.
-4. **Divergent external research languages:** Experimental languages explore effects, AST hashing, and contracts, but none pairs syntax, capability seams, and Misery Floor targets under a clean-room `MIT` license.
-5. **Full-rewrite stall risk:** Halting Track A (`Sharbh` on stable Rust and `gpui`) to build a new compiler stops product delivery. Shulni runs in an isolated Track B repository behind pass/fail gates.
-
-### How Shulni Compares
-
-| Dimension | Shulni (`sn` / `.sn`) | Rust | ISO C11 | Experimental Effect Languages |
-| :--- | :--- | :--- | :--- | :--- |
-| **Memory and lifetime ergonomics** | Lexical arenas; inferred local lifetimes | Explicit lifetimes and borrow graphs | Manual `malloc`/`free`; UB risk | Varies; often GC or heap-first |
-| **Constrained hardware floor** | `<= 32 MiB` SBC; `<= 256 KiB` `RP2350` SRAM | Needs careful `#![no_std]` subset | Strong floor; weak safety | Rare bare-metal or no-MMU support |
-| **Algebraic effects** | Explicit single-shot `! { ... }` rows | Separate sync/async and trait stacks | None | Often multi-shot or runtime-heavy |
-| **`7B`-`14B` local LLM edits** | Sidecar `edit-CAS` `@fn:k` handles (`G15`) | Macros and long lifetime errors | Unsafe footguns without proofs | Unproven on local agent loops |
-| **Clean-room `MIT` + PQC opacity** | `MIT` core; `SN-INV-01` affine `Secret<T>` | Library-level secrecy conventions | No compiler-enforced opacity | Unaudited or incompatible licenses |
-
----
-
-## Core Design Pillars
-
-* **Explicit types and effects:** Declare state, I/O, memory ownership, and capability boundaries in source code before compilation.
-* **Lexical arena memory model:** Default to lexical arena allocation with optional bounded heap pools under `! {Alloc}`. `RP2350` forbids heap allocation.
-* **Pure-Rust toolchain:** Build the lexer, parser, type checker, proof bridge, and formatter in memory-safe pure Rust (`#![forbid(unsafe_code)]`) under `MIT`.
-* **Deterministic ISO C11 lowering:** Keep builds reproducible and fail-closed with zero hidden runtime reflection, zero `setjmp`/`longjmp`, and zero GNU extensions.
-* **Post-quantum secret opacity (`SN-INV-01`):** Enforce affine `Secret<T>` handles and static `! {PqcKem, PqcSign, Entropy}` effect checks at compile time.
-* **Clean-room license boundary:** Allow only permissive Cargo dependencies. Do not copy copyleft or proprietary compiler code.
 
 ---
 
 ## Architecture
 
-One typed SSA IR (`ir.rs`) drives static checks, sidecar `edit-CAS` patching, and strict ISO C11 lowering (`sn-emit-core`). Cryptographic code stays outside Stage 1 ISO C11 inside external non-LTO archives.
+One typed SSA IR (`ir.rs`) drives Tier 0 static checks, sidecar `edit-CAS` patching, and strict ISO C11 lowering (`sn-emit-core`). Cryptographic code never compiles through Stage 1 ISO C11:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./brand/assets/pipeline-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./brand/assets/pipeline-light.svg" />
+    <img alt="Shulni compiler and Misery Floor pipeline diagram showing .sn source, frontend and typed SSA IR, strict ISO C11 lowering, edit-CAS agent harness, and external non-LTO PQC archive" src="./brand/assets/pipeline-dark.svg" width="100%" />
+  </picture>
+</p>
 
 ```mermaid
 flowchart LR
@@ -109,9 +103,39 @@ Wave 0 defines eight explicit effect identifiers: `Io`, `Timer`, `Task`, `Alloc`
 
 ---
 
+## Problem Statement
+
+Modern systems toolchains create five bottlenecks for local-first Agentic Development Environments (`ADE`) and constrained hardware:
+
+1. **GUI lifetime and observer friction in Rust:** Cyclic widget trees push Rust UIs toward `Rc<RefCell<...>>` or `Entity<T>` graphs and observer leaks. Slow incremental UI rebuilds delay agent edit cycles.
+2. **Hardware and power floor mismatch:** Desktop GPU stacks require Metal, Vulkan, DirectX, or Mesa `Lavapipe`. That footprint fails on a `512 MiB` Linux ARM SBC (`<= 32 MiB` idle `VmRSS`) and cannot emit static no-MMU binaries for `RP2350` (`520 KiB` SRAM).
+3. **Local `7B`-`14B` model friction on Rust:** Small local models spend extra tokens and retries on explicit lifetimes, macros, split sync/async functions, and long compiler errors. Gate `G2` tests this hypothesis against harness-matched constrained Rust.
+4. **Divergent external research languages:** Experimental languages explore effects, AST hashing, and contracts, but none pairs syntax, capability seams, and Misery Floor targets under a clean-room `MIT` license.
+5. **Full-rewrite stall risk:** Halting Track A (`Sharbh` on stable Rust and `gpui`) to build a new compiler stops product delivery. Shulni runs in an isolated Track B repository behind pass/fail gates.
+
+### How Shulni Compares
+
+| Dimension | Shulni (`sn` / `.sn`) | Rust | ISO C11 | Experimental Effect Languages |
+| :--- | :--- | :--- | :--- | :--- |
+| **Memory and lifetime ergonomics** | Lexical arenas; inferred local lifetimes | Explicit lifetimes and borrow graphs | Manual `malloc`/`free`; UB risk | Varies; often GC or heap-first |
+| **Constrained hardware floor** | `<= 32 MiB` SBC; `<= 256 KiB` `RP2350` SRAM | Needs careful `#![no_std]` subset | Strong floor; weak safety | Rare bare-metal or no-MMU support |
+| **Algebraic effects** | Explicit single-shot `! { ... }` rows | Separate sync/async and trait stacks | None | Often multi-shot or runtime-heavy |
+| **`7B`-`14B` local LLM edits** | Sidecar `edit-CAS` `@fn:k` handles (`G15`) | Macros and long lifetime errors | Unsafe footguns without proofs | Unproven on local agent loops |
+| **Clean-room `MIT` + PQC opacity** | `MIT` core; `SN-INV-01` affine `Secret<T>` | Library-level secrecy conventions | No compiler-enforced opacity | Unaudited or incompatible licenses |
+
+---
+
 ## Misery Floor Budgets and Gates
 
 Every migration wave obeys quantitative pass/fail gates tracked in [.srx/gates.yaml](./.srx/gates.yaml):
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./brand/assets/budgets-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./brand/assets/budgets-light.svg" />
+    <img alt="Shulni Misery Floor budgets chart comparing 512 MiB SBC, RP2350 SRAM, Tier 0 check latency, and LLM index budgets" src="./brand/assets/budgets-dark.svg" width="100%" />
+  </picture>
+</p>
 
 | Gate | Wave | Target Threshold |
 | :--- | :--- | :--- |
@@ -134,11 +158,11 @@ Every migration wave obeys quantitative pass/fail gates tracked in [.srx/gates.y
 
 Shulni isolates cryptographic secrets, hardware entropy, and compiler safety boundaries at compile time:
 
-* **Compile-time secret opacity (`SN-INV-01`):** Affine `Secret<T>` handles stay confined inside `HostOsSlab` or `McuStaticVault` and reject copies, logs, or raw-byte leaks.
-* **External non-LTO PQC archive boundary:** Hybrid NIST primitives (`X25519MLKEM768`, `MLDSA65-Ed25519`, `XChaCha20-Poly1305`, `BLAKE3` / `SHA-384`) never compile through Stage 1 ISO C11.
-* **Fail-closed entropy supervision:** `sn-sys` runs continuous `RCT`/`APT` health checks and blocks cryptographic use on entropy faults.
-* **3-OS sanitizer conformance (`G9`):** Generated C11 passes UBSan, ASan, MSan, and TSan across GCC, Clang, and MSVC with `-std=c11 -pedantic-errors -Werror`.
-* **Memory-safe pure-Rust compiler:** All workspace crates enforce `#![forbid(unsafe_code)]`, `unwrap_used = "deny"`, and `expect_used = "deny"`.
+1. **Compile-time secret opacity (`SN-INV-01`):** Affine `Secret<T>` handles stay confined inside `HostOsSlab` or `McuStaticVault` and reject copies, logs, or raw-byte leaks.
+2. **External non-LTO PQC archive boundary:** Hybrid NIST primitives (`X25519MLKEM768`, `MLDSA65-Ed25519`, `XChaCha20-Poly1305`, `BLAKE3` / `SHA-384`) never compile through Stage 1 ISO C11.
+3. **Fail-closed entropy supervision:** `sn-sys` runs continuous `RCT`/`APT` health checks and blocks cryptographic use on entropy faults.
+4. **3-OS sanitizer conformance (`G9`):** Generated C11 passes UBSan, ASan, MSan, and TSan across GCC, Clang, and MSVC with `-std=c11 -pedantic-errors -Werror`.
+5. **Memory-safe pure-Rust compiler:** All workspace crates enforce `#![forbid(unsafe_code)]`, `unwrap_used = "deny"`, and `expect_used = "deny"`.
 
 ---
 
@@ -177,7 +201,7 @@ cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . 
 
 | Path | Purpose |
 | :--- | :--- |
-| `brand/assets/` | Official Shulni hero, face card, emblem, app icon, vector marks, and Trinity banners. |
+| `brand/assets/` | Official Shulni hero, face card, marks, pipeline/budget SVGs, and Trinity banners. |
 | `brand/social/` | Platform-sized social media kits for X, YouTube, Instagram, Threads, and LinkedIn. |
 | `brand/themes/shulni.toml` | Canonical `shulni-dark` and `shulni-light` OKLCH theme definitions. |
 | `brand/drafts/` | Archived visual drafts and exploration renders for Shulni. |
@@ -213,9 +237,9 @@ Explore the full Trinity: [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cente
 
 ---
 
-## Documentation, Community, and License
+## Documentation
 
-| Document | Contents |
+| Doc | Contents |
 | :--- | :--- |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, naming, and ASD-STE100 standard. |
 | [design/README.md](./design/README.md) | Design documents and language architecture index. |
@@ -223,9 +247,12 @@ Explore the full Trinity: [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cente
 | [adr/README.md](./adr/README.md) | Architecture Decision Records index. |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Contribution workflow, commit signing, and review rules. |
 | [SECURITY.md](./SECURITY.md) | Vulnerability reporting process and security scope. |
-| [CONDUCT.md](./CONDUCT.md) | Community code of conduct. |
-| [SUPPORT.md](./SUPPORT.md) | Help channels and maintainer contact details. |
-| [GOVERNANCE.md](./GOVERNANCE.md) | Project governance and maintainer model. |
-| [MAINTAINERS.md](./MAINTAINERS.md) | Current maintainers and contact addresses. |
-| [CHANGELOG.md](./CHANGELOG.md) | SemVer release and scaffold history. |
-| [LICENSE](./LICENSE) | MIT License (`Copyright (c) 2026 Sarvex ☠ Jatasra`). |
+
+---
+
+## License and Author
+
+MIT License — Copyright (c) 2026 Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE)).
+
+* **Community:** [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
+* **Writing standard:** Version `0.0.1` · Active Scaffold · Simplified Technical English (`ASD-STE100 Issue 9`).
