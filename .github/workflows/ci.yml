@@ -207,17 +207,12 @@ jobs:
           echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
           exit 1
 
-  deploy-pages:
+  build-pages:
     needs: [site-check, supply-chain]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     permissions:
       contents: read
-      pages: write
-      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -256,6 +251,17 @@ jobs:
         with:
           path: dist/gh-pages
 
+  deploy-pages:
+    needs: build-pages
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
