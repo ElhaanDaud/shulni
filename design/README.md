@@ -1,13 +1,31 @@
 # Shulni Design Documents
 
-* **Author:** Sarvex ☠ Jatasra
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
 
-This directory stores architecture briefs, competitive audits, and concept notes for Shulni (`sn` / `.sn`).
+This directory stores standalone architecture, strategy, roadmap, landscape, workflow, and arcade documents for **Shulni (`sn` / `.sn`)**.
+
+## Technical Design Documents
 
 | Document | Status | Contents |
 | :--- | :--- | :--- |
-| [shulni.md](./shulni.md) | Draft | Two-track architecture, Misery Floor budgets, and `G0`-`G17` gates. |
+| [vision.md](./vision.md) | Active | Concept brief, `MultiPL-E` strategy, SWOT, Porter, TCO, JTBD, STRIDE, FMEA, TRIZ. |
+| [shulni.md](./shulni.md) | Active | Standalone language & compiler architecture, 3-Stratum memory, `Prangri` & `Sharbh` hosting. |
+| [roadmap.md](./roadmap.md) | Active | Dual-gate SemVer roadmap (`v0.0.1` to `v1.0.0`), honest `v0.0.1` audit, `G0`–`G17` crosswalk. |
+| [gtm.md](./gtm.md) | Active | 4-phase Go-To-Market strategy, C11 leaf wedge, KPIs, and pivot triggers. |
+| [landscape.md](./landscape.md) | Active | 15-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
+| [workflows.md](./workflows.md) | Active | Agentic compiler workflows, worktrees, `.agents/` doors, and 3-OS C11 matrix. |
 | [arcade.md](./arcade.md) | Proposed | Standalone procedural 3D WebGL2 arcade (`sn-arcade`) and `EFFECT: BREAKER` design. |
+
+## Related Directories
+
+* [principles/README.md](../principles/README.md) — 12-principle normative constitution (`SN-P01` to `SN-P12`).
+* [plan/README.md](../plan/README.md) — Git-native backlog, epics, tasks, and Mermaid DAG.
+* [features/README.md](../features/README.md) — Feature freeze, refused anti-features, and sensible defaults.
+* [dossiers/README.md](../dossiers/README.md) — 15 live-verified agentic and systems language dossiers.
+* [research/README.md](../research/README.md) — Verified `T1`–`T5` academic literature catalog.
+* [brand/DESIGN.md](../brand/DESIGN.md) — Dual-Register Brand Grammar and typography rules.
+* [specs/README.md](../specs/README.md) — Normative compiler, memory, ABI, and WASI specs.
+* [adr/README.md](../adr/README.md) — Accepted Architecture Decision Records (`ADR-0001` to `0005`).

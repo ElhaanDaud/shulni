@@ -1,0 +1,58 @@
+# Shulni Agentic Compiler Development Workflows
+
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Version:** `0.0.1`
+* **Status:** Active Workflow
+* **Standard:** ASD-STE100 Issue 9
+* **References:** [AGENTS.md](../AGENTS.md) | [Roadmap](./roadmap.md) | [Plan DAG](../plan/README.md) | [Core Principles](../principles/README.md)
+
+This document defines the workflow for humans and agents developing **Shulni (`sn` / `.sn`)** inside `SharbhDev/shulni`.
+
+```mermaid
+flowchart LR
+    S["/start: Dedicated Worktree"] --> B["Edit Code, Specs, or Docs"]
+    B --> C["/check: cargo xtask + 3-OS C11"]
+    C --> R["/review: Cold EGM Audit vs SN-P01..P12"]
+    R --> L["/land: Atomic SSH-Signed Commit + Push"]
+    L --> P["Parent sharbh Parity Runner Check"]
+```
+
+## 1. Worktree and Identity Discipline
+
+* Create one isolated worktree per task at `~/Knowledge/worktrees/shulni-<slug>` from `origin/main`.
+* Never share one mutable working tree across parallel sessions.
+* Verify `git config user.name` equals `Sarvex ☠ Jatasra` and `git config user.email` equals `sarvex.jatasra@gmail.com`.
+* Keep `gpg.format=ssh` and `commit.gpgsign=true`. Never pass `--no-gpg-sign` or `--no-verify`.
+* Install hooks with `cargo xtask install-hooks` (sets `git config core.hooksPath .githooks`, compatible with Git submodules).
+
+## 2. Verification Matrix Before Landing
+
+| Scope Changed | Required Commands |
+| :--- | :--- |
+| **Compiler (`srx-sn`), `sn-base`, `sn-sys`** | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo test --release -p srx-sn --test conformance` (with `SRX_SN_CC=gcc` on Linux). |
+| **Tooling (`sn-xtask`)** | `cargo fmt --manifest-path crates/sn-xtask/Cargo.toml -- --check`, `cargo clippy --manifest-path crates/sn-xtask/Cargo.toml --all-targets -- -D warnings`, `cargo test --manifest-path crates/sn-xtask/Cargo.toml`. |
+| **Docs, Principles, Dossiers, Plan** | `cargo xtask docs check`, `cargo xtask plan check`, `cargo xtask gates check`. |
+| **Agent Rules & Doors (`.agents/`)** | `cargo xtask agents render`, `cargo xtask agents check`. |
+| **Static Site (`sn-site`)** | `cargo xtask site check` (verifies `website` and `gh-pages`, gzip caps, `llms-full.txt`, STE-100 copy, zero broken links). |
+| **Cross-Repo ABI Seams (`abi/*.h`)** | Run `cargo xtask sn parity-lint`, `parity-proto`, `parity-sbc`, `parity-runtime`, and `bootstrap-stage2` from `SharbhDev/sharbh`. |
+
+## 3. Canonical `.agents/` Doors
+
+All canonical rules and command templates live under `.agents/`. Project across Core 6 agent runtimes (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.cursor/`, `.gemini/`, `.codex/`, `.opencode/`) with `cargo xtask agents render`.
+
+| Door | Purpose |
+| :--- | :--- |
+| `/start` | Create worktree, verify Git identity, run `gates check`. |
+| `/check` | Run full Rust, C11, docs, plan, agents, gates, and site checks. |
+| `/spec` | Update `specs/` and `adr/` while keeping `Backend Tier 1/2/3` and `Stage 1/2a/2b` distinct. |
+| `/review` | Perform cold read-only review against `SN-P01`–`SN-P12` and `DEFERRED.md`. |
+| `/ship` | Pick next ready task from `plan/README.md`, implement, verify, and sync DAG. |
+| `/scout` | Refresh live-verified peer language dossiers and `design/landscape.md`. |
+| `/brainstorm` | Stress-test proposed language changes against permanent invariants. |
+| `/land` | Run `pre-commit` + `site check`, make atomic SSH-signed commit, rebase, push, remove worktree. |
+
+## 4. Protected Paths and Cross-Repo Lockstep
+
+* Do not rename or move the `.sn` files under `crates/srx-sn/probes/`, `wave1/`, `wave3/`, or `wave4/` referenced by `SharbhDev/sharbh` (`crates/srx-xtask/src/sn.rs`).
+* Keep `brand/themes/shulni.toml` byte-identical to `SharbhDev/sharbh` (`brand/themes/shulni.toml`).
+* Keep `.srx/gates.yaml` at `18 + 7` entries, `.srx/c11-toolchains.yaml` at `6` entries, and `tasks.yaml` at `30` entries.
