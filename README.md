@@ -4,6 +4,8 @@
 
 <h1 align="center">Shulni</h1>
 
+<p align="center"><sub>Author: Sarvex ☠ Jatasra · Version: `0.0.1` · Status: Active Canon · Standard: ASD-STE100 Issue 9</sub></p>
+
 <p align="center">
   <strong>Systems and AI-native programming language for constrained hardware.</strong><br />
   Explicit single-shot effects, lexical arenas, and strict ISO C11 lowering — zero lifetimes, zero macros, zero heap on <code>RP2350</code>.<br />
@@ -179,21 +181,28 @@ cargo test --workspace
 cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
 cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
 
-# Verify dual-target static site builds (shulni.sharbh.dev and GitHub Pages mirror)
-cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
+# Check docs, plan DAG, .agents projections, gates, and static site
+cargo xtask docs check
+cargo xtask plan check
+cargo xtask agents check
+cargo xtask gates check
+cargo xtask site check
 ```
 
 ---
 
 ## Roadmap
 
-| Wave | Scope | Exit Gate |
+Shulni uses a dual-gate roadmap: [design/roadmap.md](./design/roadmap.md) and [plan/README.md](./plan/README.md) track Shulni SemVer releases (`v0.0.1` to `v1.0.0`), while [.srx/gates.yaml](./.srx/gates.yaml) tracks Sharbh `ADR-0009` adoption gates (`G0`–`G17`).
+
+| Milestone / Wave | Scope | Exit Gate |
 | :--- | :--- | :--- |
-| **Wave 0** | `blood` and `RP2350` probes, Stage 1 ISO C11 emitter (`srx-sn`), `G2` LLM benchmark harness, `sn-site`. | `G0`, `G1`, `G2`, `G5`, `G9`, `G14`, `G15` |
-| **Wave 1** | `srx-lint` shadow canary, non-crypto `srx-proto` seams, `srx-flow` tooling. | `G3`, `G9`, `G16` |
-| **Wave 2** | `srx-sbc` (in [SharbhDev/prangri](https://github.com/SharbhDev/prangri)), ADE kit/editor/agent/llm/mcp/vcs seams. | `G4`, `G6`, `G7`, `G12`, `G13` |
-| **Wave 3** | App-layer `srxd`, `srx-pty`, `srx-relay`, `srx-store`, `srx-mobile`, and hybrid PQC trust plane. | `G7`, `G12`, `G16`, `G17` |
-| **Wave 4** | Self-hosted `srx-sn` (`Stage 2a == Stage 2b`) and optional native emitters (`OQ-5`). | `G8`, `G10`, `G11` |
+| **`v0.0.1` / Wave 0** | Standalone canon, `srx-sn` POD bootstrap, `blood` and `RP2350` probes, `G2` harness, `sn-xtask`, `sn-site`. | `G1`, `G9`, `G15`, `G16` |
+| **`v0.1.0` / Wave 0** | `guide.rs` EBNF sync, real tagged enums/arrays, multi-block `Yield` hoisting, physical `G0`/`G2`/`G5`/`G14` runs. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
+| **`v0.2.0` / Wave 2** | `sn.toml` modules, monomorphized generics, 3-Stratum borrows/`Handle<T>`, `.sn`-native stdlib, all `10` `Prangri` `pg-*` crates. | `G4`, `G6`, `G13`, `G14`, `G16` |
+| **`v0.3.0` / Waves 1–3** | `Backend Tier 2` (`sn-emit-wasm` for `WASI 0.3`), `FoundationBridge`, Sharbh core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`). | `G3`, `G7`, `G10`, `G12`, `G16`, `G17` |
+| **`v0.4.0` / Wave 4** | Full self-hosted `srx-sn` (`Stage 2a == Stage 2b`), incremental `sn-lsp`, DWARF v5, `OQ-5` `Backend Tier 3` evaluation. | `G8`, `G11` |
+| **`v1.0.0`** | Public GA freeze, `SHA-256` package registry, `72 h` soak, `10M` fuzz runs, SBOM/attestations, GTM launch. | All `G0`–`G17` |
 
 ---
 
@@ -201,19 +210,25 @@ cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . 
 
 | Path | Purpose |
 | :--- | :--- |
-| `brand/assets/` | Official Shulni hero, face card, marks, pipeline/budget SVGs, and Trinity banners. |
-| `brand/social/` | Platform-sized social media kits for X, YouTube, Instagram, Threads, and LinkedIn. |
-| `brand/themes/shulni.toml` | Canonical `shulni-dark` and `shulni-light` OKLCH theme definitions. |
-| `brand/drafts/` | Archived visual drafts and exploration renders for Shulni. |
-| `design/` | Language design briefs, syntax notes, and competitive audits. |
-| `specs/` | Normative compiler, type system, IR, and `.sn` grammar specifications. |
-| `adr/` | Architecture Decision Records (`NNNN-<slug>.md`). |
+| `principles/` | 12-principle normative constitution (`SN-P01` to `SN-P12`) across 4 precedence ranks. |
+| `design/` | Vision/SWOT, standalone architecture, roadmap, GTM, 16-language landscape, workflows, and `arcade.md`. |
+| `plan/` | Git-native SemVer backlog (`epics/`, `tasks/`, generated `README.md` Mermaid DAG). |
+| `features/` | Feature freeze (`SN-FF-*`), refused anti-features (`SN-AF-*`), and sensible defaults. |
+| `dossiers/` | `15` live-verified Tier-1 agentic and systems/effect peer-language dossiers plus source ledger. |
+| `research/` | Verified `T1`–`T5` academic literature protocol, `catalog.yaml`, and summary index. |
+| `brand/` | Dual-Register `DESIGN.md`, `ICONOGRAPHY.md`, `tokens.toml`, byte-identical `themes/shulni.toml`, pipeline/budget SVGs, assets, and social kit. |
+| `specs/` | Normative compiler (`sn.md`), 3-Stratum memory (`memory.md`), ABI (`abi.md`), and `WASI 0.3` (`wasm.md`) specs. |
+| `adr/` | Sequential Architecture Decision Records (`ADR-0001` to `ADR-0005`). |
+| `.agents/` | Canonical rules, compiler-focused command doors, and hooks projected via `cargo xtask agents render`. |
 | `crates/sn-base/` | Pure `#![no_std]`, zero-alloc core stdlib (`ArenaSlice`, `FrameArena`, `BufLease`, `SlabPool`, checked math, `SN-INV-01`). |
 | `crates/sn-sys/` | Pure `#![no_std]`, zero-alloc system runtime primitives (`RCT`/`APT` entropy, `G12` reactor, `BlockFfi`, `SPSC` ring). |
-| `crates/srx-sn/` | Pure-Rust bootstrap compiler, Wave 0 probes (`blood`, `rp2350`), `bench/llm/tasks.yaml`, and Waves 1/3/4 artifacts. |
-| `crates/sn-site/` | Excluded standalone pure-Rust static site generator (`0 B JS`, `0 B WASM`) for `shulni.sharbh.dev`. |
-| `.srx/gates.yaml` | Canonical `G0`-`G17` and `G17.1`-`G17.7` gate ledger. |
-| `.srx/c11-toolchains.yaml` | Stage 1 ISO C11 toolchain manifest (dev placeholders until CI pins digests). |
+| `crates/srx-sn/` | Pure-Rust `Stage 1` bootstrap compiler, Wave 0 probes, `bench/llm/tasks.yaml`, and Waves 1/3/4 artifacts. |
+| `crates/sn-xtask/` | Excluded zero-dependency pure-Rust CLI (`docs`, `plan`, `agents`, `gates`, `site`, `hook`). |
+| `crates/sn-site/` | Excluded standalone pure-Rust static site generator for `shulni.sharbh.dev`. |
+| `crates/sn-arcade/` | Excluded procedural 3D WebGL2 arcade (`sn-arcade` and `sn-arcade-sys`). |
+| `DEFERRED.md` | Shrink-only register of live `v0.0.1` spec-to-compiler gaps (`SN-DEF-001` to `SN-DEF-008`). |
+| `.srx/gates.yaml` | Canonical `G0`–`G17` and `G17.1`–`G17.7` Sharbh adoption gate ledger (`18 + 7`). |
+| `.srx/c11-toolchains.yaml` | `Backend Tier 1` ISO C11 toolchain manifest (`6` targets). |
 
 ---
 
@@ -242,9 +257,17 @@ Explore the full Trinity: [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cente
 | Doc | Contents |
 | :--- | :--- |
 | [AGENTS.md](./AGENTS.md) | Clean-room rules, license allowlist, naming, and ASD-STE100 standard. |
-| [design/README.md](./design/README.md) | Design documents and language architecture index. |
-| [specs/README.md](./specs/README.md) | Normative `.sn` language specification index. |
-| [adr/README.md](./adr/README.md) | Architecture Decision Records index. |
+| [principles/README.md](./principles/README.md) | 12-principle normative constitution (`SN-P01` to `SN-P12`). |
+| [design/README.md](./design/README.md) | Vision, architecture, roadmap, GTM, landscape, and workflow index. |
+| [plan/README.md](./plan/README.md) | Git-native SemVer backlog, epics, tasks, and Mermaid DAG. |
+| [features/README.md](./features/README.md) | Feature freeze (`SN-FF-*`), refused anti-features, and defaults. |
+| [dossiers/README.md](./dossiers/README.md) | `15` live-verified Tier-1 peer-language dossiers. |
+| [research/README.md](./research/README.md) | Verified `T1`–`T5` academic literature corpus. |
+| [brand/DESIGN.md](./brand/DESIGN.md) | Dual-Register Brand Grammar, `SyntaxTokens`, and `CVD` floors. |
+| [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) | Canonical *Ugra-Shulini* visual canon and asset suite. |
+| [specs/README.md](./specs/README.md) | Normative `.sn`, memory, ABI, and `WASI 0.3` spec index. |
+| [adr/README.md](./adr/README.md) | Architecture Decision Records (`ADR-0001` to `ADR-0005`). |
+| [DEFERRED.md](./DEFERRED.md) | Shrink-only `v0.0.1` spec-to-compiler gap register. |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Contribution workflow, commit signing, and review rules. |
 | [SECURITY.md](./SECURITY.md) | Vulnerability reporting process and security scope. |
 

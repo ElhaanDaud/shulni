@@ -282,6 +282,10 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
     map.insert("design/README.md".to_owned(), "/docs/".to_owned());
     map.insert("specs/README.md".to_owned(), "/docs/".to_owned());
     map.insert("adr/README.md".to_owned(), "/docs/".to_owned());
+    map.insert(
+        "features/README.md".to_owned(),
+        "/docs/features/freeze/".to_owned(),
+    );
     map.insert(".srx/gates.yaml".to_owned(), "/gates/".to_owned());
     map.insert(
         ".srx/c11-toolchains.yaml".to_owned(),
@@ -1125,7 +1129,7 @@ fn render_docs_hub(data: &SiteData, resolver: &UrlResolver) -> String {
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Docs</p>\n\
 <div class=\"eyebrow\">{} FULL IN-SITE DOCUMENTATION &middot; {} DOCUMENTS</div>\n\
 <h1>Shulni Documentation Hub</h1>\n\
-<p class=\"lead\">Read design briefs, normative specs, ADR-0001, and repository governance in-site with Mermaid SVGs and syntax highlighting.</p>\n\
+<p class=\"lead\">Read core principles, vision, roadmap, GTM, dossiers, specs, ADRs, brand docs, and governance in-site with Mermaid SVGs and syntax highlighting.</p>\n\
 <div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Nomenclature Note:</strong></span> <strong>Shulni</strong> and <strong>Prangri</strong> are the canonical product names. Historical Track B docs keep the Sanskrit transliterations <em>Shulini</em> and <em>Pratyangira</em>.</div>\n\
 <div class=\"grid grid-3\">\n",
         resolver.href("/"),
@@ -1404,7 +1408,7 @@ fn build_llms_full_txt(data: &SiteData) -> String {
     for d in &data.docs {
         if matches!(
             d.slug.as_str(),
-            "specs/sn" | "adr/0001-stage1-c11" | "agents"
+            "specs/sn" | "adr/0001-stage1-c11" | "principles/index" | "agents"
         ) {
             s.push_str(&format!(
                 "\n---\n\n<!-- source: {} -->\n{}\n",

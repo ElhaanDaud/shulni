@@ -13,9 +13,10 @@ Read these files before you open a pull request:
 * [AGENTS.md](./AGENTS.md) for license boundaries, writing rules, and Git policy.
 * [CONDUCT.md](./CONDUCT.md) for community expectations.
 
-## Commit Rules
+## Commit and Worktree Rules
 
-* Make one atomic commit per logical change.
-* Sign all commits with SSH (`commit.gpgsign=true`).
+* Create one dedicated worktree under `~/Knowledge/worktrees/shulni-<slug>` from `origin/main`.
+* Run `cargo xtask install-hooks` to configure `git config core.hooksPath .githooks`.
+* Make one atomic commit per logical change and sign with SSH (`commit.gpgsign=true`).
 * Write documentation and messages in ASD-STE100 Issue 9 style.
-* Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test` once crates land.
+* Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo xtask docs check`, `cargo xtask plan check`, `cargo xtask agents check`, `cargo xtask gates check`, and `cargo xtask site check`.

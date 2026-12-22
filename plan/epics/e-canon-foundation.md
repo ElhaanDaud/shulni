@@ -4,7 +4,7 @@ schema_version = 1
 key = "e-canon-foundation"
 kind = "epic"
 title = "Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling"
-status = "in_progress"
+status = "done"
 priority = "p0"
 
 [ext]
