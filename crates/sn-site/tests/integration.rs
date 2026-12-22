@@ -33,6 +33,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         out: out.clone(),
         origin: "https://shulni.sharbh.dev".to_owned(),
         base_path: "/".to_owned(),
+        arcade_dir: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -95,6 +96,7 @@ fn gh_pages_target_rewrites_base_path_and_keeps_canonical_origin() -> Result<(),
         out: out.clone(),
         origin: "https://sharbhdev.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
+        arcade_dir: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -176,5 +178,111 @@ fn verify_rejects_inline_style_and_duplicate_id() -> Result<(), String> {
     assert!(verify_site(&repo, &dir, SiteTarget::Website, "/").is_err());
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
+    use sn_site::verify::verify_site_with_arcade;
+
+    let repo = repo_root();
+    let stage = temp_out("arcade-stage");
+    fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    fs::write(stage.join("sn_arcade.wasm"), b"\x00asm\x01\x00\x00\x00")
+        .map_err(|e| e.to_string())?;
+    fs::write(stage.join("boot.js"), b"console.log('ok');\n").map_err(|e| e.to_string())?;
+
+    // gh-pages ignores --arcade-dir and remains 0 B JS / 0 B WASM.
+    let gh_out = temp_out("arcade-gh");
+    let gh_manifest = build_site(&BuildOptions {
+        target: SiteTarget::GhPages,
+        repo: repo.clone(),
+        out: gh_out.clone(),
+        origin: "https://sharbhdev.github.io".to_owned(),
+        base_path: "/shulni".to_owned(),
+        arcade_dir: Some(stage.clone()),
+    })
+    .map_err(|e| e.to_string())?;
+    assert_eq!(gh_manifest.js_file_count, 0);
+    assert_eq!(gh_manifest.wasm_file_count, 0);
+    let _ = fs::remove_dir_all(&gh_out);
+
+    // website with --arcade-dir pins SRI strictly on /learn/effects/.
+    let web_out = temp_out("arcade-web");
+    let manifest = build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: repo.clone(),
+        out: web_out.clone(),
+        origin: "https://shulni.sharbh.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: Some(stage.clone()),
+    })
+    .map_err(|e| e.to_string())?;
+    assert_eq!(manifest.js_file_count, 1);
+    assert_eq!(manifest.wasm_file_count, 1);
+    assert!(manifest.arcade_wasm_gzip_bytes.is_some());
+    assert!(manifest.arcade_boot_js_gzip_bytes.is_some());
+
+    let effects_html =
+        fs::read_to_string(web_out.join("learn/effects/index.html")).map_err(|e| e.to_string())?;
+    assert!(effects_html.contains("data-wasm-integrity=\"sha256-"));
+    assert!(effects_html.contains("integrity=\"sha256-"));
+    assert!(!effects_html.contains("<noscript"));
+    let secrets_html =
+        fs::read_to_string(web_out.join("learn/secrets/index.html")).map_err(|e| e.to_string())?;
+    assert!(!secrets_html.contains("<script"));
+
+    // Negative 1: tampered WASM file breaks SRI.
+    let wasm_path = web_out.join("assets/arcade/sn_arcade.wasm");
+    let orig_wasm = fs::read(&wasm_path).map_err(|e| e.to_string())?;
+    fs::write(&wasm_path, b"\x00asm\x01\x00\x00\x01").map_err(|e| e.to_string())?;
+    assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
+    fs::write(&wasm_path, &orig_wasm).map_err(|e| e.to_string())?;
+
+    // Negative 2: tampered boot.js breaks SRI.
+    let boot_path = web_out.join("assets/arcade/boot.js");
+    let orig_boot = fs::read(&boot_path).map_err(|e| e.to_string())?;
+    fs::write(&boot_path, b"console.log('tampered');\n").map_err(|e| e.to_string())?;
+    assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
+    fs::write(&boot_path, &orig_boot).map_err(|e| e.to_string())?;
+
+    // Negative 3: extra <script> on non-arcade page rejected.
+    let secrets_path = web_out.join("learn/secrets/index.html");
+    let orig_sec = fs::read_to_string(&secrets_path).map_err(|e| e.to_string())?;
+    fs::write(
+        &secrets_path,
+        orig_sec.replace("</body>", "<script></script></body>"),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
+    fs::write(&secrets_path, &orig_sec).map_err(|e| e.to_string())?;
+
+    // Negative 4: missing ! Content-Security-Policy detach rejected.
+    let headers_path = web_out.join("_headers");
+    let orig_headers = fs::read_to_string(&headers_path).map_err(|e| e.to_string())?;
+    fs::write(
+        &headers_path,
+        orig_headers.replace("  ! Content-Security-Policy\n", ""),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
+
+    // Negative 5: blob: in CSP rejected.
+    fs::write(
+        &headers_path,
+        orig_headers.replace("connect-src 'self'", "connect-src 'self' blob:"),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
+    fs::write(&headers_path, &orig_headers).map_err(|e| e.to_string())?;
+
+    // Negative 6: unexpected .js file rejected.
+    let rogue = web_out.join("assets/rogue.js");
+    fs::write(&rogue, b"x").map_err(|e| e.to_string())?;
+    assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
+    let _ = fs::remove_file(&rogue);
+
+    let _ = fs::remove_dir_all(&stage);
+    let _ = fs::remove_dir_all(&web_out);
     Ok(())
 }

@@ -13,7 +13,16 @@ use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
-const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n";
+const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
+const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n";
+
+#[derive(Debug, Clone)]
+pub struct ArcadeAssets {
+    pub wasm_sri: String,
+    pub boot_sri: String,
+    pub wasm_gzip_bytes: usize,
+    pub boot_js_gzip_bytes: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct UrlResolver {
@@ -95,6 +104,8 @@ fn page_shell(
     title: &str,
     description: &str,
     body_html: &str,
+    extra_script: &str,
+    arcade_active: bool,
 ) -> String {
     let nav_items: &[(&str, &str)] = &[
         ("/waves/", "Waves"),
@@ -140,6 +151,11 @@ fn page_shell(
     };
     let short_sha: String = ctx.git_sha.chars().take(7).collect();
     let canonical = ctx.resolver.canonical(route);
+    let runtime_label = if arcade_active {
+        "Scoped WebGL2 Arcade"
+    } else {
+        "0 B JS &middot; 0 B WASM"
+    };
     let og_image = format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg");
 
     format!(
@@ -217,8 +233,8 @@ fn page_shell(
 </ul></div>\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
 <span><strong>SHULNI</strong> v{} &middot; MIT License &middot; ASD-STE100 Issue 9</span>\
-<span class=\"nowrap\">0 B JS &middot; 0 B WASM &middot; Commit <code>{}</code></span>\
-</div></div><!--/email_off--></footer>\n</body>\n</html>\n",
+<span class=\"nowrap\">{runtime_label} &middot; Commit <code>{}</code></span>\
+</div></div><!--/email_off--></footer>\n{extra_script}</body>\n</html>\n",
         html_escape(&page_title),
         html_escape(description),
         html_escape(&canonical),
@@ -278,6 +294,7 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
     map
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn emit_site(
     data: &SiteData,
     bundle: &WaveBundle,
@@ -285,6 +302,7 @@ pub fn emit_site(
     target: SiteTarget,
     resolver: &UrlResolver,
     git_sha: &str,
+    arcade: Option<&ArcadeAssets>,
     out_dir: &Path,
 ) -> Result<usize, SiteError> {
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
@@ -299,13 +317,20 @@ pub fn emit_site(
     };
 
     let mut insert = |route: &str, title: &str, desc: &str, body: &str| {
-        pages.insert(route.to_owned(), page_shell(&ctx, route, title, desc, body));
+        pages.insert(
+            route.to_owned(),
+            page_shell(&ctx, route, title, desc, body, "", false),
+        );
     };
 
     // Host adapter files.
     match target {
         SiteTarget::Website => {
-            static_files.insert("_headers".to_owned(), WEBSITE_HEADERS.to_owned());
+            let mut headers = WEBSITE_HEADERS.to_owned();
+            if arcade.is_some() {
+                headers.push_str(WEBSITE_HEADERS_ARCADE_SECTION);
+            }
+            static_files.insert("_headers".to_owned(), headers);
             static_files.insert("_redirects".to_owned(), WEBSITE_REDIRECTS.to_owned());
             static_files.insert(
                 "robots.txt".to_owned(),
@@ -400,13 +425,28 @@ pub fn emit_site(
         "Three compiler-grounded pure-CSS self-check exercises for Shulni.",
         &render_learn_hub(drills, resolver),
     );
+    let mut pending_arcade_page: Option<(String, String)> = None;
     for d in drills {
-        insert(
-            &format!("/learn/{}/", d.slug),
-            &d.title,
-            &d.subtitle,
-            &render_drill_page(d, drills, &href_fn),
-        );
+        let route = format!("/learn/{}/", d.slug);
+        let classic = render_drill_page(d, drills, &href_fn);
+        if d.slug == "effects"
+            && let Some(assets) = arcade
+        {
+            let body = render_effects_arcade_body(&classic);
+            let script = format!(
+                "<script type=\"module\" src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\" data-wasm-url=\"{}\" data-wasm-integrity=\"{}\"></script>\n",
+                html_escape(&resolver.asset("arcade/boot.js")),
+                html_escape(&assets.boot_sri),
+                html_escape(&resolver.asset("arcade/sn_arcade.wasm")),
+                html_escape(&assets.wasm_sri),
+            );
+            pending_arcade_page = Some((
+                route.clone(),
+                page_shell(&ctx, &route, &d.title, &d.subtitle, &body, &script, true),
+            ));
+        } else {
+            insert(&route, &d.title, &d.subtitle, &classic);
+        }
     }
 
     // Brand Kit
@@ -426,6 +466,10 @@ pub fn emit_site(
         resolver.href("/docs/"),
     );
     insert("/404.html", "Not Found", "Page not found.", &not_found);
+    drop(insert);
+    if let Some((route, html)) = pending_arcade_page {
+        pages.insert(route, html);
+    }
 
     // Machine endpoints
     static_files.insert(
@@ -479,6 +523,48 @@ pub fn emit_site(
     }
 
     Ok(pages.len())
+}
+
+fn render_effects_arcade_body(classic_drill_html: &str) -> String {
+    format!(
+        "<div id=\"arcade-root\" class=\"arcade-root\">\n\
+<div class=\"arcade-stage\" aria-label=\"EFFECT: BREAKER 3D WebGL2 Arcade\">\n\
+<div class=\"arcade-canvas-wrap\">\n\
+<canvas id=\"arcade-canvas\" class=\"arcade-canvas\" width=\"960\" height=\"540\" aria-label=\"EFFECT: BREAKER 3D conduit canvas\"></canvas>\n\
+<div class=\"arcade-veil\" role=\"alert\">RCT/APT entropy drift veil active. Press X or Dismiss Veil.</div>\n\
+</div>\n\
+<div class=\"arcade-hud\">\n\
+<div class=\"arcade-hud-metrics\">\n\
+<span>WAVE <strong id=\"arcade-wave\">1</strong>/4</span>\n\
+<span>HP <strong id=\"arcade-hp\">100</strong></span>\n\
+<span>SCORE <strong id=\"arcade-score\">0</strong></span>\n\
+<span>FOCUS <strong id=\"arcade-focus\">50</strong>%</span>\n\
+<span>SRAM <strong id=\"arcade-sram\">64</strong>/256 KiB</span>\n\
+</div>\n\
+<span class=\"badge-pill\">Shulni .sn Policy Mirror (Wave-0 Static Rules)</span>\n\
+</div>\n\
+<p id=\"arcade-status\" class=\"arcade-status\" role=\"status\" aria-live=\"polite\">Press Ignite Forge to start WebAudio cues and the daily UTC seed.</p>\n\
+<div class=\"arcade-controls\">\n\
+<button type=\"button\" id=\"arcade-start\" class=\"btn btn-primary\">Ignite Forge</button>\n\
+<button type=\"button\" id=\"arcade-xray-btn\" class=\"btn\">X-Ray Blueprint (X)</button>\n\
+<button type=\"button\" id=\"arcade-copy\" class=\"btn\">Copy Rank Summary</button>\n\
+<button type=\"button\" id=\"arcade-classic\" class=\"btn\">Classic Pure-CSS Drill</button>\n\
+</div>\n\
+<div class=\"arcade-presets\" role=\"group\" aria-label=\"Wave-4 edit-CAS .sn presets\">\n\
+<button type=\"button\" class=\"btn\" data-preset=\"0\">DenyUnboundedAlloc</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"1\">EnforceAffineSecret</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"2\">GatePqcEntropy</button>\n\
+</div>\n\
+<aside class=\"arcade-xray\" aria-label=\"X-Ray Blueprint rule inspector\">\n\
+<strong>Active Rule:</strong> <code id=\"arcade-rule\">fn eval_row(ev) ! {{Io}} =&gt; sn.check(ev)</code>\n\
+<p class=\"muted\">Controls: A/D or Arrows switch lanes &middot; F/1 Deny &middot; P/2 Allow &middot; E/3 Cap &middot; Space Focus &middot; X X-Ray &middot; Esc Dismiss.</p>\n\
+</aside>\n\
+</div>\n\
+<div class=\"arcade-classic-wrap\">\n\
+{classic_drill_html}\n\
+</div>\n\
+</div>\n"
+    )
 }
 
 fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {

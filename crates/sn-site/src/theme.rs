@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
+pub const ARCADE_CSS: &str = include_str!("../assets/arcade.css");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb8 {
@@ -483,6 +484,8 @@ pub fn write_theme_and_assets(
     let mut css = emit_theme_css(theme);
     css.push('\n');
     css.push_str(BASE_CSS);
+    css.push('\n');
+    css.push_str(ARCADE_CSS);
     fs::write(assets_dir.join("site.css"), css)?;
 
     let brand_src = repo_root.join("brand/assets");

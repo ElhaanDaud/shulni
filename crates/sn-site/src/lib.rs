@@ -11,13 +11,13 @@ pub mod theme;
 pub mod verify;
 pub mod waves;
 
-use crate::cli::{BuildOptions, CheckOptions};
+use crate::cli::{BuildOptions, CheckOptions, SiteTarget};
 use crate::error::SiteError;
 use crate::ingest::ingest_repo;
 use crate::manifest::{BuildManifest, ModuleManifestEntry, resolve_git_sha};
-use crate::routes::{UrlResolver, emit_site};
+use crate::routes::{ArcadeAssets, UrlResolver, emit_site};
 use crate::theme::{prune_unreferenced_brand_assets, write_theme_and_assets};
-use crate::verify::verify_site;
+use crate::verify::{deterministic_gzip_len, verify_site_with_arcade};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -26,6 +26,74 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone)]
 pub struct CheckReport {
     pub manifests: Vec<BuildManifest>,
+}
+
+/// Encode raw bytes as standard RFC 4648 base64 for Subresource Integrity.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(LUT[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(LUT[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(LUT[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(LUT[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Compute `sha256-<base64>` SRI digest using pure-Rust `srx_sn::sha256`.
+pub fn sha256_sri(bytes: &[u8]) -> String {
+    let digest = srx_sn::sha256::sha256_bytes(bytes);
+    format!("sha256-{}", base64_encode(&digest))
+}
+
+fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets, SiteError> {
+    let wasm_src = arcade_dir.join("sn_arcade.wasm");
+    let boot_src = arcade_dir.join("boot.js");
+    if !wasm_src.is_file() {
+        return Err(SiteError::InvalidManifest(format!(
+            "Missing staged arcade WASM '{}'.",
+            wasm_src.display()
+        )));
+    }
+    if !boot_src.is_file() {
+        return Err(SiteError::InvalidManifest(format!(
+            "Missing staged arcade boot.js '{}'.",
+            boot_src.display()
+        )));
+    }
+    let wasm_bytes = fs::read(&wasm_src)?;
+    let boot_bytes = fs::read(&boot_src)?;
+    let dst_dir = out_dir.join("assets/arcade");
+    fs::create_dir_all(&dst_dir)?;
+    fs::write(dst_dir.join("sn_arcade.wasm"), &wasm_bytes)?;
+    fs::write(dst_dir.join("boot.js"), &boot_bytes)?;
+    Ok(ArcadeAssets {
+        wasm_sri: sha256_sri(&wasm_bytes),
+        boot_sri: sha256_sri(&boot_bytes),
+        wasm_gzip_bytes: deterministic_gzip_len(&wasm_bytes)?,
+        boot_js_gzip_bytes: deterministic_gzip_len(&boot_bytes)?,
+    })
 }
 
 pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
@@ -39,6 +107,10 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     fs::create_dir_all(&opts.out)?;
 
     write_theme_and_assets(&opts.repo, &opts.out, &data.theme)?;
+    let arcade = match (opts.target, opts.arcade_dir.as_deref()) {
+        (SiteTarget::Website, Some(dir)) => Some(stage_arcade_assets(dir, &opts.out)?),
+        _ => None,
+    };
     let asset_versions = compute_asset_versions(&opts.out.join("assets"))?;
     let resolver =
         UrlResolver::new(&opts.origin, &opts.base_path).with_asset_versions(asset_versions);
@@ -50,10 +122,17 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         opts.target,
         &resolver,
         &git_sha,
+        arcade.as_ref(),
         &opts.out,
     )?;
     prune_unreferenced_brand_assets(&opts.out)?;
-    let stats = verify_site(&opts.repo, &opts.out, opts.target, &resolver.base_path)?;
+    let stats = verify_site_with_arcade(
+        &opts.repo,
+        &opts.out,
+        opts.target,
+        &resolver.base_path,
+        arcade.is_some(),
+    )?;
 
     let sn_modules: Vec<ModuleManifestEntry> = wave_bundle
         .modules
@@ -90,6 +169,8 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         gate_count: data.gates.primary.len() + data.gates.pqc.len(),
         g2_task_count: data.g2.tasks.len(),
         toolchain_target_count: data.toolchains.len(),
+        arcade_wasm_gzip_bytes: arcade.as_ref().map(|a| a.wasm_gzip_bytes),
+        arcade_boot_js_gzip_bytes: arcade.as_ref().map(|a| a.boot_js_gzip_bytes),
         sn_modules,
     };
     manifest.write_to(&opts.out)?;
@@ -118,6 +199,7 @@ pub fn check_site(opts: &CheckOptions) -> Result<CheckReport, SiteError> {
             out: out_dir.clone(),
             origin: target.default_origin().to_owned(),
             base_path: target.default_base_path().to_owned(),
+            arcade_dir: opts.arcade_dir.clone(),
         };
         let manifest = build_site(&build_opts)?;
         if opts.out.is_none() {

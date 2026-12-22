@@ -33,6 +33,8 @@ pub struct BuildManifest {
     pub gate_count: usize,
     pub g2_task_count: usize,
     pub toolchain_target_count: usize,
+    pub arcade_wasm_gzip_bytes: Option<usize>,
+    pub arcade_boot_js_gzip_bytes: Option<usize>,
     pub sn_modules: Vec<ModuleManifestEntry>,
 }
 
@@ -82,6 +84,12 @@ impl BuildManifest {
             self.toolchain_target_count as u64,
             true,
         );
+        if let Some(gz) = self.arcade_wasm_gzip_bytes {
+            push_num(&mut s, "arcade_wasm_gzip_bytes", gz as u64, true);
+        }
+        if let Some(gz) = self.arcade_boot_js_gzip_bytes {
+            push_num(&mut s, "arcade_boot_js_gzip_bytes", gz as u64, true);
+        }
         s.push_str("  \"sn_modules\": [\n");
         for (idx, m) in self.sn_modules.iter().enumerate() {
             s.push_str("    {\n");

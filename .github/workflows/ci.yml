@@ -65,6 +65,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -72,18 +73,39 @@ jobs:
           workspaces: |
             .
             crates/sn-site
+            crates/sn-arcade
+            crates/sn-arcade-sys
 
-      - name: Check sn-site formatting
-        run: cargo fmt --manifest-path crates/sn-site/Cargo.toml -- --check
+      - name: Check sn-site and arcade formatting
+        run: |
+          cargo fmt --manifest-path crates/sn-site/Cargo.toml -- --check
+          cargo fmt --manifest-path crates/sn-arcade/Cargo.toml -- --check
+          cargo fmt --manifest-path crates/sn-arcade-sys/Cargo.toml -- --check
 
-      - name: Run sn-site clippy
-        run: cargo clippy --manifest-path crates/sn-site/Cargo.toml --all-targets -- -D warnings
+      - name: Run sn-site and arcade clippy (host and wasm32)
+        run: |
+          cargo clippy --manifest-path crates/sn-site/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/sn-arcade/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/sn-arcade-sys/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/sn-arcade-sys/Cargo.toml --target wasm32-unknown-unknown -- -D warnings
 
-      - name: Run sn-site tests
-        run: cargo test --manifest-path crates/sn-site/Cargo.toml
+      - name: Run sn-site and arcade tests
+        run: |
+          cargo test --manifest-path crates/sn-arcade/Cargo.toml
+          cargo test --manifest-path crates/sn-arcade-sys/Cargo.toml
+          cargo test --manifest-path crates/sn-site/Cargo.toml
 
-      - name: Verify dual-target static site builds (website and gh-pages)
-        run: cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
+      - name: Build sn-arcade WASM and boot.js
+        run: |
+          mkdir -p target/arcade
+          cargo build --manifest-path crates/sn-arcade-sys/Cargo.toml --target wasm32-unknown-unknown --release
+          cp crates/sn-arcade-sys/target/wasm32-unknown-unknown/release/sn_arcade_sys.wasm target/arcade/sn_arcade.wasm
+          cargo run --release --manifest-path crates/sn-arcade/Cargo.toml --bin sn-arcade-boot -- --out target/arcade/boot.js
+
+      - name: Verify dual-target static site builds (slim and arcade)
+        run: |
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
+          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --arcade-dir target/arcade
 
   supply-chain:
     runs-on: ubuntu-latest
@@ -107,13 +129,26 @@ jobs:
           command-arguments: ""
           manifest-path: crates/sn-site/Cargo.toml
 
-  deploy-website:
+      - name: Check sn-arcade workspace against deny.toml
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: crates/sn-arcade/Cargo.toml
+
+      - name: Check sn-arcade-sys workspace against deny.toml
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --config deny.toml
+          command-arguments: ""
+          manifest-path: crates/sn-arcade-sys/Cargo.toml
+
+  build-website:
     needs: [site-check, supply-chain]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    environment:
-      name: website
-      url: https://shulni.sharbh.dev/
     permissions:
       contents: read
     steps:
@@ -124,6 +159,8 @@ jobs:
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -131,6 +168,15 @@ jobs:
           workspaces: |
             .
             crates/sn-site
+            crates/sn-arcade
+            crates/sn-arcade-sys
+
+      - name: Build sn-arcade WASM and boot.js
+        run: |
+          mkdir -p target/arcade
+          cargo build --manifest-path crates/sn-arcade-sys/Cargo.toml --target wasm32-unknown-unknown --release
+          cp crates/sn-arcade-sys/target/wasm32-unknown-unknown/release/sn_arcade_sys.wasm target/arcade/sn_arcade.wasm
+          cargo run --release --manifest-path crates/sn-arcade/Cargo.toml --bin sn-arcade-boot -- --out target/arcade/boot.js
 
       - name: Build Shulni website (shulni.sharbh.dev)
         env:
@@ -141,12 +187,37 @@ jobs:
             --repo . \
             --out dist/website \
             --origin https://shulni.sharbh.dev \
-            --base-path /
+            --base-path / \
+            --arcade-dir target/arcade
 
       - name: Verify emitted Cloudflare config files
         run: |
           test -f dist/website/_headers
           test -f dist/website/_redirects
+          test -f dist/website/assets/arcade/sn_arcade.wasm
+          test -f dist/website/assets/arcade/boot.js
+
+      - name: Upload website artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shulni-website
+          path: dist/website
+
+  deploy-website:
+    needs: [build-website]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment:
+      name: website
+      url: https://shulni.sharbh.dev/
+    permissions:
+      contents: read
+    steps:
+      - name: Download website artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: shulni-website
+          path: dist/website
 
       - name: Check Cloudflare Pages credentials
         id: cf
@@ -174,12 +245,27 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           command: pages deploy dist/website --project-name=shulni-web --branch=main
 
-      - name: Verify deployed shulni.sharbh.dev routes, CSP headers, and git_sha
+      - name: Verify deployed shulni.sharbh.dev git_sha, routes, and CSP headers
         if: steps.cf.outputs.configured == 'true'
         run: |
           set -euo pipefail
           base="https://shulni.sharbh.dev"
-          for path in "/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/specs/sn/" "/learn/" "/learn/effects/" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
+          matched=false
+          for attempt in 1 2 3 4 5 6; do
+            manifest=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json")
+            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
+              echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
+              matched=true
+              break
+            fi
+            echo "Attempt ${attempt}: waiting for Cloudflare edge propagation..."
+            sleep 5
+          done
+          if [ "$matched" != "true" ]; then
+            echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
+            exit 1
+          fi
+          for path in "/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/specs/sn/" "/learn/" "/learn/effects/" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
             code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
             echo "${base}${path} -> HTTP ${code}"
             test "$code" -eq 200
@@ -188,6 +274,8 @@ jobs:
           echo "$headers" | grep -iq "script-src 'none'"
           echo "$headers" | grep -iq "frame-ancestors 'none'"
           echo "$headers" | grep -iq "x-frame-options: DENY"
+          arcade_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/learn/effects/")
+          echo "$arcade_headers" | grep -iq "wasm-unsafe-eval"
           for route in "/docs/specs/sn/" "/docs/security/"; do
             html=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}${route}")
             if echo "$html" | grep -qE 'cdn-cgi/l/email-protection|\[email protected\]|email-decode\.min\.js'; then
@@ -195,17 +283,6 @@ jobs:
               exit 1
             fi
           done
-          for attempt in 1 2 3 4 5 6; do
-            manifest=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json")
-            if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
-              echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
-              exit 0
-            fi
-            echo "Attempt ${attempt}: waiting for Cloudflare edge propagation..."
-            sleep 5
-          done
-          echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
-          exit 1
 
   build-pages:
     needs: [site-check, supply-chain]

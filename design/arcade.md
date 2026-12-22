@@ -11,14 +11,14 @@
 
 ## Overview
 
-`sn-arcade` adds a standalone procedural 3D WebGL2 developer arcade to `shulni.sharbh.dev/play/effects/`. Each run lasts 2 to 4 minutes inside pure-Rust WebAssembly crates (`crates/sn-arcade` and `crates/sn-arcade-sys`). Both crates stay outside the root `[workspace].members` runtime partition alongside `crates/sn-site` and hold zero cross-repository `../../` dependencies on `sharbh`.
+`sn-arcade` adds a standalone procedural 3D WebGL2 developer arcade to `shulni.sharbh.dev/learn/effects/`. Each run lasts 2 to 4 minutes inside pure-Rust WebAssembly crates (`crates/sn-arcade` and `crates/sn-arcade-sys`). Both crates stay outside the root `[workspace].members` runtime partition alongside `crates/sn-site` and hold zero cross-repository `../../` dependencies on `sharbh`.
 
 The arcade targets two outcomes:
 
 1. **Tactile language pedagogy:** Teach Shulni effect rows, lexical arenas, affine `Secret<T>` opacity, and `edit-CAS` `@fn:k` handles under time pressure.
 2. **Organic developer growth:** Turn systems engineers and Rust builders into visitors and contributors of [SharbhDev/shulni](https://github.com/SharbhDev/shulni), [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh), and [SharbhDev/prangri](https://github.com/SharbhDev/prangri).
 
-JavaScript and WebAssembly ship only on `shulni.sharbh.dev/play/effects/` when `--arcade-dir` is active. Every other route on `shulni.sharbh.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`.
+JavaScript and WebAssembly ship only on `shulni.sharbh.dev/learn/effects/` when `--arcade-dir` is active. Every other route on `shulni.sharbh.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`.
 
 ### Key Terms
 
@@ -72,7 +72,7 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 
 ---
 
-## Title 1: `EFFECT: BREAKER` (`shulni.sharbh.dev/play/effects/`)
+## Title 1: `EFFECT: BREAKER` (`shulni.sharbh.dev/learn/effects/`)
 
 `EFFECT: BREAKER` runs on 3 lanes inside a volcanic ash-violet conduit derived from `brand/themes/shulni.toml` (`#1A101E` canvas, `#F44F38` accent, `#9589F9` info, `#FDE68A` focus ring, CVD-safe `#38BDF8` pass and `#C4B5FD` info). Players start with `100` Core Integrity HP and a `0` to `100` Focus meter (`2.5 s` slow-motion at `0.35x` speed, `+25` per correct action).
 
@@ -99,7 +99,7 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 * **Formula:** `score = base_points * min(streak_mult, 4) + focus_bonus + hp_remaining * 10`.
 * **Grades:** `S+` (`>= 9_500`), `S` (`>= 7_500`), `A` (`>= 5_500`), `B` (`>= 3_500`), `C` (`>= 1_500`), `D` (`< 1_500`).
 * **Daily Seed:** `SplitMix64` seeded from `utc_day: u32`. Every player on one UTC date faces the exact same sequence.
-* **Share Summary:** Clipboard plain text with UTC date, game ID, grade, score, streak, fastest intercept ms, and `https://shulni.sharbh.dev/play/effects/`.
+* **Share Summary:** Clipboard plain text with UTC date, game ID, grade, score, streak, fastest intercept ms, and `https://shulni.sharbh.dev/learn/effects/`.
 
 ---
 
@@ -116,7 +116,7 @@ flowchart TD
 
     subgraph Surfaces["Published Outputs"]
         MainSite["shulni.sharbh.dev non-arcade (0 B JS, 0 B WASM)"]
-        PlayRoute["shulni.sharbh.dev/play/effects/ (CSP Airlock and SRI)"]
+        PlayRoute["shulni.sharbh.dev/learn/effects/ (CSP Airlock and SRI)"]
         GhPages["sharbhdev.github.io/shulni (0 B JS, 0 B WASM)"]
     end
 
@@ -145,7 +145,7 @@ flowchart TD
 
 ### Route-Scoped Security Airlock (`crates/sn-site`)
 
-Add optional `--arcade-dir <dir>` to `crates/sn-site`. When omitted, `sn-site` emits `0 B` JS and `0 B` WASM. When supplied on `website`, `sn-site` stages `sn_arcade.wasm` and `boot.js` into `assets/arcade/`, computes dual `sha256-...` SRI digests, and injects one empty-body `<script type="module">` strictly on `/play/effects/index.html`.
+Add optional `--arcade-dir <dir>` to `crates/sn-site`. When omitted, `sn-site` emits `0 B` JS and `0 B` WASM. When supplied on `website`, `sn-site` stages `sn_arcade.wasm` and `boot.js` into `assets/arcade/`, computes dual `sha256-...` SRI digests, and injects one empty-body `<script type="module">` strictly on `/learn/effects/index.html`.
 
 ```text
 /*
@@ -155,7 +155,7 @@ Add optional `--arcade-dir <dir>` to `crates/sn-site`. When omitted, `sn-site` e
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
-/play/effects/*
+/learn/effects/*
   ! Content-Security-Policy
   Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'
 
@@ -185,7 +185,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 * **Pros:** Identical game UI on both hosts.
 * **Cons:** Violates the `0 B` JS and `0 B` WASM engineering docs mirror policy.
-* **Decision Trade-Off:** Ship WebGL2 strictly on `shulni.sharbh.dev/play/effects/` and link to it from GitHub Pages.
+* **Decision Trade-Off:** Ship WebGL2 strictly on `shulni.sharbh.dev/learn/effects/` and link to it from GitHub Pages.
 
 ---
 
@@ -193,7 +193,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 | Risk | Impact | Likelihood | Mitigation |
 | :--- | :--- | :---: | :--- |
-| Cloudflare `_headers` CSP append | Blocks WASM load on `/play/effects/*`. | Medium | Use `! Content-Security-Policy` detach, assert section-scoped parsing in `sn-site`, and verify live headers in CI. |
+| Cloudflare `_headers` CSP append | Blocks WASM load on `/learn/effects/*`. | Medium | Use `! Content-Security-Policy` detach, assert section-scoped parsing in `sn-site`, and verify live headers in CI. |
 | `memory.grow` detachment | Stale `TypedArray` throws or reads zeros. | Medium | Re-acquire `new DataView(ex.memory.buffer)` on every frame and use `.slice()` for `Float32Array` uploads. |
 | Pre-GA scope creep | Delays `G0`-`G2` compiler gates. | Medium | Cap M1 and M2 at `<= 2_500` non-test SLOC and gate Title 2 on referral conversion. |
 | CI secret exposure | Build step sees Cloudflare credentials. | Low | Split `build` (no secrets) from artifact-only `deploy` in `.github/workflows/ci.yml`. |
@@ -204,7 +204,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 * **Title 2 — `ARENA: FLOOR`:** Dedicated `520 KiB` `RP2350` SRAM packing and zero-heap survival puzzle after Title 1 proves conversion.
 * **Live `.sn` Compilation (`v0.4.0` `sn-host`):** Compile player-edited Wave-4 `.sn` rules directly in WebAssembly.
-* **Cross-Portal Discovery Link:** Add an optional outbound card on `sharbh.dev/learn/play/` pointing to `https://shulni.sharbh.dev/play/effects/`.
+* **Cross-Portal Discovery Link:** Add an optional outbound card on `sharbh.dev/learn/play/` pointing to `https://shulni.sharbh.dev/learn/effects/`.
 
 ---
 
@@ -214,7 +214,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 1. **`Cargo.toml` (Modify):** Add `"crates/sn-arcade"` and `"crates/sn-arcade-sys"` to `[workspace].exclude`.
 2. **`crates/sn-arcade` and `crates/sn-arcade-sys` (Create):** Create compiling stub crates with zero external dependencies, matching Edition `2024` lints and 6 ABI exports.
-3. **`crates/sn-site` (Modify):** Add `--arcade-dir <dir>`, pure-Rust SHA-256 SRI pinning, scoped `_headers` detach for `/play/effects/*`, normal-DOM classic fallback drill, and 6 negative security verifier tests.
+3. **`crates/sn-site` (Modify):** Add `--arcade-dir <dir>`, pure-Rust SHA-256 SRI pinning, scoped `_headers` detach for `/learn/effects/*`, normal-DOM classic fallback drill, and 6 negative security verifier tests.
 4. **`.github/workflows/ci.yml` (Modify):** Add `cargo-deny` entries for `sn-arcade` and `sn-arcade-sys`, `wasm32-unknown-unknown` clippy, and secretless `build` / artifact-only `deploy` split for `deploy-website`.
 
 ### M1 and M2: Shared WebGL2 Engine and `EFFECT: BREAKER`
@@ -227,4 +227,4 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 * Run `cargo fmt --check`, host and `wasm32` `cargo clippy -- -D warnings`, and `cargo test` on `sn-arcade`, `sn-arcade-sys`, and `sn-site`.
 * Run `cargo deny --config deny.toml --manifest-path crates/sn-arcade/Cargo.toml check` and repeat for `sn-arcade-sys`.
 * Run `cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages` with and without `--arcade-dir`.
-* Verify `shulni.sharbh.dev/play/effects/` in Chrome, Firefox, and Safari: WebGL2 render, `Ignite Forge` gesture and retry-after-breach, `X`/`Esc` X-Ray drawer, `Classic Pure-CSS Drill` toggle, JS-disabled fallback, and `0 B` JS on `/play/` and non-arcade routes.
+* Verify `shulni.sharbh.dev/learn/effects/` in Chrome, Firefox, and Safari: WebGL2 render, `Ignite Forge` gesture and retry-after-breach, `X`/`Esc` X-Ray drawer, `Classic Pure-CSS Drill` toggle, JS-disabled fallback, and `0 B` JS on `/play/` and non-arcade routes.

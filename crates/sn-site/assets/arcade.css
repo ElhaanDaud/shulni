@@ -1,0 +1,126 @@
+/* Shulni scoped WebGL2 arcade layer (tokens reused from assets/site.css). */
+.arcade-root {
+  display: block;
+  margin-block: 1.5rem 2rem;
+}
+
+.arcade-stage {
+  display: none;
+  border: 1px solid var(--sn-border-strong);
+  border-radius: 14px;
+  background: var(--sn-band);
+  padding: 1rem;
+  box-shadow: var(--sn-shadow-lg);
+}
+
+.arcade-root.arcade-active .arcade-stage {
+  display: block;
+}
+
+.arcade-root.arcade-active .arcade-classic-wrap {
+  display: none;
+}
+
+.arcade-canvas-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--sn-border);
+  background: #1a101e;
+}
+
+.arcade-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.arcade-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.85rem;
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  background: var(--sn-panel);
+  border: 1px solid var(--sn-border);
+}
+
+.arcade-hud-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  color: var(--sn-ink);
+}
+
+.arcade-status {
+  margin: 0.5rem 0 0;
+  font-size: 0.92rem;
+  color: var(--sn-prose);
+}
+
+.arcade-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+.arcade-xray {
+  display: none;
+  margin-top: 0.9rem;
+  padding: 1rem;
+  border-radius: 10px;
+  border: 2px solid #fde68a;
+  background: #070a0f;
+  color: #f8fafc;
+}
+
+.arcade-root.arcade-xray-open .arcade-xray {
+  display: block;
+}
+
+.arcade-presets {
+  display: none;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.arcade-root.arcade-preset-open .arcade-presets {
+  display: flex;
+}
+
+.arcade-veil {
+  display: none;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  background: rgba(26, 16, 30, 0.84);
+  color: #fde68a;
+  font-weight: 700;
+  border: 2px dashed #fde68a;
+}
+
+.arcade-root.arcade-veil-open .arcade-veil {
+  display: flex;
+}
+
+.arcade-fallback-toggle {
+  margin-top: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arcade-stage,
+  .arcade-canvas-wrap {
+    transition: none;
+    animation: none;
+  }
+}
