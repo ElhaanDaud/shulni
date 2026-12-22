@@ -2263,3 +2263,107 @@ fn agent_introspection_graph_budget_and_fix_plan_cli_contracts() -> Result<(), S
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn while_assign_continue_and_early_return_round_trip_and_execute_under_ubsan() -> Result<(), String>
+{
+    let raw_src = "\
+extern fn ping() -> Unit ! {Io}
+
+pub fn sum_even(n: U64) -> U64 ! {} {
+    let i = 0
+    let acc = 0
+    while i < n {
+        i = i + 1
+        if (i & 1) == 1 {
+            continue
+        }
+        acc = acc + i
+    }
+    acc
+}
+
+pub fn find_threshold(limit: U64, target: U64) -> U64 ! {} {
+    let i = 0
+    while i < limit && i < 100 {
+        if i * i >= target {
+            return i
+        }
+        i = i + 1
+    }
+    return limit
+}
+
+pub fn count_until_break(limit: U64) -> U64 ! {} {
+    let i = 0
+    while i < limit {
+        if i == 5 {
+            break
+        }
+        i = i + 1
+    }
+    i
+}
+
+pub fn unit_early(flag: Bool) -> Unit ! {Io} {
+    if flag {
+        return
+    }
+    ping()
+}
+";
+
+    let ast1 = parse_module("cf.sn", raw_src).map_err(|e| format!("parse1: {e:?}"))?;
+    let formatted = format_module(&ast1);
+    let ast2 = parse_module("cf.sn", &formatted).map_err(|e| format!("parse2: {e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+
+    let driver_c = r#"
+#include "cf_exec.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static uint32_t g_pings = 0u;
+void ping(void) { g_pings += 1u; }
+
+int main(void) {
+    if (sn_sum_even(10u) != 30u || sn_sum_even(0u) != 0u) {
+        fprintf(stderr, "sum_even\n"); return 1;
+    }
+    if (sn_find_threshold(20u, 25u) != 5u || sn_find_threshold(4u, 25u) != 4u) {
+        fprintf(stderr, "find_threshold\n"); return 2;
+    }
+    if (sn_count_until_break(20u) != 5u || sn_count_until_break(3u) != 3u) {
+        fprintf(stderr, "count_until_break\n"); return 3;
+    }
+    g_pings = 0u;
+    sn_unit_early(1u);
+    if (g_pings != 0u) { fprintf(stderr, "unit_early true\n"); return 4; }
+    sn_unit_early(0u);
+    if (g_pings != 1u) { fprintf(stderr, "unit_early false\n"); return 5; }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("cf_exec", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "cf_exec failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let bad_assign = "\
+pub fn bad(a: Secret<Bytes>, b: Secret<Bytes>) -> Unit ! {} {
+    let k = a
+    k = b
+}
+";
+    let Err(errs) = check_source("bad_secret_assign.sn", bad_assign) else {
+        return Err("expected SN_INV_01 error on secret reassignment".to_owned());
+    };
+    assert!(
+        errs.iter().any(|d| d.code == "SN_INV_01"),
+        "missing SN_INV_01 for secret reassignment: {errs:?}"
+    );
+    Ok(())
+}

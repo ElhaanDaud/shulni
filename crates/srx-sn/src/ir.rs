@@ -519,6 +519,79 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     });
                     next_val += 1;
                 }
+                Stmt::Assign { name, value, span } => {
+                    check_expr(
+                        value,
+                        &module.file,
+                        &f.name,
+                        &secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                    if secrets.contains(name) || expr_is_secret(value, &secrets) {
+                        errs.push(make_diag(
+                            "SN_INV_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            format!(
+                                "Reassigning or aliasing Secret<T> variable '{name}' is forbidden (SN-INV-01)."
+                            ),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    check_expr(
+                        cond,
+                        &module.file,
+                        &f.name,
+                        &secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                    let mut nested_secrets = secrets.clone();
+                    check_nested_stmts(
+                        body,
+                        &module.file,
+                        &f.name,
+                        &mut nested_secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                }
+                Stmt::Return { value, .. } => {
+                    if let Some(e) = value {
+                        check_expr(
+                            e,
+                            &module.file,
+                            &f.name,
+                            &secrets,
+                            active_locks,
+                            &extern_effects,
+                            &declared_map,
+                            &mut inferred,
+                            &mut callees,
+                            &mut subframe_unions,
+                            &mut errs,
+                        );
+                    }
+                }
                 Stmt::Expr(e) => {
                     if let Expr::Call { callee, .. } = e
                         && (callee == "unlock" || callee == "drop_guard")
@@ -695,6 +768,138 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
 
 fn span_of_expr(e: &Expr) -> Span {
     e.span()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_nested_stmts(
+    stmts: &[Stmt],
+    file: &str,
+    fn_name: &str,
+    secrets: &mut BTreeSet<String>,
+    active_locks: usize,
+    extern_effects: &BTreeMap<String, EffectSet>,
+    declared_map: &BTreeMap<String, EffectSet>,
+    inferred: &mut EffectSet,
+    callees: &mut Vec<String>,
+    subframe_unions: &mut Vec<(String, usize)>,
+    errs: &mut Vec<Diagnostic>,
+) {
+    for st in stmts {
+        match st {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let mut val_is_secret = ty.as_ref().is_some_and(Ty::contains_secret);
+                if expr_is_secret(value, secrets) {
+                    val_is_secret = true;
+                }
+                check_expr(
+                    value,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                if val_is_secret {
+                    secrets.insert(name.clone());
+                }
+            }
+            Stmt::Assign { name, value, span } => {
+                check_expr(
+                    value,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                if secrets.contains(name) || expr_is_secret(value, secrets) {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Reassigning or aliasing Secret<T> variable '{name}' is forbidden (SN-INV-01)."
+                        ),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                check_expr(
+                    cond,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                let mut loop_secrets = secrets.clone();
+                check_nested_stmts(
+                    body,
+                    file,
+                    fn_name,
+                    &mut loop_secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(e) = value {
+                    check_expr(
+                        e,
+                        file,
+                        fn_name,
+                        secrets,
+                        active_locks,
+                        extern_effects,
+                        declared_map,
+                        inferred,
+                        callees,
+                        subframe_unions,
+                        errs,
+                    );
+                }
+            }
+            Stmt::Expr(e) => {
+                check_expr(
+                    e,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -990,46 +1195,50 @@ fn check_expr(
                 subframe_unions,
                 errs,
             );
-            for st in then_body.iter().chain(else_body.iter()) {
-                let e = match st {
-                    Stmt::Let { value, .. } => value,
-                    Stmt::Expr(e) => e,
-                };
-                check_expr(
-                    e,
-                    file,
-                    fn_name,
-                    secrets,
-                    active_locks,
-                    extern_effects,
-                    declared_map,
-                    inferred,
-                    callees,
-                    subframe_unions,
-                    errs,
-                );
-            }
+            let mut then_secrets = secrets.clone();
+            check_nested_stmts(
+                then_body,
+                file,
+                fn_name,
+                &mut then_secrets,
+                active_locks,
+                extern_effects,
+                declared_map,
+                inferred,
+                callees,
+                subframe_unions,
+                errs,
+            );
+            let mut else_secrets = secrets.clone();
+            check_nested_stmts(
+                else_body,
+                file,
+                fn_name,
+                &mut else_secrets,
+                active_locks,
+                extern_effects,
+                declared_map,
+                inferred,
+                callees,
+                subframe_unions,
+                errs,
+            );
         }
         Expr::Loop { body, .. } => {
-            for st in body {
-                let e = match st {
-                    Stmt::Let { value, .. } => value,
-                    Stmt::Expr(e) => e,
-                };
-                check_expr(
-                    e,
-                    file,
-                    fn_name,
-                    secrets,
-                    active_locks,
-                    extern_effects,
-                    declared_map,
-                    inferred,
-                    callees,
-                    subframe_unions,
-                    errs,
-                );
-            }
+            let mut loop_secrets = secrets.clone();
+            check_nested_stmts(
+                body,
+                file,
+                fn_name,
+                &mut loop_secrets,
+                active_locks,
+                extern_effects,
+                declared_map,
+                inferred,
+                callees,
+                subframe_unions,
+                errs,
+            );
         }
         Expr::Match {
             scrutinee, arms, ..

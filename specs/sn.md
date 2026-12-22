@@ -273,3 +273,4 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `crates/srx-sn/src/guide.rs` syncs the `G15` stdlib index with live `sn-base` and `sn-sys` APIs while keeping `sn-base-crypto` within `260` tokens and the full index within `2,000` tokens.
 * `srx-sn` supports bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`) with shift traps (`>= 64`), `else if` chains, and binary-operator `SN-INV-01` checks.
 * `srx-sn` exposes `graph`, `budget`, and `fix-plan` JSON commands with `K-INV-12` secret scrubbing and `256 KiB` `RP2350` SRAM checks.
+* `srx-sn` supports `while`, `return`, `continue`, and local assignment statements, and rejects `Secret<T>` reassignment under `SN-INV-01`.

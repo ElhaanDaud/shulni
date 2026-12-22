@@ -71,6 +71,7 @@ struct FnLowerCtx<'a, 'b> {
     loop_depth: u32,
     loop_saw_break: bool,
     const_depth: u32,
+    ret_ty: IrTy,
 }
 
 /// Emits strict ISO C11 source, tracked `<crate>.h` header, and YAML source map.
@@ -509,6 +510,7 @@ fn emit_fn_impl(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
         loop_depth: 0,
         loop_saw_break: false,
         const_depth: 0,
+        ret_ty: f.ret_ty.clone(),
     };
 
     ctx.writeln(1, "(void)sn_trap;");
@@ -539,31 +541,21 @@ fn emit_fn_impl(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
         ctx.writeln(1, "}");
     }
 
+    let ends_with_return = matches!(f.body.last(), Some(Stmt::Return { .. }));
     let tail = ctx.lower_block_value(&f.body, 1, !matches!(f.ret_ty, IrTy::Unit));
-    match (&f.ret_ty, tail) {
-        (IrTy::Unit, _) => {}
-        (ret_ty, Some((val_expr, val_ty))) => {
-            if is_scalar_ty(ret_ty, &mod_ctx.structs) && is_scalar_ty(&val_ty, &mod_ctx.structs) {
-                let coerced = coerce_value(&val_expr, &val_ty, ret_ty, &mod_ctx.structs);
-                ctx.writeln(1, &format!("return {coerced};"));
-            } else if c_type_name(ret_ty, &mod_ctx.structs)
-                == c_type_name(&val_ty, &mod_ctx.structs)
-            {
-                ctx.writeln(1, &format!("return {val_expr};"));
-            } else {
+    if !ends_with_return {
+        match (&f.ret_ty, tail) {
+            (IrTy::Unit, _) => {}
+            (_, Some((val_expr, val_ty))) => {
+                ctx.emit_return_coerced(&val_expr, &val_ty, 1);
+            }
+            (ret_ty, None) => {
                 let cty = c_type_name(ret_ty, &mod_ctx.structs);
                 let z = zero_init_expr(ret_ty, &mod_ctx.structs);
                 let tmp = ctx.fresh_tmp();
                 ctx.writeln(1, &format!("{cty} {tmp} = {z};"));
                 ctx.writeln(1, &format!("return {tmp};"));
             }
-        }
-        (ret_ty, None) => {
-            let cty = c_type_name(ret_ty, &mod_ctx.structs);
-            let z = zero_init_expr(ret_ty, &mod_ctx.structs);
-            let tmp = ctx.fresh_tmp();
-            ctx.writeln(1, &format!("{cty} {tmp} = {z};"));
-            ctx.writeln(1, &format!("return {tmp};"));
         }
     }
 
@@ -693,6 +685,26 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         }
     }
 
+    fn emit_return_coerced(&mut self, val_expr: &str, val_ty: &IrTy, indent: usize) {
+        let ret_ty = self.ret_ty.clone();
+        if is_scalar_ty(&ret_ty, &self.mod_ctx.structs)
+            && is_scalar_ty(val_ty, &self.mod_ctx.structs)
+        {
+            let coerced = coerce_value(val_expr, val_ty, &ret_ty, &self.mod_ctx.structs);
+            self.writeln(indent, &format!("return {coerced};"));
+        } else if c_type_name(&ret_ty, &self.mod_ctx.structs)
+            == c_type_name(val_ty, &self.mod_ctx.structs)
+        {
+            self.writeln(indent, &format!("return {val_expr};"));
+        } else {
+            let cty = c_type_name(&ret_ty, &self.mod_ctx.structs);
+            let z = zero_init_expr(&ret_ty, &self.mod_ctx.structs);
+            let tmp = self.fresh_tmp();
+            self.writeln(indent, &format!("{cty} {tmp} = {z};"));
+            self.writeln(indent, &format!("return {tmp};"));
+        }
+    }
+
     fn infer_block_ty(&self, stmts: &[Stmt]) -> IrTy {
         match stmts.last() {
             Some(Stmt::Expr(e)) => self.infer_expr_ty(e),
@@ -761,6 +773,60 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         scope.insert(name.clone(), (cname, binding_ty));
                     }
                 }
+                Stmt::Assign { name, value, .. } => {
+                    let (val_expr, val_ty) = self.lower_expr(value, indent);
+                    if let Some((cname, binding_ty)) = self.lookup_var(name)
+                        && !matches!(binding_ty, IrTy::Unit)
+                    {
+                        if is_scalar_ty(&binding_ty, &self.mod_ctx.structs)
+                            && is_scalar_ty(&val_ty, &self.mod_ctx.structs)
+                        {
+                            let coerced = coerce_value(
+                                &val_expr,
+                                &val_ty,
+                                &binding_ty,
+                                &self.mod_ctx.structs,
+                            );
+                            self.writeln(indent, &format!("{cname} = {coerced};"));
+                        } else if c_type_name(&binding_ty, &self.mod_ctx.structs)
+                            == c_type_name(&val_ty, &self.mod_ctx.structs)
+                        {
+                            self.writeln(indent, &format!("{cname} = {val_expr};"));
+                        }
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.writeln(indent, "for (;;) {");
+                    self.scopes.push(BTreeMap::new());
+                    self.loop_depth += 1;
+                    let (cval, _) = self.lower_expr(cond, indent + 1);
+                    self.writeln(
+                        indent + 1,
+                        &format!("if ((uint64_t)({cval}) == 0u) {{ break; }}"),
+                    );
+                    let _ = self.lower_block_value(body, indent + 1, false);
+                    self.loop_depth -= 1;
+                    self.scopes.pop();
+                    self.writeln(indent, "}");
+                }
+                Stmt::Return { value, .. } => {
+                    if matches!(self.ret_ty, IrTy::Unit) {
+                        if let Some(e) = value {
+                            let _ = self.lower_expr(e, indent);
+                        }
+                        self.writeln(indent, "return;");
+                    } else if let Some(e) = value {
+                        let (val_expr, val_ty) = self.lower_expr(e, indent);
+                        self.emit_return_coerced(&val_expr, &val_ty, indent);
+                    } else {
+                        let ret_ty = self.ret_ty.clone();
+                        let cty = c_type_name(&ret_ty, &self.mod_ctx.structs);
+                        let z = zero_init_expr(&ret_ty, &self.mod_ctx.structs);
+                        let tmp = self.fresh_tmp();
+                        self.writeln(indent, &format!("{cty} {tmp} = {z};"));
+                        self.writeln(indent, &format!("return {tmp};"));
+                    }
+                }
                 Stmt::Expr(e) => {
                     let (val_expr, val_ty) = self.lower_expr(e, indent);
                     if is_tail && need_value && !matches!(val_ty, IrTy::Unit) {
@@ -791,6 +857,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 if name == "break" && self.loop_depth > 0 {
                     self.loop_saw_break = true;
                     self.writeln(indent, "break;");
+                    return ("0u".to_owned(), IrTy::Unit);
+                }
+                if name == "continue" && self.loop_depth > 0 {
+                    self.writeln(indent, "continue;");
                     return ("0u".to_owned(), IrTy::Unit);
                 }
                 if let Some(found) = self.lookup_var(name) {

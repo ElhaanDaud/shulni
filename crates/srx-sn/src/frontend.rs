@@ -268,6 +268,20 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    Assign {
+        name: String,
+        value: Expr,
+        span: Span,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
+    Return {
+        value: Option<Expr>,
+        span: Span,
+    },
     Expr(Expr),
 }
 
@@ -724,6 +738,10 @@ impl<'a> Parser<'a> {
         &self.toks[idx]
     }
 
+    fn peek_next(&self) -> Option<&Tok> {
+        self.toks.get(self.pos + 1)
+    }
+
     fn bump(&mut self) -> Tok {
         let tok = self.peek().clone();
         if self.pos < self.toks.len() {
@@ -1146,6 +1164,43 @@ impl<'a> Parser<'a> {
                     value,
                     span,
                 });
+            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "while") {
+                let span = self.peek().span;
+                self.bump();
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = false;
+                let cond_res = self.parse_expr(0);
+                self.allow_struct_lit = prev_allow;
+                let cond = cond_res?;
+                let (body, _) = self.parse_block()?;
+                stmts.push(Stmt::While { cond, body, span });
+            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "return") {
+                let span = self.peek().span;
+                self.bump();
+                let value = if matches!(
+                    self.peek().kind,
+                    TokKind::RBrace | TokKind::Semi | TokKind::Eof
+                ) {
+                    None
+                } else {
+                    Some(self.parse_expr(0)?)
+                };
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::Return { value, span });
+            } else if matches!(&self.peek().kind, TokKind::Ident(_))
+                && self
+                    .peek_next()
+                    .is_some_and(|t| matches!(t.kind, TokKind::Eq))
+            {
+                let (name, span) = self.expect_ident()?;
+                self.expect_tok(&TokKind::Eq)?;
+                let value = self.parse_expr(0)?;
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::Assign { name, value, span });
             } else {
                 let expr = self.parse_expr(0)?;
                 if matches!(self.peek().kind, TokKind::Semi) {
@@ -1590,6 +1645,31 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
                 out.push_str(" = ");
                 fmt_expr(value, out, indent);
                 out.push('\n');
+            }
+            Stmt::Assign { name, value, .. } => {
+                out.push_str(name);
+                out.push_str(" = ");
+                fmt_expr(value, out, indent);
+                out.push('\n');
+            }
+            Stmt::While { cond, body, .. } => {
+                out.push_str("while ");
+                fmt_expr(cond, out, indent);
+                out.push_str(" {\n");
+                fmt_stmts(body, out, indent + 1);
+                for _ in 0..indent {
+                    out.push_str("    ");
+                }
+                out.push_str("}\n");
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(e) = value {
+                    out.push_str("return ");
+                    fmt_expr(e, out, indent);
+                    out.push('\n');
+                } else {
+                    out.push_str("return\n");
+                }
             }
             Stmt::Expr(e) => {
                 fmt_expr(e, out, indent);

@@ -88,8 +88,9 @@ type_expr: "[" type_expr ";" INT "]"
 type_list: type_expr ("," type_expr)* ","?
 
 block: "{" stmt* expr? "}"
-stmt: let_stmt | while_stmt | return_stmt | expr_stmt
+stmt: let_stmt | assign_stmt | while_stmt | return_stmt | expr_stmt
 let_stmt: "let" IDENT (":" type_expr)? "=" expr
+assign_stmt: IDENT "=" expr
 while_stmt: "while" expr block
 return_stmt: "return" expr?
 expr_stmt: expr
