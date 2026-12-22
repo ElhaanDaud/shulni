@@ -17,14 +17,14 @@ pub fn render_compiler_pipeline_svg() -> &'static str {
     r#"<svg class="pipe-svg" viewBox="0 0 960 270" width="960" height="270" role="img" aria-label="Shulni four-stage compiler pipeline">
   <path class="pipe-wire pw-1" d="M196 105 H254" fill="none" stroke-width="2"/>
   <path class="pipe-pkt pp-accent pw-1" pathLength="100" d="M196 105 H254" fill="none" stroke-width="3"/>
-  <path class="pipe-wire pw-2" d="M466 80 H526" fill="none" stroke-width="2"/>
-  <path class="pipe-pkt pp-info pw-2" pathLength="100" d="M466 80 H526" fill="none" stroke-width="3"/>
-  <path class="pipe-wire pw-3" d="M466 135 H526" fill="none" stroke-width="2"/>
-  <path class="pipe-pkt pp-warn pw-3" pathLength="100" d="M466 135 H526" fill="none" stroke-width="3"/>
-  <path class="pipe-wire pw-4" d="M726 80 H774" fill="none" stroke-width="2"/>
-  <path class="pipe-pkt pp-ok pw-4" pathLength="100" d="M726 80 H774" fill="none" stroke-width="3"/>
-  <path class="pipe-wire pw-5" d="M726 175 H774" fill="none" stroke-width="2"/>
-  <path class="pipe-pkt pp-accent pw-5" pathLength="100" d="M726 175 H774" fill="none" stroke-width="3"/>
+  <path class="pipe-wire pw-2" d="M466 76 H526" fill="none" stroke-width="2"/>
+  <path class="pipe-pkt pp-info pw-2" pathLength="100" d="M466 76 H526" fill="none" stroke-width="3"/>
+  <path class="pipe-wire pw-3" d="M466 136 C496 136 496 188 526 188" fill="none" stroke-width="2"/>
+  <path class="pipe-pkt pp-warn pw-3" pathLength="100" d="M466 136 C496 136 496 188 526 188" fill="none" stroke-width="3"/>
+  <path class="pipe-wire pw-4" d="M726 76 H774" fill="none" stroke-width="2"/>
+  <path class="pipe-pkt pp-ok pw-4" pathLength="100" d="M726 76 H774" fill="none" stroke-width="3"/>
+  <path class="pipe-wire pw-5" d="M726 188 H774" fill="none" stroke-width="2"/>
+  <path class="pipe-pkt pp-accent pw-5" pathLength="100" d="M726 188 H774" fill="none" stroke-width="3"/>
 
   <g class="pipe-node pn-src">
     <rect x="20" y="52" width="176" height="106" rx="12"/>

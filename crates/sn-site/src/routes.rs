@@ -1,5 +1,5 @@
 use crate::cli::{CANONICAL_ORIGIN, SiteTarget};
-use crate::diagrams::{render_compiler_pipeline_svg, render_shulni_crest_svg};
+use crate::diagrams::render_compiler_pipeline_svg;
 use crate::drills::{Drill, render_drill_page};
 use crate::error::SiteError;
 use crate::highlight::highlight_code;
@@ -506,7 +506,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 
     format!(
         "<section class=\"hero-center\">\n\
-{}\
+<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni geometric mark\" width=\"76\" height=\"76\">\n\
 <div class=\"hero-pills\"><span class=\"eyebrow\">SHULNI (.SN) &middot; RIGHT WING OF SHARBH</span><span class=\"status-pill status-pill--warn\"><span class=\"beacon-dot\"></span>v{} &middot; Active Scaffold</span></div>\n\
 <h1 class=\"gradient-text\">Explicit effects, static memory, strict ISO C11.</h1>\n\
 <p class=\"lead\">A zero-dependency pure-Rust bootstrap compiler targeting constrained ARM SBCs, no-MMU RP2350 microcontrollers, and local 7B-14B coding models.</p>\n\
@@ -529,7 +529,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <div class=\"stage-pane stage-pane-1\">{blood_sn}</div>\
 <div class=\"stage-pane stage-pane-2\">{blood_sidecar}</div>\
 <div class=\"stage-pane stage-pane-3\">{blood_c11}</div>\
-<p class=\"muted\">Build-time verified snapshot compiled directly by <code>srx-sn</code> (read-only, 0 B JS).</p>\
+<p class=\"stage-note\">Build-time verified snapshot compiled directly by <code>srx-sn</code> (read-only, 0 B JS).</p>\
 </div></div>\n\
 </section>\n\
 <section class=\"telemetry-rail\"><div class=\"rail-grid\">\
@@ -586,7 +586,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <p><strong>A <code>pub fn</code> calls <code>io_emit()</code> (<code>! {{Io}}</code>) while declaring <code>! {{}}</code>. Result?</strong></p>\
 <input class=\"choice-input\" type=\"radio\" name=\"mp-ex\" id=\"mp-ex-ok\">\
 <input class=\"choice-input\" type=\"radio\" name=\"mp-ex\" id=\"mp-ex-bad\">\
-<div class=\"paddle-row paddle-row--3\">\
+<div class=\"paddle-row paddle-row--2\">\
 <label class=\"choice-label\" for=\"mp-ex-ok\">Rejected with EFF_LEAK</label>\
 <label class=\"choice-label\" for=\"mp-ex-bad\">Inferred silently</label>\
 </div>\
@@ -597,7 +597,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <p><strong>How do you compare two <code>Secret&lt;Bytes&gt;</code> tags safely?</strong></p>\
 <input class=\"choice-input\" type=\"radio\" name=\"mp-sec\" id=\"mp-sec-ok\">\
 <input class=\"choice-input\" type=\"radio\" name=\"mp-sec\" id=\"mp-sec-bad\">\
-<div class=\"paddle-row paddle-row--3\">\
+<div class=\"paddle-row paddle-row--2\">\
 <label class=\"choice-label\" for=\"mp-sec-ok\">ct_eq(a, b)</label>\
 <label class=\"choice-label\" for=\"mp-sec-bad\">a == b</label>\
 </div>\
@@ -608,7 +608,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <p><strong>Which exit code fires when an <code>@fn:k</code> edit-CAS handle is stale?</strong></p>\
 <input class=\"choice-input\" type=\"radio\" name=\"mp-cas\" id=\"mp-cas-ok\">\
 <input class=\"choice-input\" type=\"radio\" name=\"mp-cas\" id=\"mp-cas-bad\">\
-<div class=\"paddle-row paddle-row--3\">\
+<div class=\"paddle-row paddle-row--2\">\
 <label class=\"choice-label\" for=\"mp-cas-ok\">Exit code 2</label>\
 <label class=\"choice-label\" for=\"mp-cas-bad\">Exit code 0 (auto-merge)</label>\
 </div>\
@@ -625,13 +625,13 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <div class=\"card card--active\"><div><div class=\"eyebrow\">COMPILER &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">Zero-dependency pure-Rust bootstrap compiler and strict ISO C11 systems language.</p></div><span class=\"card-foot\">shulni.sharbh.dev</span></div>\
 </div>\n\
 </section>\n\
-<section class=\"section-head\"><div class=\"card\"><h2>Reproduce Locally</h2>\
+<section class=\"repro-section\"><div class=\"card\"><h2>Reproduce Locally</h2>\
 <p class=\"muted\">Verify the zero-dependency compiler workspace and this static site with Rust stable (no Node/npm required).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo test --workspace &amp;&amp; cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo .</span></span></code></pre></div>\
 </div></section>\n",
-        render_shulni_crest_svg(),
+        html_escape(&resolver.asset("brand/mark.svg")),
         html_escape(&data.version),
         resolver.href("/waves/"),
         icon("code"),
@@ -814,7 +814,8 @@ fn render_invariants_page(bundle: &WaveBundle, resolver: &UrlResolver) -> String
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Waves</a> / Invariant Proofs</p>\n\
 <div class=\"eyebrow\">{} BUILD-TIME NEGATIVE TESTS &middot; REAL srx-sn DIAGNOSTICS</div>\n\
 <h1>Negative-Invariant Rejection Gallery</h1>\n\
-<p class=\"lead\">Each snippet below fails closed inside <code>srx_sn</code> during website generation. If any check stops firing its expected code, the site build fails.</p>\n",
+<p class=\"lead\">Each snippet below fails closed inside <code>srx_sn</code> during website generation. If any check stops firing its expected code, the site build fails.</p>\n\
+<div class=\"stack\">\n",
         resolver.href("/"),
         resolver.href("/waves/"),
         icon("shield-alert"),
@@ -826,8 +827,8 @@ fn render_invariants_page(bundle: &WaveBundle, resolver: &UrlResolver) -> String
 <h2>{}</h2>\n\
 {}\
 {}\
-<p><strong>Compiler message:</strong> {}</p>\
-<p><strong>Fix:</strong> {}</p>\
+<p><strong>Compiler message:</strong> {}</p>\n\
+<p><strong>Fix:</strong> {}</p>\n\
 </article>\n",
             html_escape(&p.expected_code),
             html_escape(&p.gate_ref),
@@ -839,6 +840,7 @@ fn render_invariants_page(bundle: &WaveBundle, resolver: &UrlResolver) -> String
             html_escape(&p.remediation),
         ));
     }
+    s.push_str("</div>\n");
     s
 }
 
@@ -1222,8 +1224,9 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
             .get(*key)
             .map(|c| c.to_hex())
             .unwrap_or_default();
+        let cls = key.replace('_', "-");
         s.push_str(&format!(
-            "<tr><td><code>{key}</code></td><td><code>{var}</code></td><td><code>{d}</code></td><td><code>{l}</code></td><td>{role}</td></tr>\n"
+            "<tr><td><code>{key}</code></td><td><code>{var}</code></td><td><span class=\"swatch sw-dark-{cls}\" aria-hidden=\"true\"></span><code>{d}</code></td><td><span class=\"swatch sw-light-{cls}\" aria-hidden=\"true\"></span><code>{l}</code></td><td>{role}</td></tr>\n"
         ));
     }
     s.push_str("</tbody></table></div>\n<h2>Colorblind-Safe (CVD) Remap</h2>\n\
@@ -1250,8 +1253,9 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
             .get(key)
             .map(|c| c.to_hex())
             .unwrap_or_default();
+        let cls = key.replace('_', "-");
         s.push_str(&format!(
-            "<tr><td><code>{key}</code></td><td><code>{d}</code></td><td><code>{l}</code></td></tr>\n"
+            "<tr><td><code>{key}</code></td><td><span class=\"swatch sw-cvd-dark-{cls}\" aria-hidden=\"true\"></span><code>{d}</code></td><td><span class=\"swatch sw-cvd-light-{cls}\" aria-hidden=\"true\"></span><code>{l}</code></td></tr>\n"
         ));
     }
     s.push_str(
@@ -1259,6 +1263,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
     );
     for (file, label, cls) in [
         ("hero.jpg", "Shulni Hero", ""),
+        ("face.jpg", "Shulni Face Card", ""),
         ("trinity-banner.jpg", "Sharbh Trinity Banner", ""),
         ("social-banner.jpg", "Social Banner", ""),
         ("social-preview.png", "GitHub Social Preview", ""),

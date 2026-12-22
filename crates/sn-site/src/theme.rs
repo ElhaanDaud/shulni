@@ -265,6 +265,36 @@ pub fn emit_theme_css(theme: &ShulniTheme) -> String {
             panel.to_hex()
         ));
     }
+
+    // Dynamic color swatch classes for /brand/ (zero inline styles, zero hardcoded hex).
+    for (k, v) in &theme.dark.chrome {
+        let cls = k.replace('_', "-");
+        out.push_str(&format!(
+            ".sw-dark-{cls} {{ background: {}; }}\n",
+            v.to_hex()
+        ));
+    }
+    for (k, v) in &theme.light.chrome {
+        let cls = k.replace('_', "-");
+        out.push_str(&format!(
+            ".sw-light-{cls} {{ background: {}; }}\n",
+            v.to_hex()
+        ));
+    }
+    for (k, v) in &theme.dark.cvd {
+        let cls = k.replace('_', "-");
+        out.push_str(&format!(
+            ".sw-cvd-dark-{cls} {{ background: {}; }}\n",
+            v.to_hex()
+        ));
+    }
+    for (k, v) in &theme.light.cvd {
+        let cls = k.replace('_', "-");
+        out.push_str(&format!(
+            ".sw-cvd-light-{cls} {{ background: {}; }}\n",
+            v.to_hex()
+        ));
+    }
     out
 }
 

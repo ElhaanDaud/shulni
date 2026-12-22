@@ -547,6 +547,43 @@ fn render_image(
     format!("<span class=\"muted\">{}</span>", html_escape(alt))
 }
 
+fn render_image_sized(
+    url: &str,
+    alt: &str,
+    explicit_w: Option<u32>,
+    base_path: &str,
+    asset_versions: &BTreeMap<String, String>,
+    brand_dims: &BTreeMap<String, (u32, u32)>,
+) -> String {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("shields.io") || lower.starts_with("http://") || lower.starts_with("https://")
+    {
+        return format!("<span class=\"badge-pill\">{}</span>", html_escape(alt));
+    }
+    if let Some((file, local)) = rewrite_brand_asset(url, base_path, asset_versions) {
+        let (nat_w, nat_h) = brand_dims.get(&file).copied().unwrap_or((1280, 720));
+        let (w, h, cls) = match explicit_w {
+            Some(ew) if ew > 0 && ew <= nat_w => {
+                let scaled_h =
+                    ((u64::from(nat_h) * u64::from(ew)) / u64::from(nat_w.max(1))).max(1) as u32;
+                let c = if ew <= 128 {
+                    " class=\"md-icon-img\""
+                } else {
+                    ""
+                };
+                (ew, scaled_h, c)
+            }
+            _ => (nat_w, nat_h, ""),
+        };
+        return format!(
+            "<img{cls} src=\"{}\" alt=\"{}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\">",
+            html_escape(&local),
+            html_escape(alt)
+        );
+    }
+    format!("<span class=\"muted\">{}</span>", html_escape(alt))
+}
+
 fn sanitize_raw_html(
     raw: &str,
     base_path: &str,
@@ -554,6 +591,26 @@ fn sanitize_raw_html(
     brand_dims: &BTreeMap<String, (u32, u32)>,
 ) -> String {
     let trimmed = raw.trim();
+    if trimmed.contains('\n') {
+        return trimmed
+            .lines()
+            .map(|line| sanitize_raw_html_line(line, base_path, asset_versions, brand_dims))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    sanitize_raw_html_line(raw, base_path, asset_versions, brand_dims)
+}
+
+fn sanitize_raw_html_line(
+    raw: &str,
+    base_path: &str,
+    asset_versions: &BTreeMap<String, String>,
+    brand_dims: &BTreeMap<String, (u32, u32)>,
+) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
     if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
         return String::new();
     }
@@ -577,7 +634,16 @@ fn sanitize_raw_html(
     if lower.starts_with("<img ") && lower.ends_with('>') {
         if let Some(src) = extract_attr(trimmed, "src") {
             let alt = extract_attr(trimmed, "alt").unwrap_or_default();
-            return render_image(&src, &alt, base_path, asset_versions, brand_dims);
+            let explicit_w = extract_attr(trimmed, "width")
+                .and_then(|w| w.trim().trim_end_matches("px").parse::<u32>().ok());
+            return render_image_sized(
+                &src,
+                &alt,
+                explicit_w,
+                base_path,
+                asset_versions,
+                brand_dims,
+            );
         }
         return String::new();
     }
