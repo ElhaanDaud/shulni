@@ -1,0 +1,5 @@
+{
+  "hooks": {
+    "PreToolUse": [{"command": "cargo xtask hook pre-tool"}]
+  }
+}
