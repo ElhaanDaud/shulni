@@ -381,6 +381,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         .collect();
 
     let mut structs = Vec::new();
+    let mut struct_layouts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for s in &module.structs {
         let mut offset = 0usize;
         let mut max_align = 1usize;
@@ -400,8 +401,13 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                 ));
             }
             let ir_ty = IrTy::from_surface(&f.ty);
-            let align = ir_ty.align();
-            let size = ir_ty.byte_size();
+            let (size, align) = match &ir_ty {
+                IrTy::Named(n) => struct_layouts
+                    .get(n)
+                    .copied()
+                    .unwrap_or((ir_ty.byte_size(), ir_ty.align())),
+                _ => (ir_ty.byte_size(), ir_ty.align()),
+            };
             max_align = max_align.max(align);
             let rem = offset % align;
             if rem != 0 {
@@ -418,11 +424,13 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         if rem != 0 {
             offset += max_align - rem;
         }
+        let final_size = offset.max(1);
+        struct_layouts.insert(s.name.clone(), (final_size, max_align));
         structs.push(StructIr {
             is_pub: s.is_pub,
             name: s.name.clone(),
             fields,
-            size: offset.max(1),
+            size: final_size,
             align: max_align,
         });
     }
@@ -519,7 +527,13 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     });
                     next_val += 1;
                 }
-                Stmt::Assign { name, value, span } => {
+                Stmt::Assign {
+                    name,
+                    fields: _,
+                    op: _,
+                    value,
+                    span,
+                } => {
                     check_expr(
                         value,
                         &module.file,
@@ -810,7 +824,13 @@ fn check_nested_stmts(
                     secrets.insert(name.clone());
                 }
             }
-            Stmt::Assign { name, value, span } => {
+            Stmt::Assign {
+                name,
+                fields: _,
+                op: _,
+                value,
+                span,
+            } => {
                 check_expr(
                     value,
                     file,

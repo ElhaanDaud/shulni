@@ -161,8 +161,10 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
             emit_enum_def(en, &mut header);
         }
     }
+    let mut emitted_structs: BTreeMap<&str, &StructIr> = BTreeMap::new();
     for s in &module.structs {
-        emit_struct_header(s, &mut header);
+        emit_struct_header(s, &emitted_structs, &mut header);
+        emitted_structs.insert(s.name.as_str(), s);
     }
     for f in &module.functions {
         if f.is_pub {
@@ -419,10 +421,15 @@ fn emit_enum_def(en: &EnumIr, out: &mut String) {
     let _ = writeln!(out);
 }
 
-fn emit_struct_header(s: &StructIr, out: &mut String) {
+fn emit_struct_header(s: &StructIr, emitted_structs: &BTreeMap<&str, &StructIr>, out: &mut String) {
     let _ = writeln!(out, "typedef struct srx_{} {{", s.name);
     for field in &s.fields {
-        let _ = writeln!(out, "    {} {};", field.ty.c_name(), field.name);
+        let _ = writeln!(
+            out,
+            "    {} {};",
+            c_type_name(&field.ty, emitted_structs),
+            field.name
+        );
     }
     if s.fields.is_empty() {
         let _ = writeln!(out, "    uint8_t sn_pad;");
@@ -773,25 +780,126 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         scope.insert(name.clone(), (cname, binding_ty));
                     }
                 }
-                Stmt::Assign { name, value, .. } => {
+                Stmt::Assign {
+                    name,
+                    fields,
+                    op,
+                    value,
+                    ..
+                } => {
                     let (val_expr, val_ty) = self.lower_expr(value, indent);
-                    if let Some((cname, binding_ty)) = self.lookup_var(name)
-                        && !matches!(binding_ty, IrTy::Unit)
-                    {
-                        if is_scalar_ty(&binding_ty, &self.mod_ctx.structs)
-                            && is_scalar_ty(&val_ty, &self.mod_ctx.structs)
-                        {
-                            let coerced = coerce_value(
-                                &val_expr,
-                                &val_ty,
-                                &binding_ty,
-                                &self.mod_ctx.structs,
-                            );
-                            self.writeln(indent, &format!("{cname} = {coerced};"));
-                        } else if c_type_name(&binding_ty, &self.mod_ctx.structs)
-                            == c_type_name(&val_ty, &self.mod_ctx.structs)
-                        {
-                            self.writeln(indent, &format!("{cname} = {val_expr};"));
+                    if let Some((base_name, base_ty)) = self.lookup_var(name) {
+                        let mut lhs_expr = base_name;
+                        let mut target_ty = base_ty;
+                        for field in fields {
+                            lhs_expr.push('.');
+                            lhs_expr.push_str(field);
+                            target_ty = self.resolve_field_ty(&target_ty, field);
+                        }
+                        if !matches!(target_ty, IrTy::Unit) {
+                            match op.to_bin_op() {
+                                None => {
+                                    if is_scalar_ty(&target_ty, &self.mod_ctx.structs)
+                                        && is_scalar_ty(&val_ty, &self.mod_ctx.structs)
+                                    {
+                                        let coerced = coerce_value(
+                                            &val_expr,
+                                            &val_ty,
+                                            &target_ty,
+                                            &self.mod_ctx.structs,
+                                        );
+                                        self.writeln(indent, &format!("{lhs_expr} = {coerced};"));
+                                    } else if c_type_name(&target_ty, &self.mod_ctx.structs)
+                                        == c_type_name(&val_ty, &self.mod_ctx.structs)
+                                    {
+                                        self.writeln(indent, &format!("{lhs_expr} = {val_expr};"));
+                                    }
+                                }
+                                Some(bin_op) => {
+                                    let (res_expr, res_ty) = match bin_op {
+                                        BinOp::Add
+                                        | BinOp::Sub
+                                        | BinOp::Mul
+                                        | BinOp::Div
+                                        | BinOp::Rem => {
+                                            if !matches!(bin_op, BinOp::Rem)
+                                                && (is_float_ty(&target_ty) || is_float_ty(&val_ty))
+                                            {
+                                                let out_ty = if matches!(target_ty, IrTy::F64)
+                                                    || matches!(val_ty, IrTy::F64)
+                                                {
+                                                    IrTy::F64
+                                                } else {
+                                                    IrTy::F32
+                                                };
+                                                let cty = out_ty.c_name();
+                                                let sym = bin_op.as_str();
+                                                let tmp = self.fresh_tmp();
+                                                self.writeln(
+                                                    indent,
+                                                    &format!(
+                                                        "{cty} {tmp} = ({cty})(({cty})({lhs_expr}) {sym} ({cty})({val_expr}));"
+                                                    ),
+                                                );
+                                                (tmp, out_ty)
+                                            } else {
+                                                let helper = match bin_op {
+                                                    BinOp::Add => "sn_wrap_add_u64",
+                                                    BinOp::Sub => "sn_wrap_sub_u64",
+                                                    BinOp::Mul => "sn_wrap_mul_u64",
+                                                    BinOp::Div => "sn_div_u64",
+                                                    BinOp::Rem => "sn_rem_u64",
+                                                    _ => "sn_wrap_add_u64",
+                                                };
+                                                let tmp = self.fresh_tmp();
+                                                self.writeln(
+                                                    indent,
+                                                    &format!(
+                                                        "uint64_t {tmp} = {helper}((uint64_t)({lhs_expr}), (uint64_t)({val_expr}));"
+                                                    ),
+                                                );
+                                                (tmp, IrTy::U64)
+                                            }
+                                        }
+                                        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                                            let sym = bin_op.as_str();
+                                            let tmp = self.fresh_tmp();
+                                            self.writeln(
+                                                indent,
+                                                &format!(
+                                                    "uint64_t {tmp} = (uint64_t)((uint64_t)({lhs_expr}) {sym} (uint64_t)({val_expr}));"
+                                                ),
+                                            );
+                                            (tmp, IrTy::U64)
+                                        }
+                                        BinOp::Shl | BinOp::Shr => {
+                                            let helper = if matches!(bin_op, BinOp::Shl) {
+                                                "sn_shl_u64"
+                                            } else {
+                                                "sn_shr_u64"
+                                            };
+                                            let tmp = self.fresh_tmp();
+                                            self.writeln(
+                                                indent,
+                                                &format!(
+                                                    "uint64_t {tmp} = {helper}((uint64_t)({lhs_expr}), (uint64_t)({val_expr}));"
+                                                ),
+                                            );
+                                            (tmp, IrTy::U64)
+                                        }
+                                        _ => (val_expr, val_ty),
+                                    };
+                                    if is_scalar_ty(&target_ty, &self.mod_ctx.structs) {
+                                        let coerced = coerce_value(
+                                            &res_expr,
+                                            &res_ty,
+                                            &target_ty,
+                                            &self.mod_ctx.structs,
+                                        );
+                                        self.writeln(indent, &format!("{lhs_expr} = {coerced};"));
+                                    }
+                                }
+                            }
                         }
                     }
                 }

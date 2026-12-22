@@ -2540,3 +2540,166 @@ pub fn bad(a: Secret<Bytes>, b: Secret<Bytes>) -> Unit ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn nested_generics_compound_assign_and_field_mutation_under_ubsan() -> Result<(), String> {
+    let raw_src = "\
+struct Inner {
+    x: U32,
+    tag: U8,
+}
+
+struct Outer {
+    count: U64,
+    inner: Inner,
+    port: U16,
+}
+
+pub fn nested_ty_smoke(a: Option<Result<U64, U32>>, b: Wrap<Wrap<Wrap<U8>>>) -> U64 ! {} {
+    let keep_a = a
+    let keep_b = b
+    42
+}
+
+pub fn compound_ops(seed: U64) -> U64 ! {} {
+    let acc = seed
+    acc += 10
+    acc -= 2
+    acc *= 3
+    acc /= 2
+    acc %= 100
+    acc |= 5
+    acc &= 127
+    acc ^= 3
+    acc <<= 2
+    acc >>= 1
+    acc
+}
+
+pub fn mutate_nested(base: U64) -> U64 ! {} {
+    let st = Outer {
+        count: base,
+        inner: Inner { x: 7, tag: 1 },
+        port: 80,
+    }
+    st.count += 4
+    st.inner.x ^= 3
+    st.inner.tag |= 4
+    st.port <<= 2
+    st.count + st.inner.x + st.inner.tag + st.port
+}
+
+pub fn shift_assign_trap(v: U64, sh: U64) -> U64 ! {} {
+    let cur = v
+    cur <<= sh
+    cur
+}
+";
+
+    let ast1 = parse_module("gen_assign.sn", raw_src).map_err(|e| format!("parse1: {e:?}"))?;
+    let formatted = format_module(&ast1);
+    let ast2 = parse_module("gen_assign.sn", &formatted).map_err(|e| format!("parse2: {e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+    assert!(
+        formatted.contains("Option<Result<U64, U32>>")
+            && formatted.contains("Wrap<Wrap<Wrap<U8>>>")
+            && formatted.contains("st.inner.x ^= 3"),
+        "unexpected formatted output:\n{formatted}"
+    );
+
+    let driver_c = r#"
+#include "gen_assign_exec.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int main(int argc, char **argv) {
+    uint64_t expected_compound = ((((((((((12ull + 10ull) - 2ull) * 3ull) / 2ull) % 100ull) | 5ull) & 127ull) ^ 3ull) << 2u) >> 1u);
+    uint64_t expected_nested = (10ull + 4ull) + (7ull ^ 3ull) + (1ull | 4ull) + (80ull << 2u);
+    if (argc > 1 && argv[1][0] == 't') {
+        (void)sn_shift_assign_trap(1u, 64u);
+        return 0;
+    }
+    if (sn_compound_ops(12u) != expected_compound) {
+        fprintf(stderr, "compound_ops mismatch\n");
+        return 1;
+    }
+    if (sn_mutate_nested(10u) != expected_nested) {
+        fprintf(stderr, "mutate_nested mismatch\n");
+        return 2;
+    }
+    if (sn_shift_assign_trap(3u, 4u) != 48u) {
+        fprintf(stderr, "shift_assign_trap valid mismatch\n");
+        return 3;
+    }
+    return 0;
+}
+"#;
+    let dir = temp_dir("gen-assign-ubsan");
+    let module = check_source("gen_assign.sn", &formatted).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "gen_assign_exec").map_err(|e| format!("{e:?}"))?;
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "gen_assign_exec")?;
+    let driver_path = dir.join("driver.c");
+    fs::write(&driver_path, driver_c).map_err(|e| format!("write driver.c: {e}"))?;
+    let tc = C11Toolchain::detect();
+    let bin = dir.join(format!("gen_assign_exec{}", std::env::consts::EXE_SUFFIX));
+    let c_path = out_dir.join("gen_assign_exec.c");
+    tc.compile_and_link(
+        &dir,
+        &abi_dir,
+        &[&c_path, &driver_path],
+        &bin,
+        false,
+        false,
+        SanMode::Ubsan,
+    )?;
+
+    let ok_run = Command::new(&bin)
+        .output()
+        .map_err(|e| format!("run gen_assign_exec: {e}"))?;
+    assert!(
+        ok_run.status.success(),
+        "gen_assign_exec failed ({:?}): {}",
+        ok_run.status.code(),
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+    let trap_run = Command::new(&bin)
+        .arg("t")
+        .output()
+        .map_err(|e| format!("run gen_assign_exec trap: {e}"))?;
+    assert!(
+        !trap_run.status.success(),
+        "expected shift-assign <<= 64 to trigger sn_trap"
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    for (label, bad_src) in [
+        (
+            "compound_secret",
+            "pub fn f(s: Secret<U64>) -> Unit ! {} {\n    s += 1\n}\n",
+        ),
+        (
+            "field_secret",
+            "pub fn f(s: Secret<U64>) -> Unit ! {} {\n    s.x = 1\n}\n",
+        ),
+        (
+            "assign_secret_to_local",
+            "pub fn f(s: Secret<U64>) -> Unit ! {} {\n    let out = 0\n    out = s\n}\n",
+        ),
+        (
+            "assign_secret_to_field",
+            "struct Box { x: U64 }\npub fn f(s: Secret<U64>) -> Unit ! {} {\n    let p = Box { x: 0 }\n    p.x = s\n}\n",
+        ),
+    ] {
+        let Err(errs) = check_source(label, bad_src) else {
+            return Err(format!("expected SN_INV_01 error on {label}"));
+        };
+        assert!(
+            errs.iter().any(|d| d.code == "SN_INV_01"),
+            "missing SN_INV_01 on {label}: {errs:?}"
+        );
+    }
+    Ok(())
+}

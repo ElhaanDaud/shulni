@@ -259,6 +259,56 @@ impl UnOp {
     }
 }
 
+/// Assignment operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssignOp {
+    Assign,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+impl AssignOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Assign => "=",
+            Self::Add => "+=",
+            Self::Sub => "-=",
+            Self::Mul => "*=",
+            Self::Div => "/=",
+            Self::Rem => "%=",
+            Self::BitAnd => "&=",
+            Self::BitOr => "|=",
+            Self::BitXor => "^=",
+            Self::Shl => "<<=",
+            Self::Shr => ">>=",
+        }
+    }
+
+    pub fn to_bin_op(self) -> Option<BinOp> {
+        match self {
+            Self::Assign => None,
+            Self::Add => Some(BinOp::Add),
+            Self::Sub => Some(BinOp::Sub),
+            Self::Mul => Some(BinOp::Mul),
+            Self::Div => Some(BinOp::Div),
+            Self::Rem => Some(BinOp::Rem),
+            Self::BitAnd => Some(BinOp::BitAnd),
+            Self::BitOr => Some(BinOp::BitOr),
+            Self::BitXor => Some(BinOp::BitXor),
+            Self::Shl => Some(BinOp::Shl),
+            Self::Shr => Some(BinOp::Shr),
+        }
+    }
+}
+
 /// Surface statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
@@ -270,6 +320,8 @@ pub enum Stmt {
     },
     Assign {
         name: String,
+        fields: Vec<String>,
+        op: AssignOp,
         value: Expr,
         span: Span,
     },
@@ -456,6 +508,16 @@ enum TokKind {
     Arrow,
     FatArrow,
     Eq,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     EqEq,
     Ne,
     Lt,
@@ -524,6 +586,22 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
         } else {
             '\0'
         };
+        let next2 = if i + 2 < bytes.len() {
+            bytes[i + 2] as char
+        } else {
+            '\0'
+        };
+        let three = match (ch, next, next2) {
+            ('<', '<', '=') => Some(TokKind::ShlEq),
+            ('>', '>', '=') => Some(TokKind::ShrEq),
+            _ => None,
+        };
+        if let Some(kind) = three {
+            out.push(Tok { kind, span });
+            i += 3;
+            col += 3;
+            continue;
+        }
         let two = match (ch, next) {
             ('-', '>') => Some(TokKind::Arrow),
             ('=', '>') => Some(TokKind::FatArrow),
@@ -531,6 +609,14 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             ('!', '=') => Some(TokKind::Ne),
             ('<', '=') => Some(TokKind::Le),
             ('>', '=') => Some(TokKind::Ge),
+            ('+', '=') => Some(TokKind::PlusEq),
+            ('-', '=') => Some(TokKind::MinusEq),
+            ('*', '=') => Some(TokKind::StarEq),
+            ('/', '=') => Some(TokKind::SlashEq),
+            ('%', '=') => Some(TokKind::PercentEq),
+            ('&', '=') => Some(TokKind::AmpEq),
+            ('|', '=') => Some(TokKind::PipeEq),
+            ('^', '=') => Some(TokKind::CaretEq),
             ('<', '<') => Some(TokKind::Shl),
             ('>', '>') => Some(TokKind::Shr),
             ('&', '&') => Some(TokKind::AndAnd),
@@ -738,8 +824,75 @@ impl<'a> Parser<'a> {
         &self.toks[idx]
     }
 
-    fn peek_next(&self) -> Option<&Tok> {
-        self.toks.get(self.pos + 1)
+    fn expect_ty_gt(&mut self) -> Result<(), Diagnostic> {
+        let idx = self.pos.min(self.toks.len().saturating_sub(1));
+        if matches!(self.toks[idx].kind, TokKind::Gt) {
+            self.bump();
+            Ok(())
+        } else if matches!(self.toks[idx].kind, TokKind::Shr) {
+            self.toks[idx].kind = TokKind::Gt;
+            self.toks[idx].span.col = self.toks[idx].span.col.saturating_add(1);
+            Ok(())
+        } else {
+            let tok = self.toks[idx].clone();
+            Err(diag(
+                "SYN_EXPECTED",
+                self.file,
+                tok.span,
+                "",
+                &format!("Expected {:?}, found {:?}.", TokKind::Gt, tok.kind),
+                FixKind::Mechanical,
+            ))
+        }
+    }
+
+    fn assign_op_of(kind: &TokKind) -> Option<AssignOp> {
+        match kind {
+            TokKind::Eq => Some(AssignOp::Assign),
+            TokKind::PlusEq => Some(AssignOp::Add),
+            TokKind::MinusEq => Some(AssignOp::Sub),
+            TokKind::StarEq => Some(AssignOp::Mul),
+            TokKind::SlashEq => Some(AssignOp::Div),
+            TokKind::PercentEq => Some(AssignOp::Rem),
+            TokKind::AmpEq => Some(AssignOp::BitAnd),
+            TokKind::PipeEq => Some(AssignOp::BitOr),
+            TokKind::CaretEq => Some(AssignOp::BitXor),
+            TokKind::ShlEq => Some(AssignOp::Shl),
+            TokKind::ShrEq => Some(AssignOp::Shr),
+            _ => None,
+        }
+    }
+
+    fn match_assign_prefix(&self) -> Option<(usize, AssignOp)> {
+        let first = self.toks.get(self.pos)?;
+        let TokKind::Ident(name) = &first.kind else {
+            return None;
+        };
+        if matches!(
+            name.as_str(),
+            "let"
+                | "while"
+                | "return"
+                | "if"
+                | "match"
+                | "loop"
+                | "break"
+                | "continue"
+                | "true"
+                | "false"
+        ) {
+            return None;
+        }
+        let mut cursor = self.pos + 1;
+        while let (Some(dot), Some(field)) = (self.toks.get(cursor), self.toks.get(cursor + 1)) {
+            if matches!(dot.kind, TokKind::Dot) && matches!(field.kind, TokKind::Ident(_)) {
+                cursor += 2;
+            } else {
+                break;
+            }
+        }
+        let op = Self::assign_op_of(&self.toks.get(cursor)?.kind)?;
+        Some((cursor, op))
     }
 
     fn bump(&mut self) -> Tok {
@@ -927,14 +1080,14 @@ impl<'a> Parser<'a> {
         if matches!(self.peek().kind, TokKind::Lt) {
             self.bump();
             let mut args = Vec::new();
-            while !matches!(self.peek().kind, TokKind::Gt | TokKind::Eof) {
+            while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
                 args.push(self.parse_ty()?);
                 if !matches!(self.peek().kind, TokKind::Comma) {
                     break;
                 }
                 self.bump();
             }
-            self.expect_tok(&TokKind::Gt)?;
+            self.expect_ty_gt()?;
             Ok(Ty::Generic(name, args))
         } else {
             Ok(Ty::Named(name))
@@ -1189,18 +1342,26 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
                 stmts.push(Stmt::Return { value, span });
-            } else if matches!(&self.peek().kind, TokKind::Ident(_))
-                && self
-                    .peek_next()
-                    .is_some_and(|t| matches!(t.kind, TokKind::Eq))
-            {
+            } else if let Some((op_idx, op)) = self.match_assign_prefix() {
                 let (name, span) = self.expect_ident()?;
-                self.expect_tok(&TokKind::Eq)?;
+                let mut fields = Vec::new();
+                while self.pos < op_idx {
+                    self.expect_tok(&TokKind::Dot)?;
+                    let (field, _) = self.expect_ident()?;
+                    fields.push(field);
+                }
+                self.bump();
                 let value = self.parse_expr(0)?;
                 if matches!(self.peek().kind, TokKind::Semi) {
                     self.bump();
                 }
-                stmts.push(Stmt::Assign { name, value, span });
+                stmts.push(Stmt::Assign {
+                    name,
+                    fields,
+                    op,
+                    value,
+                    span,
+                });
             } else {
                 let expr = self.parse_expr(0)?;
                 if matches!(self.peek().kind, TokKind::Semi) {
@@ -1646,9 +1807,21 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
                 fmt_expr(value, out, indent);
                 out.push('\n');
             }
-            Stmt::Assign { name, value, .. } => {
+            Stmt::Assign {
+                name,
+                fields,
+                op,
+                value,
+                ..
+            } => {
                 out.push_str(name);
-                out.push_str(" = ");
+                for field in fields {
+                    out.push('.');
+                    out.push_str(field);
+                }
+                out.push(' ');
+                out.push_str(op.as_str());
+                out.push(' ');
                 fmt_expr(value, out, indent);
                 out.push('\n');
             }
