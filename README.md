@@ -81,7 +81,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `crates/sn-base` | `#![no_std]`, zero-alloc | Core stdlib (`ArenaSlice`, `FrameArena`, `BufLease`, `SlabPool`), checked math, and `SN-INV-01` PQC trait surface. |
 | `crates/sn-sys` | `#![no_std]`, zero-alloc | System runtime primitives (`RCT`/`APT` entropy monitor, tickless `G12` reactor, `BlockFfi` pools, and bounded `SPSC` ring). |
-| `crates/srx-sn` | Pure Rust `std` | Stage 1 bootstrap compiler (`fmt`, `check`, `emit-c11`, `cas-index`, `cas-patch`, `map-trap`, `stdlib-index`, `grammar-ebnf`) and Wave 0-4 artifacts. |
+| `crates/srx-sn` | Pure Rust `std` | Stage 1 bootstrap compiler (`fmt`, `check`, `emit-c11`, `cas-index`, `cas-patch`, `map-trap`, `stdlib-index`, `grammar-ebnf`, `graph`, `budget`, `fix-plan`) and Wave 0-4 artifacts. |
 | `crates/sn-site` | Excluded standalone | Pure-Rust static site generator (`0 B JS`, `0 B WASM`) for `shulni.sharbh.dev` and the GitHub Pages mirror. |
 
 ### Key Boundaries
