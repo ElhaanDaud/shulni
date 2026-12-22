@@ -1,12 +1,15 @@
 # Shulni Specifications
 
-* **Author:** Sarvex ☠ Jatasra
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
 * **Status:** Active
 * **Standard:** ASD-STE100 Issue 9
 
-This directory stores normative specifications for the lexer, parser, type checker, effect system, proof bridge, and formatter.
+This directory stores normative specifications for the Shulni compiler, memory model, ABI seams, and backend targets.
 
 | Specification | Status | Contents |
 | :--- | :--- | :--- |
 | [sn.md](./sn.md) | Normative | `srx-sn` manifest, grammar subset, typed SSA IR, ISO C11 lowering, and `edit-CAS` protocol. |
+| [memory.md](./memory.md) | Normative (`v0.2.0` check) | 3-Stratum Zero-Lifetime Memory Model (arenas, non-storable borrows, `Handle<T>`). |
+| [abi.md](./abi.md) | Normative (`G16` active) | `ModuleSeam` (`abi/*.h`, `SRX_ABI_VERSION`) and coarse `FoundationBridge` rules. |
+| [wasm.md](./wasm.md) | Planned (`v0.3.0`) | `Backend Tier 2` (`wasm32`/`WASI 0.3`) and `G10` differential fuzz contract. |

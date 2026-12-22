@@ -1,0 +1,55 @@
+# Shulni Standardized Iconography Specification
+
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Version:** `0.0.1`
+* **Status:** Active Standard
+* **Standard:** ASD-STE100 Issue 9
+* **References:** [Design System](./DESIGN.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Vision](../design/vision.md)
+
+This document defines the canonical visual grammar for **Shulni (`sn` / `.sn`)**, the Right Wing (*Dakshinacara*) of the Sharbh Trinity. *Shulini* refers to the classical Sanskrit iconography; **Shulni** names the language, repository, CLI, and brand.
+
+## 1. Classical *Ugra-Shulini* Visual Canon
+
+In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola bronzes), **Shulini** wields the trident (*Trishula*) and forms one wing of **Sharabheshwara**. In the Sharbh Trinity, Shulni embodies strict order, static verification, and clear invariants before execution.
+
+| Element | Visual Specification | Engineering Meaning |
+| :--- | :--- | :--- |
+| **Emerald feathered eagle wings** | Broad emerald-green feathered wings on Shulni and four companions. | Parallel verified compilation and fast `Tier 0` checks. |
+| **Viewer-left silver crescent moon** | Upright glowing silver-white crescent moon anchored on the helmet-crown (`Kirita-Mukuta`). | Converging verification (left `Shulni`, center `Sharbh`, right `Prangri`). |
+| **Hooded neck cobra (`Naga`)** | Dark hooded cobra coiled around the neck and shoulders. | Guarded trust boundaries and fail-closed `SN-INV-01` secret opacity. |
+| **Eight radial arms (`Ashtabhuja`)** | Four muscular arms per side (`8` hands total) holding distinct arsenals including the `Trishula`. | Simultaneous enforcement across types, effects, regions, ABI, and PQC. |
+| **Single `Rudraksha` & crimson V-flap** | Single-strand `Rudraksha` garland, zero side cloth, shattered sandstone canyon & `Jvala-Mala` hellfire. | Minimal, zero-bloat runtime discipline (no GC, no hidden heap). |
+
+## 2. Hard Prohibitions
+
+* Do not add animal mounts, lions, tigers, or chariots to Trinity v2 Shulni hero artwork.
+* Do not add side cloth or hip-wrapping panels to the crimson front V-flap.
+* Do not place text, logos, watermarks, or UI badges inside raster artwork.
+* Do not rotate the crescent moon downward or sideways on the primary mark.
+* Do not copy, trace, or redistribute third-party copyrighted artwork.
+
+## 3. Official Brand Asset Suite (`brand/assets/`)
+
+| Asset | Format & Ratio | Role & Clear-Space Rule |
+| :--- | :--- | :--- |
+| `./assets/hero.jpg` | JPEG, `16:9` | Official Shulni hero banner. Full container width, dark frame only. |
+| `./assets/face.jpg` | JPEG, `3:4` | Dark-oil close-up face card portrait. Centered portrait card. |
+| `./assets/trinity-banner.jpg` | JPEG, `16:9` | Sharbh Trinity banner (`Shulni` viewer-left, `Sharbh` center, `Prangri` viewer-right). |
+| `./assets/social-banner.jpg` | JPEG, `16:9` | Social and OpenGraph banner (`1200×630` safe crop). |
+| `./assets/social-preview.png` | PNG, `1280×640` | GitHub repository social preview card. |
+| `./assets/emblem.jpg` | JPEG, `1:1` | Detailed crest artwork (`96–160 px` with `20%` margin). |
+| `./assets/icon.jpg` | JPEG, `1:1` | App icon (`16`, `32`, `64`, `128`, `512 px`). |
+| `./assets/mark.svg` | SVG, `256×256` | Geometric mark: left emerald wing blades, right-biased Trishula, upright crescent moon. |
+| `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (`20%` clear space, no glow `< 24 px`). |
+
+Platform-sized exports live in [brand/social/README.md](./social/README.md). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
+
+## 4. Diagnostic CLI Glyphs and Text Markers
+
+| Marker | Color Token | Meaning |
+| :--- | :--- | :--- |
+| `[PASS]` | `emblem_pass_seal` (`#4ADE80`) | `srx-sn check`, `fmt --check`, or gate verification passed. |
+| `[ERR]` | `status_fail` (`#F87171`) | Syntax, type, effect (`EFF_LEAK`), or `G11`/`G12` invariant failure. |
+| `[STALE]` | `status_warn` (`#FDE68A`) | Stale `@fn:k` `edit-CAS` lease or `K > 4` batch rejection (exit `2`). |
+| `[PQC-SEAL]` | `emblem_primary` (`#059669`) | `SN-INV-01` affine `Secret<T>` check or external `-fno-lto` archive verified. |
+| `[HOLD]` | `status_info` (`#9589F9`) | Human approval required (`signature_widening`, `capability_change`, `pqc_unsafe`). |

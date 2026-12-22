@@ -1,0 +1,45 @@
+# Shulni Dual-Register Brand Token Manifest (schema_version = 1).
+# Keep brand/themes/shulni.toml strictly flat TOML 1.0 and byte-identical to Sharbh.
+
+[meta]
+schema_version = 1
+version = "0.0.1"
+pillar = "shulni"
+code = "sn"
+wing = "right-dakshinacara"
+ui_theme_file = "brand/themes/shulni.toml"
+default_dark = "shulni-dark"
+default_light = "shulni-light"
+
+[emblem]
+emerald_wing = "#059669"
+emerald_wing_bright = "#4ADE80"
+silver_crescent = "#F8FAFC"
+trishula_steel = "#94A3B8"
+obsidian_frame = "#0D1117"
+
+[editorial_summary]
+dark_canvas = "#1A101E"
+dark_accent = "#F44F38"
+dark_info = "#9589F9"
+light_canvas = "#F8EDFB"
+light_accent = "#A0004D"
+light_info = "#562CA8"
+
+[diagnostics]
+pass_marker = "[PASS]"
+err_marker = "[ERR]"
+stale_marker = "[STALE]"
+pqc_marker = "[PQC-SEAL]"
+hold_marker = "[HOLD]"
+
+[motion]
+fast_ms = 120
+normal_ms = 200
+reduced_motion_ms = 0
+max_flash_hz = 3
+
+[accessibility]
+text_contrast_floor = 4.5
+graphics_contrast_floor = 3.0
+min_delta_e_ok = 0.12
