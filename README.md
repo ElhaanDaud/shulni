@@ -32,8 +32,9 @@
 </p>
 
 <p align="center">
-  <img src="./brand/assets/social-preview.png" alt="Shulni — Systems and AI-native programming language lowering typed SSA IR to strict ISO C11 for 512 MiB ARM SBCs and RP2350 MCUs" width="100%" />
+  <img src="./brand/assets/demo.gif" alt="Animated srx-sn compiler demo checking probes/rp2350/main.sn, verifying the 112-byte RP2350 SRAM budget, and emitting strict ISO C11" width="100%" />
 </p>
+<p align="center"><sub>Live <code>srx-sn</code> compiler session on <code>probes/rp2350/main.sn</code> — Tier 0 check, RP2350 SRAM budget, and strict ISO C11 lowering.</sub></p>
 
 > **In one line:** One clean-room, pure-Rust compiler that turns explicit-effect `.sn` modules into strict ISO C11 for `512 MiB` SBCs, `520 KiB` SRAM MCUs, and local `7B`–`14B` coding agents.
 

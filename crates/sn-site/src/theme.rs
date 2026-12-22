@@ -500,7 +500,7 @@ pub fn write_theme_and_assets(
                 let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                     matches!(
                         e.to_ascii_lowercase().as_str(),
-                        "svg" | "png" | "jpg" | "jpeg" | "webp"
+                        "svg" | "png" | "jpg" | "jpeg" | "webp" | "gif"
                     )
                 });
                 if ext_ok {
@@ -579,7 +579,7 @@ fn collect_html_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), SiteErro
     Ok(())
 }
 
-/// Inspects real pixel dimensions from PNG, JPEG, or SVG file bytes.
+/// Inspects real pixel dimensions from PNG, JPEG, GIF, or SVG file bytes.
 pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     let bytes = fs::read(path).ok()?;
     let ext = path
@@ -589,9 +589,19 @@ pub fn read_image_dimensions(path: &Path) -> Option<(u32, u32)> {
     match ext.as_str() {
         "png" => parse_png_dims(&bytes),
         "jpg" | "jpeg" => parse_jpeg_dims(&bytes),
+        "gif" => parse_gif_dims(&bytes),
         "svg" => parse_svg_dims(&bytes),
         _ => None,
     }
+}
+
+fn parse_gif_dims(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 10 || (&b[0..6] != b"GIF87a" && &b[0..6] != b"GIF89a") {
+        return None;
+    }
+    let w = u32::from(u16::from_le_bytes([b[6], b[7]]));
+    let h = u32::from(u16::from_le_bytes([b[8], b[9]]));
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 fn parse_png_dims(b: &[u8]) -> Option<(u32, u32)> {
