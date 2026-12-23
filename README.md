@@ -8,7 +8,7 @@
 
 <!-- srx:sync:start:one_liner -->
 <p align="center">
-  <strong>Declare every effect. Compile to strict ISO C11.</strong><br />
+  <strong>Explicit systems code with zero hidden state.</strong><br />
   Shulni (.sn) replaces lifetimes and macros with lexical arenas and explicit effects. The compiler emits strict ISO C11 and WASI 0.3 with opaque secrets, contracts, and atomic function patches.
 </p>
 <!-- srx:sync:end:one_liner -->

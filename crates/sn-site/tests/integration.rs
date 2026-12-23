@@ -95,12 +95,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html missing cache-busted og:image URL"
     );
     assert!(
-        home_html
-            .contains("<title>Shulni: Declare every effect. Compile to strict ISO C11.</title>"),
+        home_html.contains("<title>Shulni (.sn) — Explicit Systems and UI Language</title>"),
         "index.html missing exact canonical <title>"
     );
     assert!(
-        home_html.contains("Declare every effect. Compile to strict ISO C11."),
+        home_html.contains("Explicit systems code with zero hidden state."),
         "index.html missing canonical hero H1"
     );
     assert!(
