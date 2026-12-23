@@ -255,3 +255,242 @@ fn verifies_shulni_depot_manifest_pins_and_rejects_drift() {
         Err(DepotPolicyError::UnpinnedOrUnknownDigest(_))
     ));
 }
+
+#[test]
+fn cli_pkg_commands_resolve_verify_and_reject_tampered_depot() -> Result<(), String> {
+    use std::fs;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root =
+        std::env::temp_dir().join(format!("srx-sn-depot-cli-{}-{nanos}", std::process::id()));
+    let depot = root.join("depot");
+    let dep_dir = depot.join("dep-math");
+    let app_dir = root.join("app");
+    fs::create_dir_all(dep_dir.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(app_dir.join("src")).map_err(|e| e.to_string())?;
+
+    let dep_manifest =
+        "[package]\nname = \"dep_math\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+    let dep_src = "pub fn twice(x: U64) -> U64 ! {} {\n    x * 2\n}\n";
+    fs::write(dep_dir.join("sn.toml"), dep_manifest).map_err(|e| e.to_string())?;
+    fs::write(dep_dir.join("src/lib.sn"), dep_src).map_err(|e| e.to_string())?;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let lock_dep = Command::new(bin)
+        .args(["pkg-lock", &dep_dir.join("sn.toml").display().to_string()])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        lock_dep.status.success(),
+        "dep pkg-lock failed: {}",
+        String::from_utf8_lossy(&lock_dep.stderr)
+    );
+
+    let dep_sha = srx_sn::depot::compute_materialized_bundle_sha256(
+        &dep_dir,
+        "dep_math",
+        "0.1.0",
+        "src/lib.sn",
+        true,
+    )?;
+    let depot_yaml = format!(
+        "schema_version: 1\nroot_name: \"dep_math\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep_math\"\n    version: \"0.1.0\"\n    dir_name: \"dep-math\"\n    sha256: \"{dep_sha}\"\n    mcu_ready: true\n"
+    );
+    fs::write(depot.join("sn.depot.yaml"), &depot_yaml).map_err(|e| e.to_string())?;
+
+    // Consumer points to a nonexistent path so resolution MUST come strictly from --depot.
+    let app_manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\ndep_math = { path = \"../does-not-exist\" }\n";
+    let app_src = "use dep_math::twice\n\npub fn run(v: U64) -> U64 ! {} {\n    twice(v)\n}\n";
+    fs::write(app_dir.join("sn.toml"), app_manifest).map_err(|e| e.to_string())?;
+    fs::write(app_dir.join("src/lib.sn"), app_src).map_err(|e| e.to_string())?;
+
+    let app_toml = app_dir.join("sn.toml").display().to_string();
+    let depot_arg = depot.display().to_string();
+
+    // 1. pkg-check --depot --profile rp2350
+    let chk = Command::new(bin)
+        .args([
+            "pkg-check",
+            &app_toml,
+            "--depot",
+            &depot_arg,
+            "--profile",
+            "rp2350",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        chk.status.success(),
+        "pkg-check --depot failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+
+    // 2. pkg-lock + pkg-lock --check --depot
+    let lck = Command::new(bin)
+        .args(["pkg-lock", &app_toml, "--depot", &depot_arg])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        lck.status.success(),
+        "pkg-lock --depot failed: {}",
+        String::from_utf8_lossy(&lck.stderr)
+    );
+    let lck_chk = Command::new(bin)
+        .args(["pkg-lock", "--check", &app_toml, "--depot", &depot_arg])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        lck_chk.status.success(),
+        "pkg-lock --check --depot failed: {}",
+        String::from_utf8_lossy(&lck_chk.stderr)
+    );
+
+    // 3. pkg-emit-c11 --depot --locked
+    let c11_out = root.join("c11");
+    let abi_out = root.join("abi");
+    let emit_c = Command::new(bin)
+        .args([
+            "pkg-emit-c11",
+            &app_toml,
+            "--depot",
+            &depot_arg,
+            "--locked",
+            "--out-dir",
+            &c11_out.display().to_string(),
+            "--abi-dir",
+            &abi_out.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        emit_c.status.success(),
+        "pkg-emit-c11 --depot failed: {}",
+        String::from_utf8_lossy(&emit_c.stderr)
+    );
+    assert!(c11_out.join("app.c").is_file() && abi_out.join("app.h").is_file());
+
+    // 4. pkg-emit-wasm --depot --locked
+    let wasm_out = root.join("wasm");
+    let emit_w = Command::new(bin)
+        .args([
+            "pkg-emit-wasm",
+            &app_toml,
+            "--depot",
+            &depot_arg,
+            "--locked",
+            "--out-dir",
+            &wasm_out.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        emit_w.status.success(),
+        "pkg-emit-wasm --depot failed: {}",
+        String::from_utf8_lossy(&emit_w.stderr)
+    );
+    let wasm_bytes = fs::read(wasm_out.join("app.wasm")).map_err(|e| e.to_string())?;
+    assert!(wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+
+    // 5. Missing dep in sn.depot.yaml -> DEPOT_MISSING_DEP
+    let other_sha = sha256_hex(b"other-pkg");
+    let missing_yaml = format!(
+        "schema_version: 1\nroot_name: \"other\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"other\"\n    version: \"0.1.0\"\n    dir_name: \"other\"\n    sha256: \"{other_sha}\"\n    mcu_ready: true\n"
+    );
+    fs::write(depot.join("sn.depot.yaml"), &missing_yaml).map_err(|e| e.to_string())?;
+    let miss = Command::new(bin)
+        .args(["pkg-check", &app_toml, "--depot", &depot_arg])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!miss.status.success());
+    assert!(
+        String::from_utf8_lossy(&miss.stderr).contains("DEPOT_MISSING_DEP"),
+        "expected DEPOT_MISSING_DEP, got: {}",
+        String::from_utf8_lossy(&miss.stderr)
+    );
+
+    // 6. Corrupt sn.depot.yaml -> DEPOT_INVALID
+    fs::write(depot.join("sn.depot.yaml"), "schema_version: 99\n").map_err(|e| e.to_string())?;
+    let inv = Command::new(bin)
+        .args(["pkg-check", &app_toml, "--depot", &depot_arg])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!inv.status.success());
+    assert!(
+        String::from_utf8_lossy(&inv.stderr).contains("DEPOT_INVALID"),
+        "expected DEPOT_INVALID, got: {}",
+        String::from_utf8_lossy(&inv.stderr)
+    );
+
+    // 7. 1-byte tamper in materialized dep source -> DEPOT_TAMPER
+    fs::write(depot.join("sn.depot.yaml"), &depot_yaml).map_err(|e| e.to_string())?;
+    fs::write(
+        dep_dir.join("src/lib.sn"),
+        "pub fn twice(x: U64) -> U64 ! {} {\n    x * 3\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let tamper = Command::new(bin)
+        .args(["pkg-check", &app_toml, "--depot", &depot_arg])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!tamper.status.success());
+    assert!(
+        String::from_utf8_lossy(&tamper.stderr).contains("DEPOT_TAMPER"),
+        "expected DEPOT_TAMPER, got: {}",
+        String::from_utf8_lossy(&tamper.stderr)
+    );
+
+    // 8. mcu_ready: false passes host profile, rejected on rp2350 with DEPOT_NOT_MCU_READY
+    fs::write(dep_dir.join("src/lib.sn"), dep_src).map_err(|e| e.to_string())?;
+    let non_mcu_sha = srx_sn::depot::compute_materialized_bundle_sha256(
+        &dep_dir,
+        "dep_math",
+        "0.1.0",
+        "src/lib.sn",
+        false,
+    )?;
+    let non_mcu_yaml = format!(
+        "schema_version: 1\nroot_name: \"dep_math\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep_math\"\n    version: \"0.1.0\"\n    dir_name: \"dep-math\"\n    sha256: \"{non_mcu_sha}\"\n    mcu_ready: false\n"
+    );
+    fs::write(depot.join("sn.depot.yaml"), &non_mcu_yaml).map_err(|e| e.to_string())?;
+    let host_ok = Command::new(bin)
+        .args([
+            "pkg-check",
+            &app_toml,
+            "--depot",
+            &depot_arg,
+            "--profile",
+            "host",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        host_ok.status.success(),
+        "host profile should allow mcu_ready=false: {}",
+        String::from_utf8_lossy(&host_ok.stderr)
+    );
+    let mcu_no = Command::new(bin)
+        .args([
+            "pkg-check",
+            &app_toml,
+            "--depot",
+            &depot_arg,
+            "--profile",
+            "rp2350",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!mcu_no.status.success());
+    assert!(
+        String::from_utf8_lossy(&mcu_no.stderr).contains("DEPOT_NOT_MCU_READY"),
+        "expected DEPOT_NOT_MCU_READY, got: {}",
+        String::from_utf8_lossy(&mcu_no.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

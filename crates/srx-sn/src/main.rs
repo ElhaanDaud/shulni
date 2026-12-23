@@ -429,6 +429,17 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
                 };
                 config.cache_dir = Some(PathBuf::from(val));
             }
+            "--depot" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "pkg-check --depot requires a directory path.".to_owned()));
+                };
+                config.depot_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--depot=") => {
+                let val = other.trim_start_matches("--depot=");
+                config.depot_dir = Some(PathBuf::from(val));
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-check argument '{other}'.")));
             }
@@ -481,28 +492,43 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
 
 fn cmd_pkg_lock(args: &[String]) -> Result<(), (u8, String)> {
     let mut check_only = false;
+    let mut depot_dir: Option<PathBuf> = None;
     let mut manifest: Option<PathBuf> = None;
-    for a in args {
-        match a.as_str() {
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
             "--check" => check_only = true,
+            "--depot" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "pkg-lock --depot requires a directory path.".to_owned()));
+                };
+                depot_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--depot=") => {
+                let val = other.trim_start_matches("--depot=");
+                depot_dir = Some(PathBuf::from(val));
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-lock argument '{other}'.")));
             }
             p => manifest = Some(PathBuf::from(p)),
         }
+        i += 1;
     }
     let Some(manifest_path) = manifest else {
         return Err((3, "pkg-lock requires a sn.toml path.".to_owned()));
     };
-    let loaded = pkg::load_package(&manifest_path).map_err(|errs| {
-        for d in &errs {
-            eprintln!(
-                "{}:{}:{}: [{}] {}",
-                d.file, d.span.line, d.span.col, d.code, d.message
-            );
-        }
-        (1, "Package load failed before lock generation.".to_owned())
-    })?;
+    let loaded = pkg::load_package_with_depot(&manifest_path, depot_dir.as_deref(), false)
+        .map_err(|errs| {
+            for d in &errs {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file, d.span.line, d.span.col, d.code, d.message
+                );
+            }
+            (1, "Package load failed before lock generation.".to_owned())
+        })?;
     let lock_path = loaded.root_dir.join("sn.lock");
     if check_only {
         let existing = fs::read_to_string(&lock_path)
@@ -582,6 +608,20 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
             "--debug-info" => {
                 debug_info = true;
             }
+            "--depot" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --depot requires a directory path.".to_owned(),
+                    ));
+                };
+                config.depot_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--depot=") => {
+                let val = other.trim_start_matches("--depot=");
+                config.depot_dir = Some(PathBuf::from(val));
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-c11 argument '{other}'.")));
             }
@@ -598,8 +638,15 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let Some(abi_dir) = abi_dir else {
         return Err((3, "pkg-emit-c11 requires --abi-dir <dir>.".to_owned()));
     };
-    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config)
-        .map_err(|_| (1, "Package check failed before C11 emit.".to_owned()))?;
+    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config).map_err(|errs| {
+        for d in &errs {
+            eprintln!(
+                "{}:{}:{}: [{}] {}",
+                d.file, d.span.line, d.span.col, d.code, d.message
+            );
+        }
+        (1, "Package check failed before C11 emit.".to_owned())
+    })?;
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
         let lock_raw = fs::read_to_string(&lock_path)
@@ -818,6 +865,20 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
             "--debug-info" => {
                 debug_info = true;
             }
+            "--depot" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --depot requires a directory path.".to_owned(),
+                    ));
+                };
+                config.depot_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--depot=") => {
+                let val = other.trim_start_matches("--depot=");
+                config.depot_dir = Some(PathBuf::from(val));
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-wasm argument '{other}'.")));
             }
@@ -831,8 +892,15 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let Some(out_dir) = out_dir else {
         return Err((3, "pkg-emit-wasm requires --out-dir <dir>.".to_owned()));
     };
-    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config)
-        .map_err(|_| (1, "Package check failed before WASM emit.".to_owned()))?;
+    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config).map_err(|errs| {
+        for d in &errs {
+            eprintln!(
+                "{}:{}:{}: [{}] {}",
+                d.file, d.span.line, d.span.col, d.code, d.message
+            );
+        }
+        (1, "Package check failed before WASM emit.".to_owned())
+    })?;
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
         let lock_raw = fs::read_to_string(&lock_path)

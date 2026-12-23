@@ -2,6 +2,10 @@
 //! crypto-exclusion wall, and `RP2350` offline image budgets (`Shulni ADR-0006`).
 
 use core::fmt;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
 
 /// Sentinel stored in `.srx/c11-toolchains.yaml` before CI pins a binary SHA-256.
 pub const UNPINNED_DIGEST_SENTINEL: &str = "unpinned-host-dev";
@@ -423,4 +427,332 @@ pub fn verify_shulni_depot_manifest_pins(
         ));
     }
     Ok(verified)
+}
+
+const BUNDLE_MAGIC: &str = "SN-BUNDLE-V1";
+const DEPOT_INDEX_FILE: &str = "sn.depot.yaml";
+
+/// One pinned package entry parsed from `sn.depot.yaml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepotPkgEntry {
+    pub name: String,
+    pub version: String,
+    pub dir_name: String,
+    pub sha256: String,
+    pub mcu_ready: bool,
+}
+
+/// Verified offline package index parsed from `sn.depot.yaml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepotIndex {
+    pub schema_version: u32,
+    pub root_name: String,
+    pub root_version: String,
+    pub packages: BTreeMap<String, DepotPkgEntry>,
+}
+
+fn unquote_depot_yaml(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        inner.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+    if rel.is_empty() {
+        return Err("Depot path must not be empty.".to_owned());
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
+        return Err(format!("Unsafe depot path rejected: '{rel}'."));
+    }
+    if rel.contains('\n') || rel.contains('\r') {
+        return Err(format!("Control character in depot path: '{rel}'."));
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!(
+                "Path traversal or empty segment rejected: '{rel}'."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn finalize_depot_entry(
+    packages: &mut BTreeMap<String, DepotPkgEntry>,
+    entry: DepotPkgEntry,
+) -> Result<(), String> {
+    if entry.name.is_empty() || entry.version.is_empty() {
+        return Err("sn.depot.yaml package entry missing name or version.".to_owned());
+    }
+    validate_safe_rel_path(&entry.dir_name)?;
+    if entry.dir_name.contains('/') {
+        return Err(format!(
+            "Depot dir_name must be single segment: '{}'.",
+            entry.dir_name
+        ));
+    }
+    if !is_valid_pinned_sha256(&entry.sha256) {
+        return Err(format!(
+            "Invalid or unpinned sha256 for '{}@{}': '{}'.",
+            entry.name, entry.version, entry.sha256
+        ));
+    }
+    if packages.contains_key(&entry.name) {
+        return Err(format!(
+            "Duplicate package '{}' in sn.depot.yaml.",
+            entry.name
+        ));
+    }
+    packages.insert(entry.name.clone(), entry);
+    Ok(())
+}
+
+/// Parses an air-gapped `sn.depot.yaml` index rendered by `sn-reg resolve`.
+pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
+    let mut schema_version = 0u32;
+    let mut root_name = String::new();
+    let mut root_version = String::new();
+    let mut packages = BTreeMap::new();
+    let mut cur: Option<DepotPkgEntry> = None;
+
+    for raw_line in yaml.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "packages:" {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("schema_version:")
+            && cur.is_none()
+        {
+            schema_version = rest
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| format!("Invalid schema_version '{rest}'."))?;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("root_name:")
+            && cur.is_none()
+        {
+            root_name = unquote_depot_yaml(rest);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("root_version:")
+            && cur.is_none()
+        {
+            root_version = unquote_depot_yaml(rest);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- name:") {
+            if let Some(prev) = cur.take() {
+                finalize_depot_entry(&mut packages, prev)?;
+            }
+            cur = Some(DepotPkgEntry {
+                name: unquote_depot_yaml(rest),
+                version: String::new(),
+                dir_name: String::new(),
+                sha256: String::new(),
+                mcu_ready: false,
+            });
+            continue;
+        }
+        if let Some(entry) = cur.as_mut() {
+            if let Some(rest) = trimmed.strip_prefix("version:") {
+                entry.version = unquote_depot_yaml(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
+                entry.dir_name = unquote_depot_yaml(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
+                entry.sha256 = unquote_depot_yaml(rest);
+            } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
+                entry.mcu_ready = match rest.trim() {
+                    "true" => true,
+                    "false" => false,
+                    other => {
+                        return Err(format!("Invalid mcu_ready boolean '{other}'."));
+                    }
+                };
+            } else {
+                return Err(format!("Unexpected sn.depot.yaml line: '{trimmed}'."));
+            }
+        } else {
+            return Err(format!("Unexpected sn.depot.yaml line: '{trimmed}'."));
+        }
+    }
+    if let Some(prev) = cur.take() {
+        finalize_depot_entry(&mut packages, prev)?;
+    }
+    if schema_version != 1 {
+        return Err(format!(
+            "Unsupported sn.depot.yaml schema_version {schema_version}."
+        ));
+    }
+    if packages.is_empty() {
+        return Err("sn.depot.yaml contains zero packages.".to_owned());
+    }
+    Ok(DepotIndex {
+        schema_version,
+        root_name,
+        root_version,
+        packages,
+    })
+}
+
+/// Loads and validates `<depot_dir>/sn.depot.yaml`.
+pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
+    let depot_path = depot_dir.join(DEPOT_INDEX_FILE);
+    let raw = fs::read_to_string(&depot_path)
+        .map_err(|e| format!("Failed reading '{}': {e}", depot_path.display()))?;
+    parse_depot_index(&raw)
+}
+
+/// Computes the canonical `SN-BUNDLE-V1` `SHA-256` digest of a materialized depot package.
+pub fn compute_materialized_bundle_sha256(
+    pkg_dir: &Path,
+    name: &str,
+    version: &str,
+    entry_rel: &str,
+    mcu_ready: bool,
+) -> Result<String, String> {
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_bytes = fs::read(&manifest_path)
+        .map_err(|e| format!("Failed reading '{}': {e}", manifest_path.display()))?;
+    let manifest_sha256 = crate::sha256::sha256_hex(&manifest_bytes);
+
+    let lock_path = pkg_dir.join("sn.lock");
+    let lock_bytes = fs::read(&lock_path)
+        .map_err(|e| format!("Failed reading '{}': {e}", lock_path.display()))?;
+    let lock_sha256 = crate::sha256::sha256_hex(&lock_bytes);
+    let lock_text =
+        std::str::from_utf8(&lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
+
+    let mut lock_schema = 0u32;
+    let mut lock_name = String::new();
+    let mut lock_version = String::new();
+    let mut lock_manifest_sha = String::new();
+    let mut mod_records: Vec<(String, String)> = Vec::new();
+    let mut in_module = false;
+    let mut cur_path = String::new();
+    let mut cur_sha = String::new();
+
+    for raw_line in lock_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line == "[[module]]" {
+            if in_module && !cur_path.is_empty() {
+                mod_records.push((cur_path.clone(), cur_sha.clone()));
+            }
+            in_module = true;
+            cur_path.clear();
+            cur_sha.clear();
+            continue;
+        }
+        if !in_module {
+            if let Some(rest) = line.strip_prefix("schema_version =") {
+                lock_schema = rest
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid sn.lock schema_version '{rest}'."))?;
+            } else if let Some(rest) = line.strip_prefix("package_name =") {
+                lock_name = unquote_depot_yaml(rest);
+            } else if let Some(rest) = line.strip_prefix("package_version =") {
+                lock_version = unquote_depot_yaml(rest);
+            } else if let Some(rest) = line.strip_prefix("manifest_sha256 =") {
+                lock_manifest_sha = unquote_depot_yaml(rest);
+            }
+        } else if let Some(rest) = line.strip_prefix("path =") {
+            cur_path = unquote_depot_yaml(rest);
+        } else if let Some(rest) = line.strip_prefix("sha256 =") {
+            cur_sha = unquote_depot_yaml(rest);
+        }
+    }
+    if in_module && !cur_path.is_empty() {
+        mod_records.push((cur_path, cur_sha));
+    }
+
+    if lock_schema != 1 {
+        return Err(format!("Unsupported sn.lock schema_version {lock_schema}."));
+    }
+    if lock_name != name || lock_version != version {
+        return Err(format!(
+            "sn.lock metadata mismatch: expected {name}@{version}, found {lock_name}@{lock_version}."
+        ));
+    }
+    if !lock_manifest_sha.eq_ignore_ascii_case(&manifest_sha256) {
+        return Err(format!(
+            "sn.lock manifest_sha256 mismatch for {name}@{version}: expected {manifest_sha256}, lock has {lock_manifest_sha}."
+        ));
+    }
+
+    let mut file_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    file_map.insert("sn.toml".to_owned(), manifest_bytes);
+    file_map.insert("sn.lock".to_owned(), lock_bytes);
+
+    let mut module_count = 0u32;
+    for (rel_path, expected_sha) in mod_records {
+        // External path dependency records live in their own depot package bundle.
+        if rel_path != entry_rel && !rel_path.starts_with("src/") {
+            continue;
+        }
+        validate_safe_rel_path(&rel_path)?;
+        let mod_file = pkg_dir.join(&rel_path);
+        let mod_bytes = fs::read(&mod_file)
+            .map_err(|e| format!("Failed reading '{}': {e}", mod_file.display()))?;
+        let actual_sha = crate::sha256::sha256_hex(&mod_bytes);
+        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+            return Err(format!(
+                "sn.lock module SHA-256 mismatch for '{rel_path}': expected {expected_sha}, got {actual_sha}."
+            ));
+        }
+        file_map.insert(rel_path, mod_bytes);
+        module_count = module_count.saturating_add(1);
+    }
+
+    let mut header = String::new();
+    let _ = writeln!(header, "{BUNDLE_MAGIC}");
+    let _ = writeln!(header, "name={name}");
+    let _ = writeln!(header, "version={version}");
+    let _ = writeln!(header, "manifest_sha256={manifest_sha256}");
+    let _ = writeln!(header, "lock_sha256={lock_sha256}");
+    let _ = writeln!(header, "mcu_ready={mcu_ready}");
+    let _ = writeln!(header, "module_count={module_count}");
+    let _ = writeln!(header, "file_count={}", file_map.len());
+    let _ = writeln!(header, "---");
+
+    let mut out = header.into_bytes();
+    for (rel_path, bytes) in file_map {
+        let file_sha = crate::sha256::sha256_hex(&bytes);
+        let mut rec = String::new();
+        let _ = writeln!(rec, "path={rel_path}");
+        let _ = writeln!(rec, "len={}", bytes.len());
+        let _ = writeln!(rec, "sha256={file_sha}");
+        out.extend_from_slice(rec.as_bytes());
+        out.extend_from_slice(&bytes);
+        out.push(b'\n');
+    }
+    Ok(crate::sha256::sha256_hex(&out))
+}
+
+/// Verifies a materialized depot package against its `sn.depot.yaml` entry and `sn.lock`.
+pub fn verify_materialized_depot_package(
+    depot_dir: &Path,
+    entry: &DepotPkgEntry,
+    entry_rel: &str,
+) -> Result<(), String> {
+    let actual = compute_materialized_bundle_sha256(
+        &depot_dir.join(&entry.dir_name),
+        &entry.name,
+        &entry.version,
+        entry_rel,
+        entry.mcu_ready,
+    )?;
+    if !actual.eq_ignore_ascii_case(&entry.sha256) {
+        return Err(format!(
+            "SHA-256 mismatch for depot package '{}@{}': expected {}, got {actual}.",
+            entry.name, entry.version, entry.sha256
+        ));
+    }
+    Ok(())
 }

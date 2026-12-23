@@ -415,3 +415,64 @@ fn resolve_closure_airgapped_compile_verify_depot_and_cli() -> Result<(), String
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn sn_reg_resolved_depot_compiles_external_consumer_via_srx_sn_depot_dir() -> Result<(), String> {
+    let root = repo_root()?;
+    let dir = temp_dir("srx-sn-depot-e2e");
+    let store = RegistryStore::open(dir.join("registry"));
+
+    for rel in [
+        "stdlib/sn-base/sn.toml",
+        "stdlib/sn-sys/sn.toml",
+        "stdlib/sharbh-core/sn.toml",
+    ] {
+        let _ = store.publish(&root.join(rel), TargetProfile::HostOsSlab)?;
+    }
+
+    let depot_dir = dir.join("offline_depot");
+    let depot =
+        sn_reg::resolver::resolve_closure(&store, "sharbh_core", "0.3.0", &depot_dir, false)?;
+    assert!(depot.packages.len() >= 3);
+
+    // Consumer sits outside the depot with a bogus path dependency to prove strict depot resolution.
+    let consumer_dir = dir.join("consumer");
+    fs::create_dir_all(consumer_dir.join("src")).map_err(|e| e.to_string())?;
+    let consumer_manifest = consumer_dir.join("sn.toml");
+    fs::write(
+        &consumer_manifest,
+        "[package]\nname = \"ade_app\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsharbh_core = { path = \"../nonexistent-workspace\" }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        consumer_dir.join("src/lib.sn"),
+        "use sharbh_core::sharbh_core_parity_suite\n\npub fn check_ade() -> U32 ! {} {\n    sharbh_core_parity_suite()\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let cfg = srx_sn::CompileConfig {
+        target_profile: TargetProfile::HostOsSlab,
+        depot_dir: Some(depot_dir.clone()),
+        ..srx_sn::CompileConfig::default()
+    };
+    let (loaded, _ir) = srx_sn::pkg::check_package_with_config(&consumer_manifest, &cfg)
+        .map_err(|errs| format!("consumer check failed: {errs:?}"))?;
+    assert!(loaded.modules.len() >= 3);
+
+    // Tamper 1 byte inside transitive dep sn-base/src/math.sn -> DEPOT_TAMPER.
+    let math_path = depot_dir.join("sn-base/src/math.sn");
+    let mut math_bytes = fs::read(&math_path).map_err(|e| e.to_string())?;
+    math_bytes.push(b' ');
+    fs::write(&math_path, math_bytes).map_err(|e| e.to_string())?;
+    let err = srx_sn::pkg::check_package_with_config(&consumer_manifest, &cfg);
+    match err {
+        Ok(_) => return Err("expected DEPOT_TAMPER after modifying sn-base/src/math.sn".to_owned()),
+        Err(diags) => assert!(
+            diags.iter().any(|d| d.code == "DEPOT_TAMPER"),
+            "expected DEPOT_TAMPER, got: {diags:?}"
+        ),
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

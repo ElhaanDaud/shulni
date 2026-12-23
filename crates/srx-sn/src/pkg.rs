@@ -315,11 +315,18 @@ fn resolve_module_file_in_pkg(pkg: &PackageInfo, segs: &[String]) -> Option<Path
     None
 }
 
+struct DepotLoadCtx<'a> {
+    depot_dir: &'a Path,
+    index: crate::depot::DepotIndex,
+    require_mcu_ready: bool,
+}
+
 #[allow(clippy::result_large_err)]
 fn load_dep_package(
     parent_pkg: &PackageInfo,
     dep_name: &str,
     packages: &mut BTreeMap<String, PackageInfo>,
+    depot: Option<&DepotLoadCtx<'_>>,
     span: Span,
     caller_file: &str,
 ) -> Result<String, Diagnostic> {
@@ -335,7 +342,32 @@ fn load_dep_package(
     if packages.contains_key(dep_name) {
         return Ok(dep_name.to_owned());
     }
-    let dep_root = parent_pkg.root_dir.join(&dep_spec.path);
+    let dep_root = if let Some(ctx) = depot {
+        let Some(entry) = ctx.index.packages.get(dep_name) else {
+            return Err(pkg_diag(
+                "DEPOT_MISSING_DEP",
+                caller_file,
+                span,
+                format!("Dependency '{dep_name}' is absent from sn.depot.yaml."),
+                FixKind::Mechanical,
+            ));
+        };
+        if ctx.require_mcu_ready && !entry.mcu_ready {
+            return Err(pkg_diag(
+                "DEPOT_NOT_MCU_READY",
+                caller_file,
+                span,
+                format!(
+                    "Depot package '{}@{}' is not marked mcu_ready for RP2350.",
+                    entry.name, entry.version
+                ),
+                FixKind::Mechanical,
+            ));
+        }
+        ctx.depot_dir.join(&entry.dir_name)
+    } else {
+        parent_pkg.root_dir.join(&dep_spec.path)
+    };
     let dep_manifest_path = dep_root.join("sn.toml");
     let raw = fs::read_to_string(&dep_manifest_path).map_err(|e| {
         pkg_diag(
@@ -358,6 +390,33 @@ fn load_dep_package(
             FixKind::Mechanical,
         )
     })?;
+    if let Some(ctx) = depot
+        && let Some(entry) = ctx.index.packages.get(dep_name)
+    {
+        if manifest.name != entry.name || manifest.version != entry.version {
+            return Err(pkg_diag(
+                "DEPOT_MISMATCH",
+                &dep_manifest_path.display().to_string(),
+                Span::single(1, 1),
+                format!(
+                    "Depot manifest mismatch: expected {}@{}, found {}@{}.",
+                    entry.name, entry.version, manifest.name, manifest.version
+                ),
+                FixKind::Mechanical,
+            ));
+        }
+        if let Err(msg) =
+            crate::depot::verify_materialized_depot_package(ctx.depot_dir, entry, &manifest.entry)
+        {
+            return Err(pkg_diag(
+                "DEPOT_TAMPER",
+                &dep_manifest_path.display().to_string(),
+                Span::single(1, 1),
+                msg,
+                FixKind::Mechanical,
+            ));
+        }
+    }
     let canonical_root = fs::canonicalize(&dep_root).unwrap_or(dep_root);
     packages.insert(
         dep_name.to_owned(),
@@ -609,6 +668,7 @@ fn resolve_target_module(
     segs: &[String],
     owner_pkg_key: &str,
     packages: &mut BTreeMap<String, PackageInfo>,
+    depot: Option<&DepotLoadCtx<'_>>,
     span: Span,
     caller_file: &str,
 ) -> Result<Option<ResolvedTarget>, Diagnostic> {
@@ -619,7 +679,7 @@ fn resolve_target_module(
         return Ok(None);
     };
     let (target_pkg_key, rel_segs) = if owner_pkg.manifest.dependencies.contains_key(&segs[0]) {
-        let dep_key = load_dep_package(&owner_pkg, &segs[0], packages, span, caller_file)?;
+        let dep_key = load_dep_package(&owner_pkg, &segs[0], packages, depot, span, caller_file)?;
         (dep_key, &segs[1..])
     } else {
         (owner_pkg_key.to_owned(), segs)
@@ -675,6 +735,36 @@ fn format_module_rel_path(pkg: &PackageInfo, file_path: &Path) -> String {
 /// Loads `sn.toml`, discovers all reachable `.sn` modules, detects cycles, checks visibility,
 /// merges modules hygienically, and builds the deterministic `SHA-256` `PackageLock`.
 pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnostic>> {
+    load_package_with_depot(manifest_path, None, false)
+}
+
+/// Loads a package while resolving every `[dependencies]` entry strictly from an air-gapped
+/// offline depot (`sn.depot.yaml`) when `depot_dir` is `Some`.
+pub fn load_package_with_depot(
+    manifest_path: &Path,
+    depot_dir: Option<&Path>,
+    require_mcu_ready: bool,
+) -> Result<LoadedPackage, Vec<Diagnostic>> {
+    let depot_ctx = match depot_dir {
+        Some(dir) => {
+            let index = crate::depot::load_depot_index(dir).map_err(|e| {
+                vec![pkg_diag(
+                    "DEPOT_INVALID",
+                    &dir.join("sn.depot.yaml").display().to_string(),
+                    Span::single(1, 1),
+                    e,
+                    FixKind::Mechanical,
+                )]
+            })?;
+            Some(DepotLoadCtx {
+                depot_dir: dir,
+                index,
+                require_mcu_ready,
+            })
+        }
+        None => None,
+    };
+    let depot_ref = depot_ctx.as_ref();
     let manifest_file_str = manifest_path.display().to_string();
     let manifest_raw = fs::read_to_string(manifest_path).map_err(|e| {
         vec![pkg_diag(
@@ -750,7 +840,14 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
         let mut imports_set = BTreeSet::new();
         let local_or_imported = known_enum_names(&ast);
         for u in &ast.uses {
-            match resolve_target_module(&u.path, &owner_pkg_key, &mut packages, u.span, &file_str) {
+            match resolve_target_module(
+                &u.path,
+                &owner_pkg_key,
+                &mut packages,
+                depot_ref,
+                u.span,
+                &file_str,
+            ) {
                 Ok(Some((dep_pkg_key, target_mod, target_file, _))) => {
                     if target_mod != mod_path {
                         imports_set.insert(target_mod.clone());
@@ -770,7 +867,14 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             if segs.len() == 2 && local_or_imported.contains(&segs[0]) {
                 continue;
             }
-            match resolve_target_module(&segs, &owner_pkg_key, &mut packages, span, &file_str) {
+            match resolve_target_module(
+                &segs,
+                &owner_pkg_key,
+                &mut packages,
+                depot_ref,
+                span,
+                &file_str,
+            ) {
                 Ok(Some((dep_pkg_key, target_mod, target_file, _))) => {
                     if target_mod != mod_path {
                         imports_set.insert(target_mod.clone());
@@ -920,8 +1024,14 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
         // 2. Resolve `use` declarations against topological dependencies.
         for u in &lm.ast.uses {
             let file_str = lm.file_path.display().to_string();
-            let resolved =
-                resolve_target_module(&u.path, owner_pkg_key, &mut packages, u.span, &file_str);
+            let resolved = resolve_target_module(
+                &u.path,
+                owner_pkg_key,
+                &mut packages,
+                depot_ref,
+                u.span,
+                &file_str,
+            );
             let Ok(Some((_, target_mod, _, item_segs))) = resolved else {
                 continue;
             };
@@ -983,8 +1093,14 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
                 }
                 continue;
             }
-            let resolved =
-                resolve_target_module(&segs, owner_pkg_key, &mut packages, span, &file_str);
+            let resolved = resolve_target_module(
+                &segs,
+                owner_pkg_key,
+                &mut packages,
+                depot_ref,
+                span,
+                &file_str,
+            );
             let Ok(Some((_, target_mod, _, item_segs))) = resolved else {
                 continue;
             };
@@ -1552,7 +1668,8 @@ pub fn check_package_with_config(
     manifest_path: &Path,
     config: &crate::CompileConfig,
 ) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
-    let loaded = load_package(manifest_path)?;
+    let require_mcu = matches!(config.target_profile, ir::TargetProfile::McuStaticVault);
+    let loaded = load_package_with_depot(manifest_path, config.depot_dir.as_deref(), require_mcu)?;
     let ir = ir::lower_and_check_with_config(&loaded.merged_module, &loaded.merged_source, config)?;
     Ok((loaded, ir))
 }

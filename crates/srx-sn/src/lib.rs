@@ -25,6 +25,7 @@ pub mod wasm;
 pub struct CompileConfig {
     pub target_profile: ir::TargetProfile,
     pub cache_dir: Option<PathBuf>,
+    pub depot_dir: Option<PathBuf>,
     pub enable_ir_cache: bool,
 }
 
