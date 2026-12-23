@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669?style=flat-square" alt="License: MIT" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-059669?style=flat-square" alt="License: Apache-2.0" /></a>
   <a href="./adr/0001-stage1-c11.md"><img src="https://img.shields.io/badge/Backend-Strict_ISO_C11-120A16?style=flat-square" alt="Backend: Strict ISO C11" /></a>
   <a href="./.srx/gates.yaml"><img src="https://img.shields.io/badge/Floor-512_MiB_SBC_%C2%B7_256_KiB_RP2350-24172A?style=flat-square" alt="Misery Floor: 512 MiB SBC and 256 KiB RP2350" /></a>
   <a href="./Cargo.toml"><img src="https://img.shields.io/badge/Safety-forbid(unsafe__code)_%C2%B7_SN--INV--01-0F766E?style=flat-square" alt="Safety: forbid unsafe_code and SN-INV-01" /></a>
@@ -201,7 +201,7 @@ Shulni uses a dual-gate roadmap: [design/roadmap.md](./design/roadmap.md) and [p
 | **`v0.0.1` / Wave 0** | Standalone canon, `srx-sn` POD bootstrap, `blood` and `RP2350` probes, `G2` harness, `sn-xtask`, `sn-site`. | `G1`, `G9`, `G15`, `G16` |
 | **`v0.1.0` / Wave 0** | `guide.rs` EBNF sync, real tagged enums/arrays, multi-block `Yield` hoisting, physical `G0`/`G2`/`G5`/`G14` runs. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
 | **`v0.2.0` / Wave 2** | `sn.toml` modules, monomorphized generics, 3-Stratum borrows/`Handle<T>`, `.sn`-native stdlib, all `10` `Prangri` `pn-*` crates. | `G4`, `G6`, `G13`, `G14`, `G16` |
-| **`v0.3.0` / Waves 1–3** | `Backend Tier 2` (`sn-emit-wasm` for `WASI 0.3`), `FoundationBridge`, Sharbh core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`). | `G3`, `G7`, `G10`, `G12`, `G16`, `G17` |
+| **`v0.3.0` / Waves 1–3** | `Backend Tier 2` (`sn-emit-wasm` for `WASI 0.3`), `FoundationBridge`, opt-in Sharbh leaf seams (`srx-lint`, `srx-proto` non-crypto, `srx-sbc`; Track A host security crates stay permanently in stable Rust per Sharbh `ADR-0009`). | `G3`, `G7`, `G10`, `G12`, `G16`, `G17` |
 | **`v0.4.0` / Wave 4** | Full self-hosted `srx-sn` (`Stage 2a == Stage 2b`), incremental `sn-lsp`, DWARF v5, `OQ-5` `Backend Tier 3` evaluation. | `G8`, `G11` |
 | **`v1.0.0`** | Public GA freeze, `SHA-256` package registry, `72 h` soak, `10M` fuzz runs, SBOM/attestations, GTM launch. | All `G0`–`G17` |
 
