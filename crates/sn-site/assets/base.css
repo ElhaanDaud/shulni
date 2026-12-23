@@ -608,8 +608,9 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 }
 .round-card:has(.choice-input[data-correct="true"]:checked) { border-color: var(--sn-ok); }
 .round-card:has(.choice-input[data-correct="false"]:checked) { border-color: var(--sn-danger); }
-.round-card fieldset { border: 0; padding: 0; margin: 0; }
-.round-card legend { font-weight: 700; color: var(--sn-ink); margin-bottom: 0.65rem; line-height: 1.45; }
+.round-card fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.round-card legend { font-weight: 700; color: var(--sn-ink); margin-bottom: 0.65rem; line-height: 1.45; max-width: 100%; overflow-wrap: anywhere; }
+.round-card legend code { overflow-wrap: anywhere; word-break: break-word; }
 .round-eyebrow {
   display: inline-flex; font-family: var(--sn-font-mono); font-size: 0.68rem; font-weight: 700;
   color: var(--sn-accent-hi); background: var(--sn-accent-soft); border: 1px solid var(--sn-border-strong);

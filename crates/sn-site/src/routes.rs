@@ -177,9 +177,9 @@ fn page_shell(
 <link rel=\"stylesheet\" href=\"{}\">\n\
 </head>\n<body>\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
+<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-auto\" checked>\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-dark\">\
-<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
 <input class=\"theme-radio\" type=\"checkbox\" id=\"sn-cvd\">\n\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
