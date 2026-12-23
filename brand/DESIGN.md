@@ -60,6 +60,6 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 * **Contrast floors:** `>= 4.5:1` for text, syntax, ANSI `0..=15`, and Mermaid; `>= 3.0:1` for borders, icons, focus rings, and disabled text.
 * **`CVD` safety:** `cvd_overlay` enforces Machado (2009) `ΔE_OK >= 0.12` across protanopia, deuteranopia, and tritanopia.
 * **`RGB565` & `DRM_FORMAT_C8` (`G13`):** Post-quantization LUTs validated by `Sharbh` `srx-docgen` preserve WCAG and `CVD` floors with zero tearing across `1,000` frames.
-* **Typography:** Default to native OS stacks (`system-ui`, `ui-monospace`). Optional desktop sidecars use `Go Mono` (`BSD-3-Clause`) or `Sharbh Nerd Font` (`MIT`). Never bundle `OFL-1.1` fonts.
+* **Typography:** Default to native OS stacks (`system-ui`, `ui-monospace`). Optional desktop sidecars use `Go Mono` (`BSD-3-Clause`) or `Sharbh Nerd Font` (`Apache-2.0`). Never bundle `OFL-1.1` fonts.
 * **Terminal output (`NO_COLOR`):** Axis 3 precedence `NO_COLOR` or `TERM=dumb` > `TrueColor` > `ANSI-256` > `ANSI-16`. Bracketed text labels (`[PASS]`, `[ERR]`, `[STALE]`, `[PQC-SEAL]`) stay primary.
 * **Motion:** `120 ms` fast / `200 ms` normal transitions, `<= 3 Hz` flash limit, `0 ms` under `reduced_motion`.
