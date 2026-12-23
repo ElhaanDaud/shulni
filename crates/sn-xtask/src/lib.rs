@@ -7,6 +7,7 @@ pub mod gates;
 pub mod hook;
 pub mod plan;
 pub mod site;
+pub mod sn_diff;
 
 use std::path::{Path, PathBuf};
 

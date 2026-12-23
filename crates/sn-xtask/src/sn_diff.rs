@@ -1,0 +1,2110 @@
+//! Stateless, zero-dependency host C11 + UBSan differential equivalence runner (`cargo xtask sn-diff`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT_SEED: u64 = 0x5EED_5401;
+const DEFAULT_SAMPLES: usize = 10_000;
+const DEFAULT_TIMEOUT_MS: u64 = 5_000;
+const MAX_ARRAY_LEN: usize = 64;
+const MAX_CEX_LEN: usize = 200;
+const MAX_BOUNDARY_VECTORS: usize = 256;
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn create() -> Result<Self, String> {
+        let pid = std::process::id();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let path = env::temp_dir().join(format!("shulni-sn-diff-{pid}-{nanos}"));
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("Failed creating temp dir '{}': {e}", path.display()))?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DiffArgs {
+    baseline: PathBuf,
+    candidate: PathBuf,
+    target_fn: String,
+    seed: u64,
+    samples: usize,
+    timeout_ms: u64,
+    srx_sn_bin: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DiffTy {
+    Bool,
+    U8,
+    U16,
+    U32,
+    U64,
+    I32,
+    I64,
+    Array(Box<DiffTy>, usize),
+    Struct(String),
+}
+
+impl DiffTy {
+    fn mangle(&self) -> String {
+        match self {
+            Self::Bool => "bool".to_owned(),
+            Self::U8 => "u8".to_owned(),
+            Self::U16 => "u16".to_owned(),
+            Self::U32 => "u32".to_owned(),
+            Self::U64 => "u64".to_owned(),
+            Self::I32 => "i32".to_owned(),
+            Self::I64 => "i64".to_owned(),
+            Self::Array(inner, len) => format!("arr_{}_{len}", inner.mangle()),
+            Self::Struct(name) => name.clone(),
+        }
+    }
+
+    fn c_type(&self) -> String {
+        match self {
+            Self::Bool | Self::U8 => "uint8_t".to_owned(),
+            Self::U16 => "uint16_t".to_owned(),
+            Self::U32 => "uint32_t".to_owned(),
+            Self::U64 => "uint64_t".to_owned(),
+            Self::I32 => "int32_t".to_owned(),
+            Self::I64 => "int64_t".to_owned(),
+            Self::Array(inner, len) => format!("srx_arr_{}_{len}_t", inner.mangle()),
+            Self::Struct(name) => format!("srx_{name}_t"),
+        }
+    }
+
+    fn is_scalar(&self) -> bool {
+        matches!(
+            self,
+            Self::Bool | Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::I32 | Self::I64
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StructDef {
+    fields: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+struct FnHeader {
+    handle: String,
+    name: String,
+    is_pub: bool,
+    is_crypto_leaf: bool,
+    has_type_params: bool,
+    params: Vec<(String, String)>,
+    ret_ty_raw: String,
+    effects: Vec<String>,
+    requires: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct ParsedFile {
+    structs: BTreeMap<String, StructDef>,
+    functions: Vec<FnHeader>,
+}
+
+#[derive(Clone, Debug)]
+struct Verdict {
+    handle: String,
+    fn_name: String,
+    status: &'static str,
+    valid_samples: usize,
+    total_samples: usize,
+    verify_ms: u64,
+    cex: String,
+}
+
+impl Verdict {
+    fn to_jsonl(&self) -> String {
+        let safe_cex = scrub_k_inv_12(&self.cex, MAX_CEX_LEN);
+        format!(
+            "{{\"h\":\"{}\",\"fn\":\"{}\",\"verdict\":\"{}\",\"valid_samples\":{},\"total_samples\":{},\"verify_ms\":{},\"cex\":\"{}\"}}",
+            json_escape(&self.handle),
+            json_escape(&self.fn_name),
+            self.status,
+            self.valid_samples,
+            self.total_samples,
+            self.verify_ms,
+            json_escape(&safe_cex),
+        )
+    }
+}
+
+/// Runs `cargo xtask sn-diff`.
+pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(args)?;
+    let start = Instant::now();
+    let verdict = execute_diff(repo_root, &parsed, start);
+    println!("{}", verdict.to_jsonl());
+    if verdict.status == "equiv_sampled" {
+        Ok(())
+    } else {
+        Err(format!(
+            "sn-diff verdict '{}' for '{}' ({})",
+            verdict.status,
+            verdict.fn_name,
+            scrub_k_inv_12(&verdict.cex, MAX_CEX_LEN)
+        ))
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
+    let mut baseline: Option<PathBuf> = None;
+    let mut candidate: Option<PathBuf> = None;
+    let mut target_fn: Option<String> = None;
+    let mut seed = DEFAULT_SEED;
+    let mut samples = DEFAULT_SAMPLES;
+    let mut timeout_ms = DEFAULT_TIMEOUT_MS;
+    let mut srx_sn_bin: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--baseline" => {
+                i += 1;
+                baseline = args.get(i).map(PathBuf::from);
+            }
+            "--candidate" => {
+                i += 1;
+                candidate = args.get(i).map(PathBuf::from);
+            }
+            "--fn" => {
+                i += 1;
+                target_fn = args.get(i).cloned();
+            }
+            "--seed" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --seed.".to_owned())?;
+                seed = raw
+                    .parse::<u64>()
+                    .map_err(|e| format!("Invalid --seed '{raw}': {e}"))?;
+            }
+            "--samples" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --samples.".to_owned())?;
+                samples = raw
+                    .parse::<usize>()
+                    .map_err(|e| format!("Invalid --samples '{raw}': {e}"))?;
+            }
+            "--timeout-ms" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --timeout-ms.".to_owned())?;
+                timeout_ms = raw
+                    .parse::<u64>()
+                    .map_err(|e| format!("Invalid --timeout-ms '{raw}': {e}"))?;
+            }
+            "--srx-sn" => {
+                i += 1;
+                srx_sn_bin = args.get(i).map(PathBuf::from);
+            }
+            "--json" => {}
+            other => return Err(format!("Unknown sn-diff argument '{other}'.")),
+        }
+        i += 1;
+    }
+    Ok(DiffArgs {
+        baseline: baseline.ok_or_else(|| "sn-diff requires --baseline <path>.".to_owned())?,
+        candidate: candidate.ok_or_else(|| "sn-diff requires --candidate <path>.".to_owned())?,
+        target_fn: target_fn.ok_or_else(|| "sn-diff requires --fn <@fn:k|name>.".to_owned())?,
+        seed,
+        samples,
+        timeout_ms,
+        srx_sn_bin,
+    })
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn make_verdict(
+    handle: &str,
+    fn_name: &str,
+    status: &'static str,
+    valid_samples: usize,
+    total_samples: usize,
+    start: Instant,
+    cex: impl Into<String>,
+) -> Verdict {
+    Verdict {
+        handle: handle.to_owned(),
+        fn_name: fn_name.to_owned(),
+        status,
+        valid_samples,
+        total_samples,
+        verify_ms: elapsed_ms(start),
+        cex: cex.into(),
+    }
+}
+
+fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
+    let base_src = match fs::read_to_string(&args.baseline) {
+        Ok(s) => s,
+        Err(e) => {
+            return make_verdict(
+                &args.target_fn,
+                "",
+                "inconclusive",
+                0,
+                0,
+                start,
+                format!("baseline read failed: {e}"),
+            );
+        }
+    };
+    let cand_src = match fs::read_to_string(&args.candidate) {
+        Ok(s) => s,
+        Err(e) => {
+            return make_verdict(
+                &args.target_fn,
+                "",
+                "inconclusive",
+                0,
+                0,
+                start,
+                format!("candidate read failed: {e}"),
+            );
+        }
+    };
+
+    let base_parsed = parse_sn_file(&base_src);
+    let cand_parsed = parse_sn_file(&cand_src);
+    let Some(base_fn) = base_parsed
+        .functions
+        .iter()
+        .find(|f| f.handle == args.target_fn || f.name == args.target_fn)
+    else {
+        return make_verdict(
+            &args.target_fn,
+            &args.target_fn,
+            "unsupported",
+            0,
+            0,
+            start,
+            "target function not found in baseline",
+        );
+    };
+
+    let handle = base_fn.handle.clone();
+    let fn_name = base_fn.name.clone();
+
+    if !base_fn.is_pub {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "unsupported",
+            0,
+            0,
+            start,
+            "private function",
+        );
+    }
+    if base_fn.is_crypto_leaf {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "unsupported",
+            0,
+            0,
+            start,
+            "@crypto_leaf function",
+        );
+    }
+    if base_fn.has_type_params {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "unsupported",
+            0,
+            0,
+            start,
+            "generic function",
+        );
+    }
+    if !base_fn.effects.is_empty() {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "unsupported",
+            0,
+            0,
+            start,
+            format!("effectful function !{{{}}}", base_fn.effects.join(",")),
+        );
+    }
+
+    let mut visited = BTreeSet::new();
+    let mut param_tys: Vec<(String, DiffTy)> = Vec::with_capacity(base_fn.params.len());
+    for (pname, pty_raw) in &base_fn.params {
+        match resolve_diff_ty(pty_raw, &base_parsed.structs, &mut visited) {
+            Ok(ty) => param_tys.push((pname.clone(), ty)),
+            Err(reason) => {
+                return make_verdict(&handle, &fn_name, "unsupported", 0, 0, start, reason);
+            }
+        }
+    }
+    let ret_ty = match resolve_diff_ty(&base_fn.ret_ty_raw, &base_parsed.structs, &mut visited) {
+        Ok(ty) => ty,
+        Err(reason) => {
+            return make_verdict(&handle, &fn_name, "unsupported", 0, 0, start, reason);
+        }
+    };
+
+    let srx_sn = match resolve_srx_sn_bin(repo_root, args.srx_sn_bin.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            return make_verdict(&handle, &fn_name, "inconclusive", 0, 0, start, e);
+        }
+    };
+
+    // Check baseline and candidate via srx-sn check.
+    if let Err(e) = run_srx_check(&srx_sn, &args.baseline) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("baseline check failed: {e}"),
+        );
+    }
+    if let Err(e) = run_srx_check(&srx_sn, &args.candidate) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "refuted",
+            0,
+            0,
+            start,
+            format!("candidate check failed: {e}"),
+        );
+    }
+
+    let Some(cand_fn) = cand_parsed
+        .functions
+        .iter()
+        .find(|f| f.name == fn_name && f.is_pub)
+    else {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "refuted",
+            0,
+            0,
+            start,
+            "candidate missing matching pub function",
+        );
+    };
+    if cand_fn.params != base_fn.params
+        || cand_fn.ret_ty_raw != base_fn.ret_ty_raw
+        || cand_fn.effects != base_fn.effects
+    {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "refuted",
+            0,
+            0,
+            start,
+            "candidate signature or effect row differs from baseline",
+        );
+    }
+
+    let tmp = match TempDirGuard::create() {
+        Ok(t) => t,
+        Err(e) => return make_verdict(&handle, &fn_name, "inconclusive", 0, 0, start, e),
+    };
+
+    let v0_out = tmp.path.join("v0_out");
+    let v0_abi = tmp.path.join("v0_abi");
+    let v1_out = tmp.path.join("v1_out");
+    let v1_abi = tmp.path.join("v1_abi");
+
+    if let Err(e) = run_emit_c11(&srx_sn, &args.baseline, &v0_out, &v0_abi) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("baseline emit failed: {e}"),
+        );
+    }
+    if let Err(e) = run_emit_c11(&srx_sn, &args.candidate, &v1_out, &v1_abi) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("candidate emit failed: {e}"),
+        );
+    }
+
+    let base_stem = args
+        .baseline
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("baseline");
+    let cand_stem = args
+        .candidate
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("candidate");
+    let v0_c = v0_out.join(format!("{base_stem}.c"));
+    let v1_c = v1_out.join(format!("{cand_stem}.c"));
+    let v0_h = format!("{base_stem}.h");
+
+    let driver_src = match generate_driver_c(
+        &v0_h,
+        &fn_name,
+        &param_tys,
+        &ret_ty,
+        &base_parsed.structs,
+        &base_fn.requires,
+        args.seed,
+        args.samples,
+    ) {
+        Ok(s) => s,
+        Err(reason) => {
+            return make_verdict(&handle, &fn_name, "unsupported", 0, 0, start, reason);
+        }
+    };
+    let driver_c = tmp.path.join("driver.c");
+    if let Err(e) = fs::write(&driver_c, driver_src) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("failed writing driver.c: {e}"),
+        );
+    }
+
+    let tc = C11HostCompiler::detect();
+    let v0_obj = tmp.path.join(format!("v0.{}", tc.obj_ext()));
+    let v1_obj = tmp.path.join(format!("v1.{}", tc.obj_ext()));
+    let drv_obj = tmp.path.join(format!("drv.{}", tc.obj_ext()));
+    let bin_path = tmp
+        .path
+        .join(format!("diff_bin{}", std::env::consts::EXE_SUFFIX));
+
+    let v0_defs: Vec<String> = base_parsed
+        .functions
+        .iter()
+        .map(|f| format!("sn_{}=v0_sn_{}", f.name, f.name))
+        .collect();
+    let v1_defs: Vec<String> = cand_parsed
+        .functions
+        .iter()
+        .map(|f| format!("sn_{}=v1_sn_{}", f.name, f.name))
+        .collect();
+
+    let use_san = tc.probe_sanitizers(&tmp.path);
+    if let Err(e) = tc.compile_obj(&v0_abi, &v0_c, &v0_obj, &v0_defs, use_san) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("v0 compile failed: {e}"),
+        );
+    }
+    if let Err(e) = tc.compile_obj(&v1_abi, &v1_c, &v1_obj, &v1_defs, use_san) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("v1 compile failed: {e}"),
+        );
+    }
+    if let Err(e) = tc.compile_obj(&v0_abi, &driver_c, &drv_obj, &[], use_san) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("driver compile failed: {e}"),
+        );
+    }
+    if let Err(e) = tc.link_bin(&[&v0_obj, &v1_obj, &drv_obj], &bin_path, use_san) {
+        return make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("link failed: {e}"),
+        );
+    }
+
+    match run_with_timeout(&bin_path, &[], &tmp.path, args.timeout_ms) {
+        RunOutcome::TimedOut => make_verdict(
+            &handle,
+            &fn_name,
+            "inconclusive",
+            0,
+            0,
+            start,
+            format!("timeout after {} ms", args.timeout_ms),
+        ),
+        RunOutcome::Finished {
+            code,
+            stdout,
+            stderr,
+        } => {
+            if code == Some(0) {
+                let (valid, total) = parse_done_counts(&stdout);
+                let min_valid = args.samples.min(100);
+                if valid < min_valid {
+                    make_verdict(
+                        &handle,
+                        &fn_name,
+                        "inconclusive",
+                        valid,
+                        total,
+                        start,
+                        format!("only {valid} valid samples (need >= {min_valid})"),
+                    )
+                } else {
+                    make_verdict(&handle, &fn_name, "equiv_sampled", valid, total, start, "")
+                }
+            } else if code == Some(10) {
+                let line = stdout
+                    .lines()
+                    .find(|l| l.starts_with("REFUTED "))
+                    .map(|l| l.trim_start_matches("REFUTED ").trim().to_owned())
+                    .unwrap_or_else(|| "output mismatch".to_owned());
+                make_verdict(&handle, &fn_name, "refuted", 0, 1, start, line)
+            } else {
+                // Re-run once with --trace to capture the concrete failing input.
+                let trace_timeout = args.timeout_ms.min(2_000);
+                let last_input =
+                    match run_with_timeout(&bin_path, &["--trace"], &tmp.path, trace_timeout) {
+                        RunOutcome::Finished { stdout: tr_out, .. } => tr_out
+                            .lines()
+                            .rev()
+                            .find(|l| l.starts_with("TRY "))
+                            .map(|l| l.trim_start_matches("TRY ").trim().to_owned()),
+                        RunOutcome::TimedOut => None,
+                    };
+                let cause = if stderr.contains("runtime error:") {
+                    "ubsan"
+                } else if stderr.contains("AddressSanitizer") {
+                    "asan"
+                } else {
+                    "trap"
+                };
+                let cex = match last_input {
+                    Some(inp) => format!("{inp} trap={cause}"),
+                    None => format!("trap={cause}"),
+                };
+                make_verdict(&handle, &fn_name, "refuted", 0, 1, start, cex)
+            }
+        }
+    }
+}
+
+fn parse_done_counts(stdout: &str) -> (usize, usize) {
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("DONE ") {
+            let mut valid = 0usize;
+            let mut total = 0usize;
+            for tok in rest.split_whitespace() {
+                if let Some(v) = tok.strip_prefix("valid=") {
+                    valid = v.parse::<usize>().unwrap_or(0);
+                } else if let Some(t) = tok.strip_prefix("total=") {
+                    total = t.parse::<usize>().unwrap_or(0);
+                }
+            }
+            return (valid, total);
+        }
+    }
+    (0, 0)
+}
+
+fn resolve_srx_sn_bin(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(p) = explicit {
+        return Ok(p.to_path_buf());
+    }
+    if let Some(env_p) = env::var_os("SRX_SN_BIN") {
+        let p = PathBuf::from(env_p);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+    let dbg = repo_root.join("target/debug").join(&exe);
+    if dbg.is_file() {
+        return Ok(dbg);
+    }
+    let rel = repo_root.join("target/release").join(&exe);
+    if rel.is_file() {
+        return Ok(rel);
+    }
+    let status = Command::new("cargo")
+        .args([
+            "build",
+            "--manifest-path",
+            &repo_root.join("Cargo.toml").display().to_string(),
+            "-p",
+            "srx-sn",
+        ])
+        .status()
+        .map_err(|e| format!("Failed invoking cargo build -p srx-sn: {e}"))?;
+    if !status.success() {
+        return Err("Failed building srx-sn binary.".to_owned());
+    }
+    if dbg.is_file() {
+        Ok(dbg)
+    } else {
+        Err("Built srx-sn binary not found at target/debug/srx-sn.".to_owned())
+    }
+}
+
+fn run_srx_check(bin: &Path, file: &Path) -> Result<(), String> {
+    let out = Command::new(bin)
+        .arg("check")
+        .arg(file)
+        .output()
+        .map_err(|e| format!("failed spawning srx-sn check: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        Err(msg.lines().next().unwrap_or("check error").to_owned())
+    }
+}
+
+fn run_emit_c11(bin: &Path, file: &Path, out_dir: &Path, abi_dir: &Path) -> Result<(), String> {
+    let out = Command::new(bin)
+        .args(["emit-c11", "--contracts=trap", "--out-dir"])
+        .arg(out_dir)
+        .arg("--abi-dir")
+        .arg(abi_dir)
+        .arg(file)
+        .output()
+        .map_err(|e| format!("failed spawning srx-sn emit-c11: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        Err(msg.lines().next().unwrap_or("emit error").to_owned())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host C11 compiler detection and wall-clock-bounded execution
+// ---------------------------------------------------------------------------
+
+struct C11HostCompiler {
+    bin: String,
+    is_msvc: bool,
+}
+
+impl C11HostCompiler {
+    fn detect() -> Self {
+        if let Ok(cc) = env::var("SRX_SN_CC") {
+            let trimmed = cc.trim();
+            if !trimmed.is_empty() {
+                let is_msvc = trimmed.to_ascii_lowercase().ends_with("cl.exe") || trimmed == "cl";
+                return Self {
+                    bin: trimmed.to_owned(),
+                    is_msvc,
+                };
+            }
+        }
+        let candidates: &[(&str, bool)] = if cfg!(windows) {
+            &[("cl.exe", true), ("clang", false), ("gcc", false)]
+        } else {
+            &[("clang", false), ("cc", false), ("gcc", false)]
+        };
+        for (bin, is_msvc) in candidates {
+            let probe = if *is_msvc {
+                Command::new(bin).arg("/?").output()
+            } else {
+                Command::new(bin).arg("--version").output()
+            };
+            if probe.is_ok() {
+                return Self {
+                    bin: (*bin).to_owned(),
+                    is_msvc: *is_msvc,
+                };
+            }
+        }
+        Self {
+            bin: if cfg!(windows) {
+                "cl.exe".to_owned()
+            } else {
+                "cc".to_owned()
+            },
+            is_msvc: cfg!(windows),
+        }
+    }
+
+    fn obj_ext(&self) -> &'static str {
+        if self.is_msvc { "obj" } else { "o" }
+    }
+
+    fn probe_sanitizers(&self, work_dir: &Path) -> bool {
+        if self.is_msvc {
+            return false;
+        }
+        let probe_c = work_dir.join("_san_probe.c");
+        let probe_bin = work_dir.join("_san_probe");
+        if fs::write(&probe_c, "int main(void) { return 0; }\n").is_err() {
+            return false;
+        }
+        let ok = Command::new(&self.bin)
+            .args([
+                "-std=c11",
+                "-fsanitize=undefined,address",
+                &probe_c.display().to_string(),
+                "-o",
+                &probe_bin.display().to_string(),
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let _ = fs::remove_file(&probe_c);
+        let _ = fs::remove_file(&probe_bin);
+        ok
+    }
+
+    fn compile_obj(
+        &self,
+        include_dir: &Path,
+        src: &Path,
+        obj: &Path,
+        defines: &[String],
+        use_san: bool,
+    ) -> Result<(), String> {
+        let mut cmd = Command::new(&self.bin);
+        if self.is_msvc {
+            cmd.args([
+                "/nologo",
+                "/std:c11",
+                "/W4",
+                "/WX",
+                "/permissive-",
+                "/fp:strict",
+                "/D_CRT_SECURE_NO_WARNINGS",
+            ]);
+            for d in defines {
+                cmd.arg(format!("/D{d}"));
+            }
+            cmd.arg("/c")
+                .arg(format!("/I{}", include_dir.display()))
+                .arg(src)
+                .arg(format!("/Fo:{}", obj.display()));
+        } else {
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-ffp-contract=off",
+            ]);
+            if use_san {
+                cmd.arg("-fsanitize=undefined,address");
+            }
+            for d in defines {
+                cmd.arg(format!("-D{d}"));
+            }
+            cmd.arg("-I")
+                .arg(include_dir)
+                .arg("-c")
+                .arg(src)
+                .arg("-o")
+                .arg(obj);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("failed spawning {}: {e}", self.bin))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(err.lines().next().unwrap_or("compile error").to_owned())
+        }
+    }
+
+    fn link_bin(&self, objs: &[&Path], out_bin: &Path, use_san: bool) -> Result<(), String> {
+        let mut cmd = Command::new(&self.bin);
+        if self.is_msvc {
+            cmd.args(["/nologo"]);
+            for obj in objs {
+                cmd.arg(obj);
+            }
+            cmd.arg(format!("/Fe:{}", out_bin.display()));
+        } else {
+            if use_san {
+                cmd.arg("-fsanitize=undefined,address");
+            }
+            for obj in objs {
+                cmd.arg(obj);
+            }
+            cmd.arg("-o").arg(out_bin);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("failed linking {}: {e}", self.bin))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(err.lines().next().unwrap_or("link error").to_owned())
+        }
+    }
+}
+
+enum RunOutcome {
+    Finished {
+        code: Option<i32>,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+}
+
+fn run_with_timeout(bin: &Path, args: &[&str], work_dir: &Path, timeout_ms: u64) -> RunOutcome {
+    let out_path = work_dir.join("run.out");
+    let err_path = work_dir.join("run.err");
+    let Ok(out_file) = File::create(&out_path) else {
+        return RunOutcome::Finished {
+            code: None,
+            stdout: String::new(),
+            stderr: "failed creating run.out".to_owned(),
+        };
+    };
+    let Ok(err_file) = File::create(&err_path) else {
+        return RunOutcome::Finished {
+            code: None,
+            stdout: String::new(),
+            stderr: "failed creating run.err".to_owned(),
+        };
+    };
+    let mut child = match Command::new(bin)
+        .args(args)
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file))
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RunOutcome::Finished {
+                code: None,
+                stdout: String::new(),
+                stderr: format!("spawn error: {e}"),
+            };
+        }
+    };
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return RunOutcome::TimedOut;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return RunOutcome::TimedOut;
+            }
+        }
+    };
+    let stdout = fs::read_to_string(&out_path).unwrap_or_default();
+    let stderr = fs::read_to_string(&err_path).unwrap_or_default();
+    RunOutcome::Finished {
+        code: status.code(),
+        stdout,
+        stderr,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lightweight .sn header/struct parser
+// ---------------------------------------------------------------------------
+
+fn strip_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut chars = src.chars().peekable();
+    let mut in_str = false;
+    while let Some(c) = chars.next() {
+        if in_str {
+            out.push(c);
+            if c == '\\'
+                && let Some(esc) = chars.next()
+            {
+                out.push(esc);
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            for nc in chars.by_ref() {
+                if nc == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn find_matching(bytes: &[u8], open_idx: usize, open_ch: u8, close_ch: u8) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == open_ch {
+            depth += 1;
+        } else if b == close_ch {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_top_level_commas(raw: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut angle = 0usize;
+    let mut bracket = 0usize;
+    let mut paren = 0usize;
+    for (i, b) in raw.bytes().enumerate() {
+        match b {
+            b'<' => angle += 1,
+            b'>' => angle = angle.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b',' if angle == 0 && bracket == 0 && paren == 0 => {
+                let part = raw[start..i].trim();
+                if !part.is_empty() {
+                    out.push(part);
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = raw[start..].trim();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    out
+}
+
+fn parse_sn_file(raw: &str) -> ParsedFile {
+    let clean = strip_comments(raw);
+    let bytes = clean.as_bytes();
+    let mut structs = BTreeMap::new();
+    let mut functions = Vec::new();
+    let mut pos = 0usize;
+    let mut fn_idx = 0usize;
+
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let mut is_crypto_leaf = false;
+        let mut is_pub = false;
+        loop {
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if clean[pos..].starts_with("@crypto_leaf") {
+                is_crypto_leaf = true;
+                pos += "@crypto_leaf".len();
+            } else if clean[pos..].starts_with("@allow_secret") {
+                pos += "@allow_secret".len();
+            } else if starts_with_kw(&clean[pos..], "pub") {
+                is_pub = true;
+                pos += "pub".len();
+            } else {
+                break;
+            }
+        }
+        if starts_with_kw(&clean[pos..], "struct") {
+            pos += "struct".len();
+            let (name, next) = read_ident(&clean, pos);
+            pos = next;
+            while pos < bytes.len() && bytes[pos] != b'{' && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            if let Some(brace) = clean[pos..].find('{').map(|o| pos + o)
+                && let Some(end) = find_matching(bytes, brace, b'{', b'}')
+            {
+                let body = &clean[brace + 1..end];
+                let mut fields = Vec::new();
+                for part in split_top_level_commas(body) {
+                    if let Some((fname, fty)) = part.split_once(':') {
+                        fields.push((fname.trim().to_owned(), fty.trim().to_owned()));
+                    }
+                }
+                if !name.is_empty() {
+                    structs.insert(name, StructDef { fields });
+                }
+                pos = end + 1;
+                continue;
+            }
+        } else if starts_with_kw(&clean[pos..], "fn") {
+            pos += "fn".len();
+            let (name, next) = read_ident(&clean, pos);
+            pos = next;
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            let mut has_type_params = false;
+            if pos < bytes.len() && bytes[pos] == b'<' {
+                has_type_params = true;
+                if let Some(gt) = find_matching(bytes, pos, b'<', b'>') {
+                    pos = gt + 1;
+                }
+            }
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            let mut params = Vec::new();
+            if pos < bytes.len()
+                && bytes[pos] == b'('
+                && let Some(rp) = find_matching(bytes, pos, b'(', b')')
+            {
+                let p_raw = &clean[pos + 1..rp];
+                for part in split_top_level_commas(p_raw) {
+                    if let Some((pn, pt)) = part.split_once(':') {
+                        params.push((pn.trim().to_owned(), pt.trim().to_owned()));
+                    }
+                }
+                pos = rp + 1;
+            }
+            // Find the body opening `{` that follows optional `-> Ret`, `! {eff}`, and contracts.
+            let mut header_end = pos;
+            let mut ret_ty_raw = "Unit".to_owned();
+            let mut effects = Vec::new();
+            let mut requires = Vec::new();
+
+            while header_end < bytes.len() && bytes[header_end].is_ascii_whitespace() {
+                header_end += 1;
+            }
+            if clean[header_end..].starts_with("->") {
+                header_end += 2;
+                let r_start = header_end;
+                while header_end < bytes.len()
+                    && bytes[header_end] != b'!'
+                    && bytes[header_end] != b'{'
+                    && !starts_with_kw(&clean[header_end..], "requires")
+                    && !starts_with_kw(&clean[header_end..], "ensures")
+                {
+                    header_end += 1;
+                }
+                ret_ty_raw = clean[r_start..header_end].trim().to_owned();
+            }
+            while header_end < bytes.len() && bytes[header_end].is_ascii_whitespace() {
+                header_end += 1;
+            }
+            if header_end < bytes.len() && bytes[header_end] == b'!' {
+                header_end += 1;
+                while header_end < bytes.len() && bytes[header_end].is_ascii_whitespace() {
+                    header_end += 1;
+                }
+                if header_end < bytes.len()
+                    && bytes[header_end] == b'{'
+                    && let Some(eb) = find_matching(bytes, header_end, b'{', b'}')
+                {
+                    for eff in split_top_level_commas(&clean[header_end + 1..eb]) {
+                        effects.push(eff.to_owned());
+                    }
+                    header_end = eb + 1;
+                }
+            }
+            loop {
+                while header_end < bytes.len() && bytes[header_end].is_ascii_whitespace() {
+                    header_end += 1;
+                }
+                if starts_with_kw(&clean[header_end..], "requires") {
+                    header_end += "requires".len();
+                    let c_start = header_end;
+                    while header_end < bytes.len()
+                        && bytes[header_end] != b'{'
+                        && !starts_with_kw(&clean[header_end..], "requires")
+                        && !starts_with_kw(&clean[header_end..], "ensures")
+                    {
+                        header_end += 1;
+                    }
+                    let expr = clean[c_start..header_end].trim();
+                    if !expr.is_empty() {
+                        requires.push(expr.to_owned());
+                    }
+                } else if starts_with_kw(&clean[header_end..], "ensures") {
+                    header_end += "ensures".len();
+                    while header_end < bytes.len()
+                        && bytes[header_end] != b'{'
+                        && !starts_with_kw(&clean[header_end..], "requires")
+                        && !starts_with_kw(&clean[header_end..], "ensures")
+                    {
+                        header_end += 1;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if header_end < bytes.len()
+                && bytes[header_end] == b'{'
+                && let Some(end) = find_matching(bytes, header_end, b'{', b'}')
+            {
+                functions.push(FnHeader {
+                    handle: format!("@fn:{fn_idx}"),
+                    name,
+                    is_pub,
+                    is_crypto_leaf,
+                    has_type_params,
+                    params,
+                    ret_ty_raw,
+                    effects,
+                    requires,
+                });
+                fn_idx += 1;
+                pos = end + 1;
+                continue;
+            }
+        }
+        // Skip current top-level item safely to next line or matching brace.
+        while pos < bytes.len() && bytes[pos] != b'{' && bytes[pos] != b'\n' {
+            pos += 1;
+        }
+        if pos < bytes.len() && bytes[pos] == b'{' {
+            if let Some(end) = find_matching(bytes, pos, b'{', b'}') {
+                pos = end + 1;
+            } else {
+                break;
+            }
+        } else if pos < bytes.len() {
+            pos += 1;
+        }
+    }
+
+    ParsedFile { structs, functions }
+}
+
+fn starts_with_kw(s: &str, kw: &str) -> bool {
+    if !s.starts_with(kw) {
+        return false;
+    }
+    match s.as_bytes().get(kw.len()) {
+        None => true,
+        Some(b) => !(b.is_ascii_alphanumeric() || *b == b'_'),
+    }
+}
+
+fn read_ident(src: &str, mut pos: usize) -> (String, usize) {
+    let bytes = src.as_bytes();
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let start = pos;
+    while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+        pos += 1;
+    }
+    (src[start..pos].to_owned(), pos)
+}
+
+fn resolve_diff_ty(
+    raw: &str,
+    structs: &BTreeMap<String, StructDef>,
+    visiting: &mut BTreeSet<String>,
+) -> Result<DiffTy, String> {
+    let t = raw.trim();
+    match t {
+        "Bool" => return Ok(DiffTy::Bool),
+        "U8" => return Ok(DiffTy::U8),
+        "U16" => return Ok(DiffTy::U16),
+        "U32" => return Ok(DiffTy::U32),
+        "U64" => return Ok(DiffTy::U64),
+        "I32" => return Ok(DiffTy::I32),
+        "I64" => return Ok(DiffTy::I64),
+        "F32" | "F64" => return Err("floating-point types are unsupported".to_owned()),
+        "Unit" | "Str" | "Bytes" | "ArenaSlice" | "LockGuard" => {
+            return Err(format!("type '{t}' is unsupported"));
+        }
+        _ => {}
+    }
+    if t.starts_with('&') {
+        return Err("reference types are unsupported".to_owned());
+    }
+    if t.starts_with("Secret") || t.contains("Secret<") {
+        return Err("Secret<T> is unsupported (SN-INV-01)".to_owned());
+    }
+    if let Some(inner_arr) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Some((elem_raw, len_raw)) = inner_arr.rsplit_once(';')
+    {
+        let len = len_raw
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| format!("invalid array length in '{t}'"))?;
+        if len == 0 || len > MAX_ARRAY_LEN {
+            return Err(format!(
+                "array length {len} outside supported 1..={MAX_ARRAY_LEN}"
+            ));
+        }
+        let elem = resolve_diff_ty(elem_raw, structs, visiting)?;
+        return Ok(DiffTy::Array(Box::new(elem), len));
+    }
+    if let Some(def) = structs.get(t) {
+        if !visiting.insert(t.to_owned()) {
+            return Err(format!("recursive struct '{t}' is unsupported"));
+        }
+        for (_, fty) in &def.fields {
+            resolve_diff_ty(fty, structs, visiting)?;
+        }
+        visiting.remove(t);
+        return Ok(DiffTy::Struct(t.to_owned()));
+    }
+    Err(format!("unsupported type '{t}'"))
+}
+
+// ---------------------------------------------------------------------------
+// Safe C11 `requires` expression compiler (guards div/rem/shift/index)
+// ---------------------------------------------------------------------------
+
+struct ExprParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    params: &'a BTreeMap<String, DiffTy>,
+    structs: &'a BTreeMap<String, StructDef>,
+}
+
+fn translate_requires_to_c(
+    expr: &str,
+    params: &[(String, DiffTy)],
+    structs: &BTreeMap<String, StructDef>,
+) -> Result<String, String> {
+    let pmap: BTreeMap<String, DiffTy> = params.iter().cloned().collect();
+    let mut p = ExprParser {
+        bytes: expr.as_bytes(),
+        pos: 0,
+        params: &pmap,
+        structs,
+    };
+    let c = p.parse_logic_or()?;
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return Err(format!("unsupported token in requires clause '{expr}'"));
+    }
+    Ok(c)
+}
+
+impl<'a> ExprParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn eat(&mut self, s: &str) -> bool {
+        self.skip_ws();
+        if self.bytes[self.pos..].starts_with(s.as_bytes()) {
+            self.pos += s.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_logic_or(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_logic_and()?;
+        while self.eat("||") {
+            let rhs = self.parse_logic_and()?;
+            lhs = format!("(({lhs}) || ({rhs}))");
+        }
+        Ok(lhs)
+    }
+
+    fn parse_logic_and(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_equality()?;
+        while self.eat("&&") {
+            let rhs = self.parse_equality()?;
+            lhs = format!("(({lhs}) && ({rhs}))");
+        }
+        Ok(lhs)
+    }
+
+    fn parse_equality(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_cmp()?;
+        loop {
+            if self.eat("==") {
+                let rhs = self.parse_cmp()?;
+                lhs = format!("(({lhs}) == ({rhs}))");
+            } else if self.eat("!=") {
+                let rhs = self.parse_cmp()?;
+                lhs = format!("(({lhs}) != ({rhs}))");
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_cmp(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_bit_or()?;
+        loop {
+            if self.eat("<=") {
+                let rhs = self.parse_bit_or()?;
+                lhs = format!("(({lhs}) <= ({rhs}))");
+            } else if self.eat(">=") {
+                let rhs = self.parse_bit_or()?;
+                lhs = format!("(({lhs}) >= ({rhs}))");
+            } else if self.eat("<") && !self.starts_with_char(b'<') {
+                let rhs = self.parse_bit_or()?;
+                lhs = format!("(({lhs}) < ({rhs}))");
+            } else if self.eat(">") && !self.starts_with_char(b'>') {
+                let rhs = self.parse_bit_or()?;
+                lhs = format!("(({lhs}) > ({rhs}))");
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn starts_with_char(&self, ch: u8) -> bool {
+        self.bytes.get(self.pos) == Some(&ch)
+    }
+
+    fn parse_bit_or(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_bit_xor()?;
+        while self.peek_single_bar() {
+            self.pos += 1;
+            let rhs = self.parse_bit_xor()?;
+            lhs = format!("((uint64_t)({lhs}) | (uint64_t)({rhs}))");
+        }
+        Ok(lhs)
+    }
+
+    fn peek_single_bar(&mut self) -> bool {
+        self.skip_ws();
+        self.bytes.get(self.pos) == Some(&b'|') && self.bytes.get(self.pos + 1) != Some(&b'|')
+    }
+
+    fn parse_bit_xor(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_bit_and()?;
+        while self.eat("^") {
+            let rhs = self.parse_bit_and()?;
+            lhs = format!("((uint64_t)({lhs}) ^ (uint64_t)({rhs}))");
+        }
+        Ok(lhs)
+    }
+
+    fn parse_bit_and(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_shift()?;
+        while self.peek_single_amp() {
+            self.pos += 1;
+            let rhs = self.parse_shift()?;
+            lhs = format!("((uint64_t)({lhs}) & (uint64_t)({rhs}))");
+        }
+        Ok(lhs)
+    }
+
+    fn peek_single_amp(&mut self) -> bool {
+        self.skip_ws();
+        self.bytes.get(self.pos) == Some(&b'&') && self.bytes.get(self.pos + 1) != Some(&b'&')
+    }
+
+    fn parse_shift(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_add()?;
+        loop {
+            if self.eat("<<") {
+                let rhs = self.parse_add()?;
+                lhs = format!("sn_diff_shl((uint64_t)({lhs}), (uint64_t)({rhs}), sn_ok)");
+            } else if self.eat(">>") {
+                let rhs = self.parse_add()?;
+                lhs = format!("sn_diff_shr((uint64_t)({lhs}), (uint64_t)({rhs}), sn_ok)");
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_add(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_mul()?;
+        loop {
+            if self.eat("+") {
+                let rhs = self.parse_mul()?;
+                lhs = format!("((uint64_t)({lhs}) + (uint64_t)({rhs}))");
+            } else if self.eat("-") {
+                let rhs = self.parse_mul()?;
+                lhs = format!("((uint64_t)({lhs}) - (uint64_t)({rhs}))");
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul(&mut self) -> Result<String, String> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            if self.eat("*") {
+                let rhs = self.parse_unary()?;
+                lhs = format!("((uint64_t)({lhs}) * (uint64_t)({rhs}))");
+            } else if self.eat("/") {
+                let rhs = self.parse_unary()?;
+                lhs = format!("sn_diff_div((uint64_t)({lhs}), (uint64_t)({rhs}), sn_ok)");
+            } else if self.eat("%") {
+                let rhs = self.parse_unary()?;
+                lhs = format!("sn_diff_rem((uint64_t)({lhs}), (uint64_t)({rhs}), sn_ok)");
+            } else {
+                break;
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<String, String> {
+        if self.eat("!") {
+            let e = self.parse_unary()?;
+            Ok(format!("(!({e}))"))
+        } else if self.eat("~") {
+            let e = self.parse_unary()?;
+            Ok(format!("(~((uint64_t)({e})))"))
+        } else if self.eat("-") {
+            let e = self.parse_unary()?;
+            Ok(format!("((uint64_t)0u - (uint64_t)({e}))"))
+        } else {
+            self.parse_postfix()
+        }
+    }
+
+    fn parse_postfix(&mut self) -> Result<String, String> {
+        let (mut expr, mut ty) = self.parse_primary()?;
+        loop {
+            if self.eat(".") {
+                let fname = self.read_ident()?;
+                let next_ty = match ty {
+                    Some(DiffTy::Struct(ref sn)) => self
+                        .structs
+                        .get(sn)
+                        .and_then(|s| s.fields.iter().find(|(n, _)| n == &fname))
+                        .and_then(|(_, ft)| {
+                            resolve_diff_ty(ft, self.structs, &mut BTreeSet::new()).ok()
+                        }),
+                    _ => None,
+                };
+                expr = format!("{expr}.{fname}");
+                ty = next_ty;
+            } else if self.eat("[") {
+                let idx = self.parse_logic_or()?;
+                if !self.eat("]") {
+                    return Err("unclosed '[' in requires clause".to_owned());
+                }
+                let Some(DiffTy::Array(inner, len)) = ty else {
+                    return Err("index on non-array in requires clause".to_owned());
+                };
+                expr = format!("{expr}.data[sn_diff_idx((uint64_t)({idx}), {len}u, sn_ok)]");
+                ty = Some(*inner);
+            } else {
+                break;
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_primary(&mut self) -> Result<(String, Option<DiffTy>), String> {
+        self.skip_ws();
+        if self.eat("(") {
+            let inner = self.parse_logic_or()?;
+            if !self.eat(")") {
+                return Err("unclosed '(' in requires clause".to_owned());
+            }
+            return Ok((format!("({inner})"), None));
+        }
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err("unexpected end of requires clause".to_owned());
+        };
+        if b.is_ascii_digit() {
+            let start = self.pos;
+            while self.pos < self.bytes.len()
+                && (self.bytes[self.pos].is_ascii_alphanumeric() || self.bytes[self.pos] == b'_')
+            {
+                self.pos += 1;
+            }
+            let lit = std::str::from_utf8(&self.bytes[start..self.pos])
+                .map_err(|_| "invalid utf8 in literal".to_owned())?
+                .replace('_', "");
+            let val = if let Some(h) = lit.strip_prefix("0x") {
+                u64::from_str_radix(h, 16)
+            } else {
+                lit.parse::<u64>()
+            }
+            .map_err(|_| format!("invalid integer literal '{lit}' in requires"))?;
+            return Ok((format!("UINT64_C({val})"), Some(DiffTy::U64)));
+        }
+        let ident = self.read_ident()?;
+        match ident.as_str() {
+            "true" => Ok(("1".to_owned(), Some(DiffTy::Bool))),
+            "false" => Ok(("0".to_owned(), Some(DiffTy::Bool))),
+            _ => {
+                let ty = self.params.get(&ident).cloned();
+                Ok((format!("p_{ident}"), ty))
+            }
+        }
+    }
+
+    fn read_ident(&mut self) -> Result<String, String> {
+        self.skip_ws();
+        let start = self.pos;
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_alphanumeric() || self.bytes[self.pos] == b'_')
+        {
+            self.pos += 1;
+        }
+        if start == self.pos {
+            return Err("expected identifier in requires clause".to_owned());
+        }
+        std::str::from_utf8(&self.bytes[start..self.pos])
+            .map(str::to_owned)
+            .map_err(|_| "invalid utf8 identifier".to_owned())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C11 differential driver generator
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn generate_driver_c(
+    baseline_h: &str,
+    fn_name: &str,
+    params: &[(String, DiffTy)],
+    ret_ty: &DiffTy,
+    structs: &BTreeMap<String, StructDef>,
+    requires: &[String],
+    seed: u64,
+    samples: usize,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let _ = writeln!(out, "#include \"{baseline_h}\"");
+    let _ = writeln!(out, "#include <inttypes.h>");
+    let _ = writeln!(out, "#include <stdint.h>");
+    let _ = writeln!(out, "#include <stdio.h>");
+    let _ = writeln!(out, "#include <string.h>");
+    let _ = writeln!(out);
+
+    let proto_params = if params.is_empty() {
+        "void".to_owned()
+    } else {
+        params
+            .iter()
+            .map(|(n, t)| format!("{} p_{n}", t.c_type()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let ret_c = ret_ty.c_type();
+    let _ = writeln!(out, "extern {ret_c} v0_sn_{fn_name}({proto_params});");
+    let _ = writeln!(out, "extern {ret_c} v1_sn_{fn_name}({proto_params});");
+    let _ = writeln!(out);
+
+    // Safe arithmetic/index helpers for precondition evaluation (never trigger UBSan).
+    out.push_str(
+        "static uint64_t sn_diff_rng(uint64_t *s) {\n\
+         \x20   uint64_t x = *s;\n\
+         \x20   x ^= x >> 12u;\n\
+         \x20   x ^= x << 25u;\n\
+         \x20   x ^= x >> 27u;\n\
+         \x20   *s = x;\n\
+         \x20   return x * UINT64_C(2685821657736338717);\n\
+         }\n\
+         static uint64_t sn_diff_div(uint64_t a, uint64_t b, int *ok) {\n\
+         \x20   if (b == 0u) { *ok = 0; return 0u; }\n\
+         \x20   return a / b;\n\
+         }\n\
+         static uint64_t sn_diff_rem(uint64_t a, uint64_t b, int *ok) {\n\
+         \x20   if (b == 0u) { *ok = 0; return 0u; }\n\
+         \x20   return a % b;\n\
+         }\n\
+         static uint64_t sn_diff_shl(uint64_t a, uint64_t b, int *ok) {\n\
+         \x20   if (b >= 64u) { *ok = 0; return 0u; }\n\
+         \x20   return a << b;\n\
+         }\n\
+         static uint64_t sn_diff_shr(uint64_t a, uint64_t b, int *ok) {\n\
+         \x20   if (b >= 64u) { *ok = 0; return 0u; }\n\
+         \x20   return a >> b;\n\
+         }\n\
+         static uint64_t sn_diff_idx(uint64_t i, uint64_t len, int *ok) {\n\
+         \x20   if (i >= len) { *ok = 0; return 0u; }\n\
+         \x20   return i;\n\
+         }\n",
+    );
+
+    // Emit recursive field-by-field equality and print helpers (never memcmp on structs).
+    let mut emitted = BTreeSet::new();
+    for (_, ty) in params {
+        emit_type_helpers(ty, structs, &mut emitted, &mut out)?;
+    }
+    emit_type_helpers(ret_ty, structs, &mut emitted, &mut out)?;
+
+    // Emit precondition checker.
+    let precond_sig = if params.is_empty() {
+        "void".to_owned()
+    } else {
+        proto_params.clone()
+    };
+    let _ = writeln!(out, "static int sn_diff_precond({precond_sig}) {{");
+    let _ = writeln!(out, "    int ok_flag = 1;");
+    let _ = writeln!(out, "    int *sn_ok = &ok_flag;");
+    let _ = writeln!(out, "    (void)sn_ok;");
+    let _ = writeln!(out, "    (void)sn_diff_rng;");
+    let _ = writeln!(out, "    (void)sn_diff_div;");
+    let _ = writeln!(out, "    (void)sn_diff_rem;");
+    let _ = writeln!(out, "    (void)sn_diff_shl;");
+    let _ = writeln!(out, "    (void)sn_diff_shr;");
+    let _ = writeln!(out, "    (void)sn_diff_idx;");
+    for m in &emitted {
+        let _ = writeln!(out, "    (void)sn_eq_{m};");
+        let _ = writeln!(out, "    (void)sn_print_{m};");
+    }
+    for (n, _) in params {
+        let _ = writeln!(out, "    (void)p_{n};");
+    }
+    for req in requires {
+        let c_expr = translate_requires_to_c(req, params, structs)?;
+        let _ = writeln!(out, "    if (!({c_expr}) || !ok_flag) {{ return 0; }}");
+    }
+    let _ = writeln!(out, "    return ok_flag;");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    // Emit single-case runner.
+    let _ = writeln!(
+        out,
+        "static int sn_diff_run_one(int trace, int *valid_cnt{comma}{params_sig}) {{",
+        comma = if params.is_empty() { "" } else { ", " },
+        params_sig = if params.is_empty() {
+            String::new()
+        } else {
+            proto_params.clone()
+        }
+    );
+    let call_args = params
+        .iter()
+        .map(|(n, _)| format!("p_{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        out,
+        "    if (!sn_diff_precond({call_args})) {{ return 0; }}"
+    );
+    let _ = writeln!(out, "    (*valid_cnt)++;");
+    let _ = writeln!(out, "    if (trace) {{");
+    let _ = writeln!(out, "        printf(\"TRY inputs=(\");");
+    for (idx, (n, ty)) in params.iter().enumerate() {
+        if idx > 0 {
+            let _ = writeln!(out, "        printf(\", \");");
+        }
+        let _ = writeln!(out, "        sn_print_{}(p_{n});", ty.mangle());
+    }
+    let _ = writeln!(out, "        printf(\")\\n\");");
+    let _ = writeln!(out, "        fflush(stdout);");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    {ret_c} r0 = v0_sn_{fn_name}({call_args});");
+    let _ = writeln!(out, "    {ret_c} r1 = v1_sn_{fn_name}({call_args});");
+    let _ = writeln!(out, "    if (!sn_eq_{}(r0, r1)) {{", ret_ty.mangle());
+    let _ = writeln!(out, "        printf(\"REFUTED inputs=(\");");
+    for (idx, (n, ty)) in params.iter().enumerate() {
+        if idx > 0 {
+            let _ = writeln!(out, "        printf(\", \");");
+        }
+        let _ = writeln!(out, "        sn_print_{}(p_{n});", ty.mangle());
+    }
+    let _ = writeln!(out, "        printf(\") old=\");");
+    let _ = writeln!(out, "        sn_print_{}(r0);", ret_ty.mangle());
+    let _ = writeln!(out, "        printf(\" new=\");");
+    let _ = writeln!(out, "        sn_print_{}(r1);", ret_ty.mangle());
+    let _ = writeln!(out, "        printf(\"\\n\");");
+    let _ = writeln!(out, "        fflush(stdout);");
+    let _ = writeln!(out, "        return 10;");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    return 0;");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+
+    // Emit main with deterministic boundary vectors + xorshift64* PRNG loop.
+    let _ = writeln!(out, "int main(int argc, char **argv) {{");
+    let _ = writeln!(
+        out,
+        "    int trace = (argc > 1 && strcmp(argv[1], \"--trace\") == 0);"
+    );
+    let _ = writeln!(out, "    uint64_t rng = UINT64_C({seed});");
+    let _ = writeln!(out, "    if (rng == 0u) {{ rng = UINT64_C(1); }}");
+    let _ = writeln!(out, "    int valid_cnt = 0;");
+    let _ = writeln!(out, "    int total_cnt = 0;");
+    let _ = writeln!(out, "    int rc = 0;");
+
+    if params.is_empty() {
+        let _ = writeln!(out, "    total_cnt++;");
+        let _ = writeln!(out, "    rc = sn_diff_run_one(trace, &valid_cnt);");
+        let _ = writeln!(out, "    if (rc != 0) {{ return rc; }}");
+    } else {
+        // Boundary vectors for scalar parameters (capped at MAX_BOUNDARY_VECTORS).
+        if params.iter().all(|(_, t)| t.is_scalar()) && params.len() <= 3 {
+            let mut bvecs: Vec<Vec<String>> = vec![Vec::new()];
+            for (_, ty) in params {
+                let vals = boundary_literals(ty);
+                let mut next = Vec::new();
+                for prefix in &bvecs {
+                    for v in &vals {
+                        if next.len() >= MAX_BOUNDARY_VECTORS {
+                            break;
+                        }
+                        let mut row = prefix.clone();
+                        row.push((*v).to_owned());
+                        next.push(row);
+                    }
+                }
+                bvecs = next;
+            }
+            for row in bvecs {
+                let args_s = row.join(", ");
+                let _ = writeln!(out, "    total_cnt++;");
+                let _ = writeln!(
+                    out,
+                    "    rc = sn_diff_run_one(trace, &valid_cnt, {args_s});"
+                );
+                let _ = writeln!(out, "    if (rc != 0) {{ return rc; }}");
+            }
+        }
+        let _ = writeln!(out, "    for (int i = 0; i < {samples}; ++i) {{");
+        for (n, ty) in params {
+            let _ = writeln!(out, "        {} p_{n};", ty.c_type());
+            emit_random_init(&format!("p_{n}"), ty, structs, &mut out, 2);
+        }
+        let _ = writeln!(out, "        total_cnt++;");
+        let _ = writeln!(
+            out,
+            "        rc = sn_diff_run_one(trace, &valid_cnt, {call_args});"
+        );
+        let _ = writeln!(out, "        if (rc != 0) {{ return rc; }}");
+        let _ = writeln!(out, "    }}");
+    }
+
+    let _ = writeln!(
+        out,
+        "    printf(\"DONE valid=%d total=%d\\n\", valid_cnt, total_cnt);"
+    );
+    let _ = writeln!(out, "    return 0;");
+    let _ = writeln!(out, "}}");
+    Ok(out)
+}
+
+fn boundary_literals(ty: &DiffTy) -> Vec<&'static str> {
+    match ty {
+        DiffTy::Bool => vec!["0u", "1u"],
+        DiffTy::U8 => vec!["0u", "1u", "2u", "254u", "255u"],
+        DiffTy::U16 => vec!["0u", "1u", "2u", "65534u", "65535u"],
+        DiffTy::U32 => vec!["0u", "1u", "2u", "UINT32_MAX - 1u", "UINT32_MAX"],
+        DiffTy::U64 => vec!["0u", "1u", "2u", "UINT64_MAX - 1u", "UINT64_MAX"],
+        DiffTy::I32 => vec!["INT32_MIN", "-1", "0", "1", "INT32_MAX"],
+        DiffTy::I64 => vec!["INT64_MIN", "-1", "0", "1", "INT64_MAX"],
+        DiffTy::Array(_, _) | DiffTy::Struct(_) => vec![],
+    }
+}
+
+fn emit_random_init(
+    lhs: &str,
+    ty: &DiffTy,
+    structs: &BTreeMap<String, StructDef>,
+    out: &mut String,
+    indent: usize,
+) {
+    let pad = "    ".repeat(indent);
+    match ty {
+        DiffTy::Bool => {
+            let _ = writeln!(out, "{pad}{lhs} = (uint8_t)(sn_diff_rng(&rng) & 1u);");
+        }
+        DiffTy::U8 => {
+            let _ = writeln!(out, "{pad}{lhs} = (uint8_t)(sn_diff_rng(&rng) & 0xffu);");
+        }
+        DiffTy::U16 => {
+            let _ = writeln!(out, "{pad}{lhs} = (uint16_t)(sn_diff_rng(&rng) & 0xffffu);");
+        }
+        DiffTy::U32 => {
+            let _ = writeln!(
+                out,
+                "{pad}{lhs} = (uint32_t)(sn_diff_rng(&rng) & 0xffffffffu);"
+            );
+        }
+        DiffTy::U64 => {
+            let _ = writeln!(out, "{pad}{lhs} = sn_diff_rng(&rng);");
+        }
+        DiffTy::I32 => {
+            let _ = writeln!(
+                out,
+                "{pad}{{ uint32_t u = (uint32_t)(sn_diff_rng(&rng) & 0xffffffffu); memcpy(&{lhs}, &u, sizeof({lhs})); }}"
+            );
+        }
+        DiffTy::I64 => {
+            let _ = writeln!(
+                out,
+                "{pad}{{ uint64_t u = sn_diff_rng(&rng); memcpy(&{lhs}, &u, sizeof({lhs})); }}"
+            );
+        }
+        DiffTy::Array(inner, len) => {
+            let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
+            let _ = writeln!(
+                out,
+                "{pad}for (size_t k_{indent} = 0u; k_{indent} < {len}u; ++k_{indent}) {{"
+            );
+            emit_random_init(
+                &format!("{lhs}.data[k_{indent}]"),
+                inner,
+                structs,
+                out,
+                indent + 1,
+            );
+            let _ = writeln!(out, "{pad}}}");
+        }
+        DiffTy::Struct(name) => {
+            let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
+            if let Some(def) = structs.get(name) {
+                for (fname, fty_raw) in &def.fields {
+                    if let Ok(fty) = resolve_diff_ty(fty_raw, structs, &mut BTreeSet::new()) {
+                        emit_random_init(&format!("{lhs}.{fname}"), &fty, structs, out, indent);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn emit_type_helpers(
+    ty: &DiffTy,
+    structs: &BTreeMap<String, StructDef>,
+    emitted: &mut BTreeSet<String>,
+    out: &mut String,
+) -> Result<(), String> {
+    let m = ty.mangle();
+    if !emitted.insert(m.clone()) {
+        return Ok(());
+    }
+    let cty = ty.c_type();
+    match ty {
+        DiffTy::Bool | DiffTy::U8 | DiffTy::U16 | DiffTy::U32 | DiffTy::U64 => {
+            let _ = writeln!(
+                out,
+                "static int sn_eq_{m}({cty} a, {cty} b) {{ return a == b; }}"
+            );
+            let _ = writeln!(
+                out,
+                "static void sn_print_{m}({cty} a) {{ printf(\"%\" PRIu64, (uint64_t)a); }}"
+            );
+        }
+        DiffTy::I32 | DiffTy::I64 => {
+            let _ = writeln!(
+                out,
+                "static int sn_eq_{m}({cty} a, {cty} b) {{ return a == b; }}"
+            );
+            let _ = writeln!(
+                out,
+                "static void sn_print_{m}({cty} a) {{ printf(\"%\" PRId64, (int64_t)a); }}"
+            );
+        }
+        DiffTy::Array(inner, len) => {
+            emit_type_helpers(inner, structs, emitted, out)?;
+            let im = inner.mangle();
+            let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
+            let _ = writeln!(out, "    for (size_t i = 0u; i < {len}u; ++i) {{");
+            let _ = writeln!(
+                out,
+                "        if (!sn_eq_{im}(a.data[i], b.data[i])) {{ return 0; }}"
+            );
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "    return 1;");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
+            let _ = writeln!(out, "    printf(\"[\");");
+            let _ = writeln!(out, "    for (size_t i = 0u; i < {len}u; ++i) {{");
+            let _ = writeln!(out, "        if (i > 0u) {{ printf(\",\"); }}");
+            let _ = writeln!(out, "        sn_print_{im}(a.data[i]);");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "    printf(\"]\");");
+            let _ = writeln!(out, "}}");
+        }
+        DiffTy::Struct(name) => {
+            let def = structs
+                .get(name)
+                .ok_or_else(|| format!("missing struct '{name}'"))?;
+            let mut f_types = Vec::new();
+            for (fname, fty_raw) in &def.fields {
+                let fty = resolve_diff_ty(fty_raw, structs, &mut BTreeSet::new())?;
+                emit_type_helpers(&fty, structs, emitted, out)?;
+                f_types.push((fname.clone(), fty));
+            }
+            let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
+            for (fname, fty) in &f_types {
+                let _ = writeln!(
+                    out,
+                    "    if (!sn_eq_{}(a.{fname}, b.{fname})) {{ return 0; }}",
+                    fty.mangle()
+                );
+            }
+            let _ = writeln!(out, "    return 1;");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
+            let _ = writeln!(out, "    printf(\"{{\");");
+            for (idx, (fname, fty)) in f_types.iter().enumerate() {
+                if idx > 0 {
+                    let _ = writeln!(out, "    printf(\",\");");
+                }
+                let _ = writeln!(out, "    printf(\"{fname}:\");");
+                let _ = writeln!(out, "    sn_print_{}(a.{fname});", fty.mangle());
+            }
+            let _ = writeln!(out, "    printf(\"}}\");");
+            let _ = writeln!(out, "}}");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// K-INV-12 scrubbing and JSON escaping
+// ---------------------------------------------------------------------------
+
+fn scrub_k_inv_12(raw: &str, max_len: usize) -> String {
+    let single_line: String = raw
+        .chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut out = String::new();
+    for tok in single_line.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        let is_hex64 = tok.len() == 64 && tok.bytes().all(|b| b.is_ascii_hexdigit());
+        let is_secret = lower.starts_with("ghp_")
+            || lower.starts_with("sk-")
+            || lower.starts_with("akia")
+            || lower.starts_with("xoxb-")
+            || lower.starts_with("gho_");
+        let is_abs_path = tok.starts_with("/Users/")
+            || tok.starts_with("/home/")
+            || tok.starts_with("/tmp/")
+            || tok.starts_with("/var/folders/")
+            || (tok.len() >= 3
+                && tok.as_bytes()[1] == b':'
+                && (tok.as_bytes()[2] == b'\\' || tok.as_bytes()[2] == b'/'));
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if is_hex64 {
+            out.push_str("<hash>");
+        } else if is_secret {
+            out.push_str("<redacted>");
+        } else if is_abs_path {
+            out.push_str("<path>");
+        } else {
+            out.push_str(tok);
+        }
+    }
+    if out.len() > max_len {
+        let mut cut = max_len;
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+    }
+    out
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
