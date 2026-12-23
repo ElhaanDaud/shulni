@@ -830,7 +830,7 @@ fn render_sync_block(
             Some(s.trim_end().to_owned())
         }
         "trinity_matrix" => Some(format!(
-            "| Pillar | Prefix | Role |\n| :--- | :--- | :--- |\n| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | {} |\n| [**Shulni**]({}) | `sn` / `.sn` | {} |\n| [**Prangri**](https://prangri.sharbh.dev/) | `pn` | {} |",
+            "| Pillar | Prefix | Role |\n| :--- | :--- | :--- |\n| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | {} |\n| [**Shulni**]({}) | `sn` / `.sn` | {} |\n| [**Prangri**](https://prangri.dev/) | `pn` | {} |",
             m.trinity_sharbh, m.canonical_url, m.trinity_shulni, m.trinity_prangri
         )),
         "license_footer" => Some(format!(

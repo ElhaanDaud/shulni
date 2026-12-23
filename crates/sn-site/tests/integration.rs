@@ -116,7 +116,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html must not contain stale Active Scaffold label"
     );
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
-    for url in ["https://sharbh.dev/", "https://prangri.sharbh.dev/"] {
+    for url in ["https://sharbh.dev/", "https://prangri.dev/"] {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");
     }
@@ -309,7 +309,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         assert!(!html.contains("<noscript"), "{rel}");
         for url in [
             "https://sharbh.dev/learn/play/",
-            "https://prangri.sharbh.dev/play/",
+            "https://prangri.dev/play/",
         ] {
             assert!(html.contains(url), "{rel} missing {url}");
         }
@@ -319,7 +319,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     assert!(!learn_html.contains("<script"));
     for url in [
         "https://sharbh.dev/learn/play/",
-        "https://prangri.sharbh.dev/play/",
+        "https://prangri.dev/play/",
     ] {
         assert!(learn_html.contains(url), "learn hub missing {url}");
     }

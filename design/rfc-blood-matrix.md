@@ -11,7 +11,7 @@
 
 ## 1. Overview
 
-This document defines an evidence-gated adopt-or-diverge design between **Shulni** (`sn` / `.sn`, pure-Rust compiler `srx-sn`) and [anomalyco/blood](https://github.com/anomalyco/blood) (`MIT`). It separates four work phases so compiler defect fixes and benchmark preparation do not stall [Prangri](https://prangri.sharbh.dev/) (`10` `pn-*` GUI crates, `v0.2.0`) or mutate frozen ledgers:
+This document defines an evidence-gated adopt-or-diverge design between **Shulni** (`sn` / `.sn`, pure-Rust compiler `srx-sn`) and [anomalyco/blood](https://github.com/anomalyco/blood) (`MIT`). It separates four work phases so compiler defect fixes and benchmark preparation do not stall [Prangri](https://prangri.dev/) (`10` `pn-*` GUI crates, `v0.2.0`) or mutate frozen ledgers:
 
 * **Phase 0 (`v0.1.0` defect closure):** Close verified `v0.0.1` defects in `crates/srx-sn` (including package commands in `pkg.rs`). Track these as standalone `plan/tasks/` items independent of Blood policy debates.
 * **Phase 1 (`G0` / `G2` evaluation):** Run a 2-week `G0` hardware check separately from a supplemental `G2` local-LLM benchmark (`crates/srx-sn/bench/blood/`). Leave `.srx/gates.yaml` and `crates/srx-sn/bench/llm/tasks.yaml` unchanged.

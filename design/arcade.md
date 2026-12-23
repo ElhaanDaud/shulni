@@ -18,7 +18,7 @@ The arcade targets two outcomes:
 1. **Tactile language pedagogy:** Teach Shulni effect rows, lexical arenas, affine `Secret<T>`, `edit-CAS`, strict ISO C11, and X-Wing PQC rules.
 2. **Organic developer growth:** Turn systems engineers and Rust builders into visitors and contributors of [SharbhDev/shulni](https://github.com/SharbhDev/shulni), [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh), and [SharbhDev/prangri](https://github.com/SharbhDev/prangri).
 
-JavaScript and WebAssembly ship only on `shulni.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.sharbh.dev/play/` (`pn-arcade`) for 18 Trinity games total.
+JavaScript and WebAssembly ship only on `shulni.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.dev/play/` (`pn-arcade`) for 18 Trinity games total.
 
 M3 to M9 add these visual and gameplay upgrades:
 
