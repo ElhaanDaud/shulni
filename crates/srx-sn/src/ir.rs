@@ -7,6 +7,8 @@ use crate::frontend::{
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod float_check;
+
 /// Typed basic-block index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub u32);
@@ -189,6 +191,38 @@ impl IrTy {
             Ty::Array(inner, len) => Self::Array(Box::new(Self::from_surface(inner)), *len),
             Ty::ArrayParam(inner, _) => Self::Array(Box::new(Self::from_surface(inner)), 0),
             Ty::ConstInt(_) => Self::U32,
+        }
+    }
+
+    /// Reports whether the C11 and wasm backends represent this type as an integer
+    /// scalar value, not as a pointer to memory. This set holds the integer types,
+    /// `Bool`, `Handle<T>`, `Secret<T>`, `LockGuard`, and each `Named` type that is
+    /// not an aggregate. References and aggregates are not in this set.
+    /// `is_aggregate` reports whether a `Named` type is a struct or a tagged enum.
+    pub fn has_int_repr(&self, is_aggregate: impl Fn(&str) -> bool) -> bool {
+        match self {
+            Self::Bool
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::U64
+            | Self::I8
+            | Self::I16
+            | Self::I32
+            | Self::I64
+            | Self::SecretHandle
+            | Self::LockGuard
+            | Self::Handle(_) => true,
+            Self::Named(n) => !is_aggregate(n),
+            Self::Unit
+            | Self::F32
+            | Self::F64
+            | Self::Str
+            | Self::Bytes
+            | Self::Ref { .. }
+            | Self::Option(_)
+            | Self::Result(_, _)
+            | Self::Array(_, _) => false,
         }
     }
 
@@ -1455,6 +1489,15 @@ pub fn lower_and_check_with_config(
 
     // Check const initializer expressions for secret taint (SN-INV-01).
     for c in &consts {
+        float_check::FloatCheck {
+            ty_ctx: &ty_ctx,
+            file: &module.file,
+            fn_name: &c.name,
+            ret_ty: &c.ty,
+            scopes: Vec::new(),
+            errs: &mut errs,
+        }
+        .check_const(&c.value);
         let empty_secrets = BTreeSet::new();
         let empty_scopes: Vec<BTreeMap<String, IrTy>> = Vec::new();
         if expr_contains_secret(&c.value, &empty_secrets, &empty_scopes, &ty_ctx) {
@@ -2212,6 +2255,21 @@ pub fn lower_and_check_with_config(
             }
         }
 
+        float_check::FloatCheck {
+            ty_ctx: &ty_ctx,
+            file: &module.file,
+            fn_name: &f.name,
+            ret_ty: &fn_ret_ir,
+            scopes: vec![
+                params
+                    .iter()
+                    .map(|(name, ty, _)| (name.clone(), ty.clone()))
+                    .collect(),
+            ],
+            errs: &mut errs,
+        }
+        .check_body(&f.body);
+
         let declared = declared_map.get(&f.name).copied().unwrap_or_default();
         if f.is_pub && (inferred.0 & !declared.0) != 0 {
             let missing: Vec<&'static str> = EffectSet(inferred.0 & !declared.0)
@@ -2716,6 +2774,14 @@ struct IrTypeCtx {
     profile: TargetProfile,
 }
 
+impl IrTypeCtx {
+    fn has_int_repr(&self, ty: &IrTy) -> bool {
+        ty.has_int_repr(|n| {
+            self.struct_fields.contains_key(n) || self.tagged_variants.values().any(|e| e == n)
+        })
+    }
+}
+
 fn is_signed_ir_int(ty: &IrTy) -> bool {
     matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
 }
@@ -2757,6 +2823,19 @@ fn lookup_local_ty(locals_scope: &[BTreeMap<String, IrTy>], name: &str) -> Optio
         }
     }
     None
+}
+
+fn arm_binding_ty(scr_ty: &IrTy, pat: &str, ty_ctx: &IrTypeCtx) -> IrTy {
+    match (scr_ty, pat) {
+        (IrTy::Option(inner), "Some") => (**inner).clone(),
+        (IrTy::Result(ok, _), "Ok") => (**ok).clone(),
+        (IrTy::Result(_, err), "Err") => (**err).clone(),
+        _ => ty_ctx
+            .tagged_variant_payloads
+            .get(pat)
+            .cloned()
+            .unwrap_or(IrTy::U64),
+    }
 }
 
 fn infer_ir_expr_ty(
@@ -2909,16 +2988,7 @@ fn infer_ir_expr_ty(
             let mut acc = IrTy::Unit;
             for arm in arms {
                 let arm_ty = if let Some(binding) = &arm.binding {
-                    let b_ty = match (&scr_ty, arm.pat.as_str()) {
-                        (IrTy::Option(inner), "Some") => (**inner).clone(),
-                        (IrTy::Result(ok, _), "Ok") => (**ok).clone(),
-                        (IrTy::Result(_, err), "Err") => (**err).clone(),
-                        _ => ty_ctx
-                            .tagged_variant_payloads
-                            .get(&arm.pat)
-                            .cloned()
-                            .unwrap_or(IrTy::U64),
-                    };
+                    let b_ty = arm_binding_ty(&scr_ty, &arm.pat, ty_ctx);
                     let mut scoped = locals_scope.to_vec();
                     let mut arm_scope = BTreeMap::new();
                     arm_scope.insert(binding.clone(), b_ty);
@@ -4194,16 +4264,7 @@ fn check_expr(
                 covered_pats.insert(arm.pat.as_str());
                 let mut arm_scope = BTreeMap::new();
                 if let Some(binding) = &arm.binding {
-                    let b_ty = match (&scr_ty, arm.pat.as_str()) {
-                        (IrTy::Option(inner), "Some") => inner.as_ref().clone(),
-                        (IrTy::Result(ok, _), "Ok") => ok.as_ref().clone(),
-                        (IrTy::Result(_, err), "Err") => err.as_ref().clone(),
-                        _ => ty_ctx
-                            .tagged_variant_payloads
-                            .get(&arm.pat)
-                            .cloned()
-                            .unwrap_or(IrTy::U64),
-                    };
+                    let b_ty = arm_binding_ty(&scr_ty, &arm.pat, ty_ctx);
                     arm_scope.insert(binding.clone(), b_ty);
                 }
                 locals_scope.push(arm_scope);

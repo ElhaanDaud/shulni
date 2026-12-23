@@ -1,0 +1,430 @@
+//! Float checks: `IR_FLOAT_OP`, `IR_FLOAT_COND`, and `IR_FLOAT_TO_INT`.
+//!
+//! The C11 backend lowers integer-only operators, branch conditions, match
+//! scrutinees, and array indexes through integer casts. An implicit
+//! float-to-integer conversion is also a raw C cast. A raw C cast of NaN or of
+//! an out-of-range float is undefined behavior. The wasm backend has no valid
+//! lowering for these forms. This pass rejects these forms before any backend
+//! runs:
+//!
+//! * `IR_FLOAT_OP`: a float operand of `%`, `&`, `|`, `^`, `<<`, `>>`, `~`,
+//!   `!`, `&&`, `||`, `%=`, `&=`, `|=`, `^=`, `<<=`, or `>>=`.
+//! * `IR_FLOAT_COND`: a float `if` condition, `while` condition, or `match`
+//!   scrutinee.
+//! * `IR_FLOAT_TO_INT`: a float value that flows into a type with an integer
+//!   representation (`IrTy::has_int_repr`): an integer type, `Bool`, a
+//!   unit-only enum, `Handle<T>`, `Secret<T>`, or `LockGuard`.
+//!
+//!   The pass walks the expected type through these sinks: `let` annotations,
+//!   assignments, compound assignments, returns and tail values, function,
+//!   `extern fn`, interface method, and builtin call arguments, struct
+//!   fields, `Some`/`Ok`/`Err` and tagged variant payloads, array literal and
+//!   repeat elements, `if` and `match` result values, `?` error payloads,
+//!   array indexes, `for` range bounds, and `const` initializers.
+//!
+//! Monomorphization rewrites interface method calls into function calls
+//! before this pass, so the function call rule checks their arguments.
+//! Contract predicates reject float types in `validate_contract_ir_expr`.
+
+use super::{
+    IrTy, IrTypeCtx, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_signed_ir_int,
+    lookup_local_ty, make_diag,
+};
+use crate::frontend::{AssignOp, BinOp, Diagnostic, Expr, FixKind, MatchArm, Span, Stmt, UnOp};
+use std::collections::BTreeMap;
+
+pub(super) struct FloatCheck<'a> {
+    pub(super) ty_ctx: &'a IrTypeCtx,
+    pub(super) file: &'a str,
+    pub(super) fn_name: &'a str,
+    pub(super) ret_ty: &'a IrTy,
+    pub(super) scopes: Vec<BTreeMap<String, IrTy>>,
+    pub(super) errs: &'a mut Vec<Diagnostic>,
+}
+
+fn rejects_float(op: BinOp) -> bool {
+    match op {
+        BinOp::Rem
+        | BinOp::BitAnd
+        | BinOp::BitOr
+        | BinOp::BitXor
+        | BinOp::Shl
+        | BinOp::Shr
+        | BinOp::And
+        | BinOp::Or => true,
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::Gt
+        | BinOp::Ge => false,
+    }
+}
+
+/// The operator check reports a float operand of these forms.
+/// The conversion check skips them, so each fault gets one diagnostic.
+fn operator_reports_float(e: &Expr) -> bool {
+    match e {
+        Expr::Bin { op, .. } => rejects_float(*op),
+        Expr::Unary { op, .. } => matches!(op, UnOp::Not | UnOp::BitNot),
+        _ => false,
+    }
+}
+
+impl<'a> FloatCheck<'a> {
+    /// Checks the body of one function. The tail value flows into the return type.
+    pub(super) fn check_body(&mut self, body: &[Stmt]) {
+        let ret_ty: &'a IrTy = self.ret_ty;
+        self.block(body, Some(ret_ty));
+    }
+
+    /// Checks one `const` initializer against its declared type.
+    pub(super) fn check_const(&mut self, value: &Expr) {
+        let ty: &'a IrTy = self.ret_ty;
+        self.expr(value, Some(ty));
+    }
+
+    fn ty(&self, expr: &Expr) -> IrTy {
+        infer_ir_expr_ty(expr, &self.scopes, self.ty_ctx)
+    }
+
+    fn diag(&mut self, code: &str, span: Span, message: String) {
+        self.errs.push(make_diag(
+            code,
+            self.file,
+            span,
+            self.fn_name,
+            message,
+            FixKind::Mechanical,
+        ));
+    }
+
+    fn float_op(&mut self, sym: &str, operand_ty: &IrTy, span: Span) {
+        self.diag(
+            "IR_FLOAT_OP",
+            span,
+            format!(
+                "Operator '{sym}' does not accept a float operand ({operand_ty:?}). Use integer operands."
+            ),
+        );
+    }
+
+    fn float_to_int(&mut self, from: &IrTy, to: &IrTy, span: Span) {
+        self.diag(
+            "IR_FLOAT_TO_INT",
+            span,
+            format!(
+                "Implicit conversion from {from:?} to {to:?} is forbidden. A float value can be NaN or out of the target range."
+            ),
+        );
+    }
+
+    fn binary_operands(&mut self, sym: &str, operands: [&IrTy; 2], span: Span) {
+        if let Some(float_ty) = operands.into_iter().find(|t| is_ir_float(t)) {
+            self.float_op(sym, float_ty, span);
+        }
+    }
+
+    fn condition(&mut self, site: &str, cond: &Expr) {
+        self.expr(cond, None);
+        let ty = self.ty(cond);
+        if is_ir_float(&ty) {
+            self.diag(
+                "IR_FLOAT_COND",
+                cond.span(),
+                format!(
+                    "The {site} does not accept a float value ({ty:?}). Use a Bool or integer value."
+                ),
+            );
+        }
+    }
+
+    fn place_ty(&self, name: &str, fields: &[String]) -> Option<IrTy> {
+        let mut ty = lookup_local_ty(&self.scopes, name)?;
+        for field in fields {
+            while let IrTy::Ref { inner, .. } = ty {
+                ty = *inner;
+            }
+            let IrTy::Named(struct_name) = ty else {
+                return None;
+            };
+            ty = self
+                .ty_ctx
+                .struct_fields
+                .get(&struct_name)?
+                .get(field)?
+                .clone();
+        }
+        while let IrTy::Ref { inner, .. } = ty {
+            ty = *inner;
+        }
+        Some(ty)
+    }
+
+    fn assign(&mut self, target: Option<&IrTy>, op: AssignOp, value: &Expr) {
+        let Some(bin_op) = op.to_bin_op() else {
+            self.expr(value, target);
+            return;
+        };
+        self.expr(value, None);
+        let Some(target) = target else {
+            return;
+        };
+        let value_ty = self.ty(value);
+        if rejects_float(bin_op) {
+            self.binary_operands(op.as_str(), [target, &value_ty], value.span());
+        } else if is_ir_float(&value_ty)
+            && self.ty_ctx.has_int_repr(target)
+            && !operator_reports_float(value)
+        {
+            self.float_to_int(&value_ty, target, value.span());
+        }
+    }
+
+    /// Walks a block. The tail expression flows into `tail_ty`.
+    fn block(&mut self, stmts: &[Stmt], tail_ty: Option<&IrTy>) {
+        self.scopes.push(BTreeMap::new());
+        let tail_idx = stmts.len().checked_sub(1);
+        for (i, st) in stmts.iter().enumerate() {
+            match st {
+                Stmt::Expr(e) if Some(i) == tail_idx => self.expr(e, tail_ty),
+                _ => self.stmt(st),
+            }
+        }
+        self.scopes.pop();
+    }
+
+    fn stmt(&mut self, st: &Stmt) {
+        match st {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                let declared = ty.as_ref().map(IrTy::from_surface);
+                self.expr(value, declared.as_ref());
+                let binding_ty = declared.unwrap_or_else(|| self.ty(value));
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(name.clone(), binding_ty);
+                }
+            }
+            Stmt::Assign {
+                name,
+                fields,
+                op,
+                value,
+                ..
+            } => {
+                let target = self.place_ty(name, fields);
+                self.assign(target.as_ref(), *op, value);
+            }
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                op,
+                value,
+                ..
+            } => {
+                self.expr(index, Some(&IrTy::U64));
+                let elem_ty = match self.place_ty(name, fields) {
+                    Some(IrTy::Array(elem_ty, _)) => Some(*elem_ty),
+                    _ => None,
+                };
+                self.assign(elem_ty.as_ref(), *op, value);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.condition("'while' condition", cond);
+                self.block(body, None);
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                let loop_ty =
+                    if is_signed_ir_int(&self.ty(start)) || is_signed_ir_int(&self.ty(end)) {
+                        IrTy::I64
+                    } else {
+                        IrTy::U64
+                    };
+                self.expr(start, Some(&loop_ty));
+                self.expr(end, Some(&loop_ty));
+                self.scopes.push(BTreeMap::from([(var.clone(), loop_ty)]));
+                self.block(body, None);
+                self.scopes.pop();
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(e) = value {
+                    let ret_ty: &'a IrTy = self.ret_ty;
+                    self.expr(e, Some(ret_ty));
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::Expr(e) => self.expr(e, None),
+        }
+    }
+
+    /// Walks `e`. The value of `e` flows into `expected` when it is `Some`.
+    fn expr(&mut self, e: &Expr, expected: Option<&IrTy>) {
+        match e {
+            Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) | Expr::Ident(..) => {}
+            Expr::Call { callee, args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    let arg_ty = self.call_arg_ty(callee, args.len(), i, expected);
+                    self.expr(a, arg_ty.as_ref());
+                }
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                self.expr(receiver, None);
+                for a in args {
+                    self.expr(a, None);
+                }
+            }
+            Expr::Field { target, .. } | Expr::Borrow { target, .. } => self.expr(target, None),
+            Expr::Try(inner, span) => {
+                self.expr(inner, None);
+                let ret_ty: &'a IrTy = self.ret_ty;
+                if let (IrTy::Result(_, err_ty), IrTy::Result(_, ret_err)) =
+                    (self.ty(inner), ret_ty)
+                    && is_ir_float(&err_ty)
+                    && self.ty_ctx.has_int_repr(ret_err)
+                {
+                    self.float_to_int(&err_ty, ret_err, *span);
+                }
+            }
+            Expr::Index { target, index, .. } => {
+                self.expr(target, None);
+                self.expr(index, Some(&IrTy::U64));
+            }
+            Expr::ArrayLit(elems, _) => {
+                let elem_ty = match expected {
+                    Some(IrTy::Array(elem_ty, _)) => Some((**elem_ty).clone()),
+                    _ => elems.first().map(|first| self.ty(first)),
+                };
+                for el in elems {
+                    self.expr(el, elem_ty.as_ref());
+                }
+            }
+            Expr::ArrayRepeat { value, .. } => {
+                let elem_ty = match expected {
+                    Some(IrTy::Array(elem_ty, _)) => Some(elem_ty.as_ref()),
+                    _ => None,
+                };
+                self.expr(value, elem_ty);
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let ty_ctx: &'a IrTypeCtx = self.ty_ctx;
+                let field_tys = ty_ctx.struct_fields.get(name);
+                for (field, value) in fields {
+                    self.expr(value, field_tys.and_then(|m| m.get(field)));
+                }
+            }
+            Expr::Bin { op, lhs, rhs, span } => {
+                self.expr(lhs, None);
+                self.expr(rhs, None);
+                if rejects_float(*op) {
+                    let lhs_ty = self.ty(lhs);
+                    let rhs_ty = self.ty(rhs);
+                    self.binary_operands(op.as_str(), [&lhs_ty, &rhs_ty], *span);
+                }
+            }
+            Expr::Unary { op, expr, span } => {
+                self.expr(expr, None);
+                let operand_ty = self.ty(expr);
+                match op {
+                    UnOp::Not | UnOp::BitNot if is_ir_float(&operand_ty) => {
+                        self.float_op(op.as_str(), &operand_ty, *span);
+                    }
+                    UnOp::Not | UnOp::BitNot | UnOp::Neg => {}
+                }
+            }
+            Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.condition("'if' condition", cond);
+                let result_ty = if else_body.is_empty() {
+                    None
+                } else {
+                    self.result_ty(e, expected)
+                };
+                self.block(then_body, result_ty.as_ref());
+                self.block(else_body, result_ty.as_ref());
+                return;
+            }
+            Expr::Loop { body, .. } => self.block(body, None),
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.condition("'match' scrutinee", scrutinee);
+                let result_ty = self.result_ty(e, expected);
+                self.arms(scrutinee, arms, result_ty.as_ref());
+                return;
+            }
+        }
+        if let Some(target) = expected
+            && self.ty_ctx.has_int_repr(target)
+            && !operator_reports_float(e)
+        {
+            let value_ty = self.ty(e);
+            if is_ir_float(&value_ty) {
+                self.float_to_int(&value_ty, target, e.span());
+            }
+        }
+    }
+
+    /// The type that each `if` or `match` branch value flows into, as the C11 backend selects it.
+    fn result_ty(&self, e: &Expr, expected: Option<&IrTy>) -> Option<IrTy> {
+        let ty = expected
+            .filter(|t| !matches!(t, IrTy::Unit))
+            .cloned()
+            .unwrap_or_else(|| self.ty(e));
+        (!matches!(ty, IrTy::Unit)).then_some(ty)
+    }
+
+    fn arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], result_ty: Option<&IrTy>) {
+        let scrutinee_ty = self.ty(scrutinee);
+        for arm in arms {
+            let mut scope = BTreeMap::new();
+            if let Some(binding) = &arm.binding {
+                let binding_ty = arm_binding_ty(&scrutinee_ty, &arm.pat, self.ty_ctx);
+                scope.insert(binding.clone(), binding_ty);
+            }
+            self.scopes.push(scope);
+            self.expr(&arm.expr, result_ty);
+            self.scopes.pop();
+        }
+    }
+
+    /// The type that argument `idx` of a call to `callee` flows into.
+    fn call_arg_ty(
+        &self,
+        callee: &str,
+        arity: usize,
+        idx: usize,
+        expected: Option<&IrTy>,
+    ) -> Option<IrTy> {
+        match (callee, arity, expected) {
+            ("Some", 1, Some(IrTy::Option(inner))) => Some((**inner).clone()),
+            ("Ok", 1, Some(IrTy::Result(ok, _))) => Some((**ok).clone()),
+            ("Err", 1, Some(IrTy::Result(_, err))) => Some((**err).clone()),
+            ("Some" | "Ok" | "Err", 1, _) => None,
+            ("handle_new" | "Handle::new", 2, _) => Some(IrTy::U32),
+            ("ct_eq", 2, _) => Some(IrTy::U64),
+            _ => {
+                if let Some(payload) = self.ty_ctx.tagged_variant_payloads.get(callee) {
+                    return (idx == 0).then(|| payload.clone());
+                }
+                let (params, _) = self.ty_ctx.fn_sigs.get(callee)?;
+                params.get(idx).map(|(param_ty, _)| param_ty.clone())
+            }
+        }
+    }
+}
