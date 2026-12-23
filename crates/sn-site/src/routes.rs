@@ -595,10 +595,19 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <span>SCORE <strong id=\"arcade-score\">0</strong></span>\n\
 <span>FOCUS <strong id=\"arcade-focus\">50</strong>%</span>\n\
 <span>SRAM <strong id=\"arcade-sram\">64</strong>/256 KiB</span>\n\
+<span>STREAK <strong id=\"arcade-streak\">0</strong></span>\n\
+<span>GRADE <strong id=\"arcade-grade\">D</strong></span>\n\
 </div>\n\
 <span class=\"badge-pill\">Shulni .sn Policy Mirror (Wave-0 Static Rules)</span>\n\
 </div>\n\
 <p id=\"arcade-status\" class=\"arcade-status\" role=\"status\" aria-live=\"polite\">{start_note}</p>\n\
+<div class=\"arcade-controls\" role=\"group\" aria-label=\"Tactical actions\">\n\
+<button type=\"button\" class=\"btn\" data-act=\"4\">Deny (F)</button>\n\
+<button type=\"button\" class=\"btn\" data-act=\"8\">Allow (P)</button>\n\
+<button type=\"button\" class=\"btn\" data-act=\"16\">Cap (E)</button>\n\
+<button type=\"button\" class=\"btn\" data-act=\"32\">Focus (Space)</button>\n\
+<button type=\"button\" id=\"arcade-cvd\" class=\"btn\" aria-pressed=\"false\">CVD-Safe</button>\n\
+</div>\n\
 <div class=\"arcade-controls\">\n\
 <button type=\"button\" id=\"arcade-start\" class=\"btn btn-primary\">{start_btn}</button>\n\
 <button type=\"button\" id=\"arcade-xray-btn\" class=\"btn\">X-Ray Blueprint (X)</button>\n\

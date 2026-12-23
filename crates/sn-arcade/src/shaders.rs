@@ -20,7 +20,7 @@ void main(){
 }
 "#;
 
-/// WebGL2 fragment shader source (`GLSL ES 3.00`) tinted for Shulni emerald obsidian with ACES.
+/// WebGL2 fragment shader source (`GLSL ES 3.00`) tinted for Shulni emerald obsidian with dynamic gate light and ACES.
 pub const FS_SRC: &str = r#"#version 300 es
 precision highp float;
 in vec3 vPos;
@@ -46,16 +46,25 @@ void main(){
   vec3 L = normalize(vec3(0.45, 0.82, 0.48));
   vec3 L2 = normalize(vec3(-0.55, 0.35, -0.75));
   vec3 H = normalize(V + L);
+  vec3 gp = vec3(uEye.x * 3.33, 0.95, -2.2);
+  vec3 pg = gp - vPos;
+  float gd = length(pg);
+  vec3 Lg = pg / max(gd, 0.001);
+  float att = 1.0 / (1.0 + 0.16 * gd * gd);
+  vec3 Hg = normalize(V + Lg);
   float ndl = max(dot(N, L), 0.0);
   float ndl2 = max(dot(N, L2), 0.0);
+  float ndlg = max(dot(N, Lg), 0.0);
   float ndv = max(dot(N, V), 0.0);
   float ndh = max(dot(N, H), 0.0);
+  float ndhg = max(dot(N, Hg), 0.0);
   float metal = uMat.x;
   float rough = uMat.y;
   float em = uMat.z;
   float fl = uMat.w;
   vec3 base = uColor.rgb;
   vec3 rimTint = vec3(0.06, 0.73, 0.51);
+  vec3 gateTint = vec3(0.98, 0.75, 0.14);
   if (vPos.y < 0.08) {
     float gx = abs(fract(vPos.x * 0.869) - 0.5);
     float gz = abs(fract(vPos.z * 0.25 - uTime * 0.7) - 0.5);
@@ -65,8 +74,8 @@ void main(){
   vec3 F0 = mix(vec3(0.04), base, metal);
   vec3 F = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
   vec3 hemi = mix(vec3(0.04, 0.08, 0.07), vec3(0.14, 0.25, 0.21), N.y * 0.5 + 0.5);
-  vec3 spec = ggx(ndh, rough) * F * ndl * 0.74;
-  vec3 diff = base * (1.0 - metal) * (hemi + vec3(1.0, 0.96, 0.90) * ndl * 0.86 + rimTint * ndl2 * 0.34);
+  vec3 spec = (ggx(ndh, rough) * F * ndl * 0.74) + (ggx(ndhg, max(rough, 0.12)) * F * ndlg * att * 0.85 * gateTint);
+  vec3 diff = base * (1.0 - metal) * (hemi + vec3(1.0, 0.96, 0.90) * ndl * 0.86 + rimTint * ndl2 * 0.34 + gateTint * ndlg * att * 0.55);
   float rim = pow(1.0 - ndv, 3.0);
   vec3 rimCol = rimTint * rim * 0.62;
   float pulse = 0.0;
@@ -74,10 +83,11 @@ void main(){
     float d = abs(length(vec2(vPos.x, vPos.z + 2.2)) - (uRipple * 14.0));
     pulse = smoothstep(0.85, 0.0, d) * (1.0 - uRipple) * 0.65;
   }
-  vec3 col = diff + spec + rimCol + base * (em + fl * 0.28) + rimTint * pulse;
+  float vein = em > 0.12 ? (0.86 + 0.14 * sin(vPos.z * 5.0 - uTime * 9.0)) : 1.0;
+  vec3 col = diff + spec + rimCol + base * (em * vein + fl * 0.28) + rimTint * pulse;
   float dist = length(uEye - vPos);
   float fog = clamp((dist - 10.0) / 36.0, 0.0, 1.0);
-  vec3 fogCol = vec3(0.031, 0.141, 0.102);
+  vec3 fogCol = mix(vec3(0.031, 0.141, 0.102), rimTint * 0.20, smoothstep(14.0, 38.0, -vPos.z));
   col = mix(col, fogCol, fog);
   fragColor = vec4(pow(aces(max(col, vec3(0.0))), vec3(0.4545)), uColor.a);
 }

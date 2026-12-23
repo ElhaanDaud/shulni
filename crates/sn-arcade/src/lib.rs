@@ -188,9 +188,22 @@ mod tests {
     #[test]
     fn glsl_and_boot_js_stay_within_budget() {
         assert!(VS_SRC.len() + FS_SRC.len() <= GLSL_MAX_BYTES);
+        assert!(FS_SRC.contains("uEye.x * 3.33"));
         let js = render_boot_js();
         assert!(js.contains("arcade_init"));
         assert!(js.contains("webgl2"));
+        for needle in [
+            "devicePixelRatio",
+            "arcade_resize",
+            "dual-rumble",
+            "[data-act]",
+            "arcade-cvd",
+            "arcade-streak",
+            "arcade-grade",
+            "arcade-rule",
+        ] {
+            assert!(js.contains(needle), "missing {needle} in boot.js");
+        }
         assert!(js.len() < BOOT_JS_GZIP_HARD_CAP * 2);
     }
 

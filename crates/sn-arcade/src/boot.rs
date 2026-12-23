@@ -16,118 +16,108 @@ pub fn render_boot_js() -> String {
     let ol = offset_of!(ArcadeHeader, hud_bytes);
 
     format!(
-        r#"const MG={ARCADE_MAGIC},AB={ARCADE_ABI_VERSION},HD={HEADER_SIZE};
-const OM={om},OV={ov},OC={oc},OA={oa},OH={oh},OL={ol};
-const R=document.getElementById("arcade-root"),S=document.querySelector('script[data-wasm-url]');
-const GM=Number(S?.dataset.gameId)||1;
+        r#"const MG={ARCADE_MAGIC},AB={ARCADE_ABI_VERSION},HD={HEADER_SIZE},OM={om},OV={ov},OC={oc},OA={oa},OH={oh},OL={ol};
+const D=document,W=window,$=i=>D.getElementById(i),R=$("arcade-root"),S=D.querySelector('script[data-wasm-url]'),GM=Number(S?.dataset.gameId)||1;
 if(R&&S){{
-const $=id=>document.getElementById(id),C=$("arcade-canvas");
-const elW=$("arcade-wave"),elH=$("arcade-hp"),elS=$("arcade-score"),elF=$("arcade-focus"),elSt=$("arcade-status"),elSr=$("arcade-sram"),elRu=$("arcade-rule");
-const day=Math.floor(Date.now()/86400000),dec=new TextDecoder();
+const C=$("arcade-canvas"),elW=$("arcade-wave"),elH=$("arcade-hp"),elS=$("arcade-score"),elF=$("arcade-focus"),elSt=$("arcade-status"),elSr=$("arcade-sram"),elStr=$("arcade-streak"),elGr=$("arcade-grade"),elRu=$("arcade-rule");
+const day=Math.floor(Date.now()/864e5),dec=new TextDecoder(),on=(e,v,f)=>e?.addEventListener(v,f),cl=(e,f)=>on(e,"click",f),tx=(e,v)=>{{if(e)e.textContent=v;}},GP=()=>navigator.getGamepads?.()[0];
 let ex=null,gl=null,prog=null,U={{}},M=[],ac=null,raf=0,last=0,cls=false,pd=0,lc=255,pr=255,op=0,sum="";
-if(window.matchMedia&&matchMedia("(prefers-reduced-motion:reduce)").matches)op|=1;
-const dv=()=>new DataView(ex.memory.buffer);
-const setC=v=>{{cls=v;R.classList.toggle("arcade-active",!v);if(v&&raf){{cancelAnimationFrame(raf);raf=0;}}else if(!v&&ex&&!raf){{last=performance.now();raf=requestAnimationFrame(frame);}}}};
-const audio=()=>{{if(!ac&&window.AudioContext)ac=new AudioContext();if(ac&&ac.state==="suspended")ac.resume().catch(()=>{{}});}};
+if(W.matchMedia?.("(prefers-reduced-motion:reduce)").matches)op|=1;
+const dv=()=>new DataView(ex.memory.buffer),go=()=>{{last=performance.now();raf=requestAnimationFrame(frame);}};
+const setC=v=>{{cls=v;R.classList.toggle("arcade-active",!v);if(v&&raf){{cancelAnimationFrame(raf);raf=0;}}else if(!v&&ex&&!raf)go();}};
+const audio=()=>{{if(!ac&&W.AudioContext)ac=new AudioContext();if(ac?.state==="suspended")ac.resume().catch(()=>{{}});}};
+const fit=()=>{{if(!C)return;const b=C.getBoundingClientRect(),d=Math.min(2,W.devicePixelRatio||1),w=Math.max(320,Math.round((b.width||960)*d)),h=Math.max(180,Math.round((b.height||540)*d));if(C.width!==w||C.height!==h){{C.width=w;C.height=h;if(ex)ex.arcade_resize(w,h);}}}};
 const cue=id=>{{
-if(!ac||ac.state!=="running")return;
-const t=ac.currentTime,o=ac.createOscillator(),g=ac.createGain(),f=ac.createBiquadFilter();
-o.type=id===1||id===4||id===7?"sawtooth":"triangle";
-const fq=[0,110,440,293,185,220,523,98,392][id]||220;
+if(ac?.state!=="running")return;
+const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),g=ac.createGain(),f=ac.createBiquadFilter(),lo=id===1||id===4||id===7,fq=[0,110,440,293,185,220,523,98,392][id]||220;
+o.type=lo?"sawtooth":"triangle";o2.type="sine";
 o.frequency.setValueAtTime(fq,t);o.frequency.exponentialRampToValueAtTime(Math.max(50,id===1?46:fq*1.2),t+.14);
-f.type="lowpass";f.frequency.setValueAtTime(id===5?620:1800,t);
-g.gain.setValueAtTime(.001,t);g.gain.linearRampToValueAtTime(.14,t+.012);g.gain.exponentialRampToValueAtTime(.001,t+.16);
-o.connect(f);f.connect(g);g.connect(ac.destination);o.start(t);o.stop(t+.18);
+o2.frequency.setValueAtTime(fq*(lo?.5:1.5),t);
+f.type="lowpass";f.Q.value=2.4;f.frequency.setValueAtTime(id===5?620:1800,t);
+g.gain.setValueAtTime(.001,t);g.gain.linearRampToValueAtTime(.14,t+.012);g.gain.exponentialRampToValueAtTime(.001,t+.19);
+o.connect(f);o2.connect(f);f.connect(g);g.connect(ac.destination);o.start(t);o2.start(t);o.stop(t+.2);o2.stop(t+.2);
+if(!(op&1)&&(lo||id===8))GP()?.vibrationActuator?.playEffect?.("dual-rumble",{{duration:id===4||id===7?110:55,strongMagnitude:id===4||id===7?.75:.35,weakMagnitude:.5}})?.catch(()=>{{}});
 }};
 const mkSh=(ty,src)=>{{const s=gl.createShader(ty);gl.shaderSource(s,src);gl.compileShader(s);return s;}};
 const mkPr=(vs,fs)=>{{
-const p=gl.createProgram();gl.attachShader(p,mkSh(gl.VERTEX_SHADER,vs));gl.attachShader(p,mkSh(gl.FRAGMENT_SHADER,fs));
-gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))return null;
-U={{vp:gl.getUniformLocation(p,"uVP"),md:gl.getUniformLocation(p,"uModel"),ey:gl.getUniformLocation(p,"uEye"),co:gl.getUniformLocation(p,"uColor"),ma:gl.getUniformLocation(p,"uMat"),ti:gl.getUniformLocation(p,"uTime"),rp:gl.getUniformLocation(p,"uRipple")}};
+const p=gl.createProgram(),u=n=>gl.getUniformLocation(p,n);
+gl.attachShader(p,mkSh(gl.VERTEX_SHADER,vs));gl.attachShader(p,mkSh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);
+if(!gl.getProgramParameter(p,gl.LINK_STATUS))return null;
+U={{vp:u("uVP"),md:u("uModel"),ey:u("uEye"),co:u("uColor"),ma:u("uMat"),ti:u("uTime"),rp:u("uRipple")}};
 gl.enable(gl.DEPTH_TEST);return p;
 }};
 const upM=(id,v,tr,ln)=>{{
-const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-const vb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,vb);gl.bufferData(gl.ARRAY_BUFFER,v,gl.STATIC_DRAW);
+const E=gl.ELEMENT_ARRAY_BUFFER,SD=gl.STATIC_DRAW,bf=(k,a)=>{{const b=gl.createBuffer();gl.bindBuffer(k,b);gl.bufferData(k,a,SD);return b;}};
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);bf(gl.ARRAY_BUFFER,v);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
 gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
-const tb=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,tb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,tr,gl.STATIC_DRAW);
-const lb=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,lb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ln,gl.STATIC_DRAW);
-gl.bindVertexArray(null);M[id]={{vao,tb,lb,tc:tr.length,lc:ln.length}};
+const tb=bf(E,tr),lb=bf(E,ln);gl.bindVertexArray(null);M[id]={{vao,tb,lb,tc:tr.length,lc:ln.length}};
 }};
 const pad=()=>{{
-const gp=navigator.getGamepads&&navigator.getGamepads()[0];if(!gp)return;
-if(gp.axes[0]<-.5)pd|=1;else if(gp.axes[0]>.5)pd|=2;
-if(gp.buttons[7]&&gp.buttons[7].pressed)pd|=4;
-if(gp.buttons[0]&&gp.buttons[0].pressed)pd|=8;
-if(gp.buttons[6]&&gp.buttons[6].pressed)pd|=16;
+const gp=GP();if(!gp)return;const B=gp.buttons,x=gp.axes[0];
+if(x<-.5)pd|=1;else if(x>.5)pd|=2;
+[[7,4],[0,8],[6,16],[1,32],[2,64],[3,128]].forEach(([i,b])=>{{if(B[i]?.pressed)pd|=b;}});
 }};
 const runCmd=(p,off,end)=>{{
-let c=off;const m=dv(),buf=ex.memory.buffer;
+let c=off;const m=dv(),buf=ex.memory.buffer,gf=o=>m.getFloat32(o,true),gu=o=>m.getUint16(o,true),E=gl.ELEMENT_ARRAY_BUFFER;
 while(c<end){{
-const opk=m.getUint8(c++);
-if(opk===1){{gl.viewport(0,0,C.width,C.height);gl.clearColor(m.getFloat32(c,true),m.getFloat32(c+4,true),m.getFloat32(c+8,true),1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);c+=12;}}
-else if(opk===2){{if(prog){{gl.useProgram(prog);gl.uniformMatrix4fv(U.vp,false,new Float32Array(buf.slice(c,c+64)));gl.uniform3f(U.ey,m.getFloat32(c+64,true),m.getFloat32(c+68,true),m.getFloat32(c+72,true));gl.uniform1f(U.ti,m.getFloat32(c+76,true));gl.uniform1f(U.rp,m.getFloat32(c+80,true));}}c+=84;}}
-else if(opk===3){{
+const k=m.getUint8(c++);
+if(k===1){{gl.viewport(0,0,C.width,C.height);gl.clearColor(gf(c),gf(c+4),gf(c+8),1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);c+=12;}}
+else if(k===2){{if(prog){{gl.useProgram(prog);gl.uniformMatrix4fv(U.vp,false,new Float32Array(buf.slice(c,c+64)));gl.uniform3f(U.ey,gf(c+64),gf(c+68),gf(c+72));gl.uniform1f(U.ti,gf(c+76));gl.uniform1f(U.rp,gf(c+80));}}c+=84;}}
+else if(k===3){{
 const id=m.getUint8(c++),md=m.getUint8(c++),ms=M[id];
-if(prog&&ms){{gl.uniformMatrix4fv(U.md,false,new Float32Array(buf.slice(c,c+64)));gl.uniform4f(U.co,m.getFloat32(c+64,true),m.getFloat32(c+68,true),m.getFloat32(c+72,true),m.getFloat32(c+76,true));gl.uniform4f(U.ma,m.getFloat32(c+80,true),m.getFloat32(c+84,true),m.getFloat32(c+88,true),m.getFloat32(c+92,true));
-gl.bindVertexArray(ms.vao);
-if(md&1){{gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ms.lb);gl.drawElements(gl.LINES,ms.lc,gl.UNSIGNED_SHORT,0);}}
-else{{gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ms.tb);gl.drawElements(gl.TRIANGLES,ms.tc,gl.UNSIGNED_SHORT,0);}}}}c+=96;}}
-else if(opk===4){{const vl=m.getUint32(c,true),fl=m.getUint32(c+4,true);c+=8;prog=mkPr(dec.decode(new Uint8Array(buf,c,vl)),dec.decode(new Uint8Array(buf,c+vl,fl)));c+=vl+fl;}}
-else if(opk===5){{
-const id=m.getUint8(c++),vc=m.getUint16(c,true),tc=m.getUint16(c+2,true),lc2=m.getUint16(c+4,true);c+=6;
+if(prog&&ms){{gl.uniformMatrix4fv(U.md,false,new Float32Array(buf.slice(c,c+64)));gl.uniform4f(U.co,gf(c+64),gf(c+68),gf(c+72),gf(c+76));gl.uniform4f(U.ma,gf(c+80),gf(c+84),gf(c+88),gf(c+92));
+gl.bindVertexArray(ms.vao);gl.bindBuffer(E,md&1?ms.lb:ms.tb);gl.drawElements(md&1?gl.LINES:gl.TRIANGLES,md&1?ms.lc:ms.tc,gl.UNSIGNED_SHORT,0);}}c+=96;}}
+else if(k===4){{const vl=m.getUint32(c,true),fl=m.getUint32(c+4,true);c+=8;prog=mkPr(dec.decode(new Uint8Array(buf,c,vl)),dec.decode(new Uint8Array(buf,c+vl,fl)));c+=vl+fl;}}
+else if(k===5){{
+const id=m.getUint8(c++),vc=gu(c),tc=gu(c+2),l2=gu(c+4);c+=6;
 const v=new Float32Array(buf.slice(c,c+vc*24));c+=vc*24;
 const tr=new Uint16Array(buf.slice(c,c+tc*2));c+=tc*2;
-const ln=new Uint16Array(buf.slice(c,c+lc2*2));c+=lc2*2;
-upM(id,v,tr,ln);}}
+const ln=new Uint16Array(buf.slice(c,c+l2*2));c+=l2*2;upM(id,v,tr,ln);}}
 else break;
 }}}};
 const frame=now=>{{
-if(cls||!ex||!gl||document.hidden){{raf=0;return;}}
-const dt=Math.min(50000,Math.max(1000,Math.round((now-last)*1000)||16667));last=now;pad();
+if(cls||!ex||!gl||D.hidden){{raf=0;return;}}
+const dt=Math.min(5e4,Math.max(1e3,Math.round((now-last)*1e3)||16667));last=now;pad();
 const ip=ex.arcade_input_ptr(),im=dv();im.setUint8(ip,pd);im.setUint8(ip+1,lc);im.setUint8(ip+2,pr);im.setUint8(ip+3,op);
 pd=0;lc=255;pr=255;op&=~8;ex.arcade_tick(dt);ex.arcade_render();
 const p=ex.arcade_cmd_ptr(),m=dv();
 if(m.getUint32(p+OM,true)!==MG||m.getUint32(p+OV,true)!==AB){{setC(true);return;}}
-const na=m.getUint32(p+OA,true),cl=m.getUint32(p+OC,true);
+const na=m.getUint32(p+OA,true),cl2=m.getUint32(p+OC,true);
 for(let i=0;i<na;i++)cue(m.getUint8(p+HD+i));
-runCmd(p,p+HD+na,p+HD+na+cl);
+runCmd(p,p+HD+na,p+HD+na+cl2);
 const ho=m.getUint32(p+OH,true),hl=m.getUint32(p+OL,true);
 if(hl>0)try{{
 const h=JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer,p+ho,hl)));sum=h.summary||"";
-if(elW)elW.textContent=h.wave;if(elH)elH.textContent=h.hp;if(elS)elS.textContent=h.score;if(elF)elF.textContent=h.focus;if(elSr)elSr.textContent=h.sram_kib;if(elRu)elRu.textContent=h.rule_sn;if(elSt)elSt.textContent=h.caption;
-R.classList.toggle("arcade-veil-open",!!h.veil);R.classList.toggle("arcade-preset-open",!!h.preset);R.classList.toggle("arcade-xray-open",!!h.xray);
+tx(elW,h.wave);tx(elH,h.hp);tx(elS,h.score);tx(elF,h.focus);tx(elSr,h.sram_kib);tx(elStr,h.streak);tx(elGr,h.grade);tx(elRu,h.rule_sn||"");tx(elSt,h.caption);
+[["veil",h.veil],["preset",h.preset],["xray",h.xray]].forEach(([k,v])=>R.classList.toggle("arcade-"+k+"-open",!!v));
 }}catch{{}}
 raf=requestAnimationFrame(frame);
 }};
-const onKey=e=>{{
+on(W,"keydown",e=>{{
 if(cls||!ex)return;const k=e.key.toLowerCase();
-if(k==="arrowleft"||k==="a"||k==="h")pd|=1;
-else if(k==="arrowright"||k==="d"||k==="l")pd|=2;
-else if(k==="f"||k==="1")pd|=4;
-else if(k==="p"||k==="2")pd|=8;
-else if(k==="e"||k==="3")pd|=16;
-else if(k===" "){{pd|=32;e.preventDefault();}}
-else if(k==="x"||k==="`"){{pd|=64;e.preventDefault();}}
-else if(k==="escape"){{pd|=128;document.activeElement?.blur?.();}}
-}};
-window.addEventListener("keydown",onKey);
-C?.addEventListener("click",e=>{{const b=C.getBoundingClientRect();lc=Math.min(2,Math.max(0,Math.floor(((e.clientX-b.left)/b.width)*3)));audio();}});
-R.querySelectorAll("[data-preset]").forEach(b=>b.addEventListener("click",()=>{{pr=Number(b.dataset.preset);audio();}}));
-$("arcade-classic")?.addEventListener("click",()=>setC(!cls));
-$("arcade-xray-btn")?.addEventListener("click",()=>{{pd|=64;audio();}});
-$("arcade-copy")?.addEventListener("click",()=>{{if(sum&&navigator.clipboard)navigator.clipboard.writeText(sum).catch(()=>{{}});}});
-$("arcade-start")?.addEventListener("click",()=>{{audio();op|=8;if(!raf&&ex){{last=performance.now();raf=requestAnimationFrame(frame);}}}});
+const km={{arrowleft:1,a:1,h:1,arrowright:2,d:2,l:2,f:4,"1":4,p:8,"2":8,e:16,"3":16," ":32,x:64,"`":64,escape:128}};
+if(km[k]){{pd|=km[k];if(k===" "||k==="x"||k==="`")e.preventDefault();if(k==="escape")D.activeElement?.blur?.();}}
+}});
+cl(C,e=>{{const b=C.getBoundingClientRect();lc=Math.min(2,Math.max(0,Math.floor(((e.clientX-b.left)/b.width)*3)));audio();}});
+R.querySelectorAll("[data-preset]").forEach(b=>cl(b,()=>{{pr=Number(b.dataset.preset);audio();}}));
+R.querySelectorAll("[data-act]").forEach(b=>cl(b,()=>{{pd|=Number(b.dataset.act);audio();}}));
+cl($("arcade-cvd"),e=>{{op^=2;e.currentTarget.setAttribute("aria-pressed",String(!!(op&2)));audio();}});
+cl(R.querySelector(".arcade-veil"),()=>{{pd|=128;audio();}});
+cl($("arcade-classic"),()=>setC(!cls));
+cl($("arcade-xray-btn"),()=>{{pd|=64;audio();}});
+cl($("arcade-copy"),e=>{{const b=e.currentTarget;if(sum&&navigator.clipboard)navigator.clipboard.writeText(sum).then(()=>{{b.textContent="Copied!";setTimeout(()=>b.textContent="Copy Rank Summary",1500);}}).catch(()=>{{}});}});
+cl($("arcade-start"),()=>{{audio();op|=8;if(!raf&&ex)go();}});
+on(W,"resize",fit);
 (async()=>{{
 gl=C?.getContext("webgl2",{{antialias:true,alpha:false}});if(!gl)return;
 const res=await fetch(S.dataset.wasmUrl,S.dataset.wasmIntegrity?{{integrity:S.dataset.wasmIntegrity}}:undefined);
 if(!res.ok)return;const mod=await WebAssembly.instantiate(await res.arrayBuffer(),{{}});
 ex=mod.instance.exports;if(ex.arcade_init(GM,day,C.width||960,C.height||540,op)!==0)return;
-C.addEventListener("webglcontextlost",e=>{{e.preventDefault();setC(true);}});
-C.addEventListener("webglcontextrestored",()=>{{ex.arcade_resize(C.width||960,C.height||540);setC(false);last=performance.now();raf=requestAnimationFrame(frame);}});
-document.addEventListener("visibilitychange",()=>{{if(!document.hidden&&!cls&&!raf){{last=performance.now();raf=requestAnimationFrame(frame);}}}});
-setC(false);last=performance.now();raf=requestAnimationFrame(frame);
+on(C,"webglcontextlost",e=>{{e.preventDefault();setC(true);}});
+on(C,"webglcontextrestored",()=>{{fit();ex.arcade_resize(C.width||960,C.height||540);setC(false);go();}});
+on(D,"visibilitychange",()=>{{if(!D.hidden&&!cls&&!raf)go();}});
+setC(false);fit();go();
 }})().catch(()=>setC(true));
 }}
 "#
