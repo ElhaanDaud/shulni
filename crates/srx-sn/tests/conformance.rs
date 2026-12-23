@@ -7562,7 +7562,7 @@ pub fn try_res_ok(r: Result<U64, U32>) -> Result<U64, U32> ! {} {
         dir.join("sn.toml"),
         format!(
             "[package]\nname = \"ntapp\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{}\" }}\n",
-            sn_base_dir.display()
+            sn_base_dir.display().to_string().replace('\\', "/")
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -7764,6 +7764,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
     );
 
     // 2. --batch-manifest changing requires ... else fallback exits 2 and leaves target unchanged.
+    let target_json = target.display().to_string().replace('\\', "\\\\");
     let lease = &sc.functions[0];
     let bad_batch = dir.join("bad_batch.json");
     let bad_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(9) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n";
@@ -7772,7 +7773,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
         &bad_batch,
         format!(
             "[{{\"target_file\":\"{}\",\"handle\":\"@fn:0\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"new_content\":\"{bad_fn_json}\"}}]",
-            target.display(),
+            target_json,
             lease.body_hash,
             lease.sig_hash,
             sc.file_hash,
@@ -7815,7 +7816,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
         &ext_batch,
         format!(
             "[{{\"target_file\":\"{}\",\"handle\":\"@fn:0\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"new_content\":\"{ext_fn_json}\"}}]",
-            target.display(),
+            target_json,
             lease.body_hash,
             lease.sig_hash,
             sc.file_hash,
@@ -7866,7 +7867,7 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
         &ok_batch,
         format!(
             "[{{\"target_file\":\"{}\",\"handle\":\"@fn:0\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"new_content\":\"{ok_fn_json}\"}}]",
-            target.display(),
+            target_json,
             lease.body_hash,
             lease.sig_hash,
             sc.file_hash,
@@ -8444,8 +8445,17 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     // 1. Standalone freestanding-style object compile (without SN_TRAP_HOST_MOCK).
     let standalone_obj = dir.join("sn_trap_rp2350.o");
     let mut c1 = Command::new(&tc.bin);
+    c1.current_dir(&dir);
     if tc.is_msvc {
-        c1.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"]);
+        c1.args([
+            "/nologo",
+            "/std:c11",
+            "/experimental:c11atomics",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/c",
+        ]);
         c1.arg(&shim_c);
         c1.arg(format!("/Fo:{}", standalone_obj.display()));
     } else {
@@ -8463,7 +8473,8 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     let r1 = c1.output().map_err(|e| e.to_string())?;
     assert!(
         r1.status.success(),
-        "standalone shim compile failed:\n{}",
+        "standalone shim compile failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&r1.stdout),
         String::from_utf8_lossy(&r1.stderr)
     );
 
@@ -8491,10 +8502,12 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     let bin = dir.join(format!("shim_test{}", std::env::consts::EXE_SUFFIX));
     let mut c2 = Command::new(&tc.bin);
+    c2.current_dir(&dir);
     if tc.is_msvc {
         c2.args([
             "/nologo",
             "/std:c11",
+            "/experimental:c11atomics",
             "/W4",
             "/WX",
             "/permissive-",
@@ -8519,7 +8532,8 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     let r2 = c2.output().map_err(|e| e.to_string())?;
     assert!(
         r2.status.success(),
-        "host-mock compile failed:\n{}",
+        "host-mock compile failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&r2.stdout),
         String::from_utf8_lossy(&r2.stderr)
     );
     let r3 = Command::new(&bin).output().map_err(|e| e.to_string())?;
