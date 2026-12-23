@@ -29,4 +29,12 @@ flowchart LR
 | **LLM Coding & Evals** | [`10.1109/TSE.2023.3267446`](https://doi.org/10.1109/TSE.2023.3267446), [`2310.06770`](https://arxiv.org/abs/2310.06770), [`2407.01502v1`](https://arxiv.org/abs/2407.01502v1), [`2506.09289v1`](https://arxiv.org/abs/2506.09289v1), [`2511.16858v3`](https://arxiv.org/abs/2511.16858v3) | Exposes the `MultiPL-E` low-resource penalty and grounds the 3-arm `G2` benchmark with blind checks. |
 | **Testing & Legibility** | [`10.1145/351240.351266`](https://doi.org/10.1145/351240.351266), [`10.1145/1982185.1982510`](https://doi.org/10.1145/1982185.1982510) | Grounds `G10` differential property fuzzing and tool-borne ASD-STE100 checking. |
 
-All metadata fields live in [catalog.yaml](./catalog.yaml). Read [protocol.md](./protocol.md) before adding records.
+All metadata fields live in [catalog.yaml](./catalog.yaml). BibTeX entries live in [references.bib](./references.bib). PRISMA-S search receipts live in [receipts.jsonl](./receipts.jsonl). Read [protocol.md](./protocol.md) before adding records.
+
+## Domain Research Briefs (`5`)
+
+* [memory.md](./memory.md) — Regions, aliasing models, and unsafe encapsulation (`3-Stratum` grounding).
+* [effects.md](./effects.md) — Row-typed effects, Perceus RC trade-offs, and single-shot lowering.
+* [verification.md](./verification.md) — CompCert, Verus, `cvc5`, QuickCheck, and soundness audits.
+* [agents.md](./agents.md) — `MultiPL-E`, `SWE-bench`, `UTBoost`, overfitting, and STE-100 tooling.
+* [security.md](./security.md) — Information hiding, capabilities, Confused Deputy, and confinement.

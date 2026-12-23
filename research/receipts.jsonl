@@ -1,0 +1,4 @@
+{"date":"2026-12-22","source":"CrossRef/DOI","query":"CompCert Stacked Borrows Tree Borrows Tofte-Talpin Koka Perceus MultiPL-E","included":14,"decision":"Included verified T1 DOI records in research/catalog.yaml"}
+{"date":"2026-12-22","source":"arXiv","query":"Verus PL-Bench SWE-bench AI Agents That Matter UTBoost FerroLens soundness bugs","included":8,"decision":"Included verified T2 arXiv records with clickable abs links"}
+{"date":"2026-12-22","source":"GitHub API","query":"rattle zerolang blood moonbit firelang mojo with x07 llmlang rust verus zig koka austral vale","included":15,"decision":"Verified licenses, tags, stars, and push dates for 15 Tier-1 dossiers"}
+{"date":"2026-12-22","source":"ISO/NIST/MSR","query":"ISO/IEC 9899:2011 C23 MSR-TR-2016-29 FIPS 203 FIPS 204 SP 800-90B","included":3,"decision":"Included standards and technical report baselines (T1/T5)"}

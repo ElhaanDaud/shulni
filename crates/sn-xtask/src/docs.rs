@@ -481,11 +481,9 @@ fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) -> Result<
 fn check_research_artifacts(repo_root: &Path, errors: &mut Vec<String>) {
     for rel in ["research/references.bib", "research/receipts.jsonl"] {
         let p = repo_root.join(rel);
-        if p.exists() {
-            match fs::metadata(&p) {
-                Ok(meta) if meta.is_file() && meta.len() > 0 => {}
-                _ => errors.push(format!("'{rel}' exists but is empty.")),
-            }
+        match fs::metadata(&p) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+            _ => errors.push(format!("Missing or empty required research file '{rel}'.")),
         }
     }
 }
