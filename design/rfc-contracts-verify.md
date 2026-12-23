@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Implemented
 * **Date:** `2026-12-23`
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [rfc-blood-matrix.md](./rfc-blood-matrix.md) | [ADR-0005](../adr/0005-trinity-authority.md) | [Fire Dossier](../dossiers/fire/README.md) | [SN-P05 Soundness](../principles/soundness.md) | [specs/sn.md](../specs/sn.md) | [specs/memory.md](../specs/memory.md)
@@ -11,7 +11,7 @@
 
 ## Overview
 
-This design hardens existing `requires` and `ensures` syntax in **Shulni (`sn` / `.sn`)**. It stops contract weakening during local `7B`–`14B` coding-model `edit-CAS` loops. It keeps static verification outside `Check Tier 0` and outside `G8` compiler self-hosting.
+This design hardens existing `requires` and `ensures` syntax in **Shulni (`sn` / `.sn`)**. It stops contract weakening during local `7B`–`14B` coding-model `edit-CAS` loops. It keeps static verification outside `Check Tier 0` and outside `G8` compiler self-hosting. Phase A (`3077106`) and Phase B (`6e9f979`) are live on `main`.
 
 [design/rfc-blood-matrix.md](./rfc-blood-matrix.md) owns shared `Phase 0` `edit-CAS` cache layout (`target/sn-cache/leases/`), fail-closed `v1` lease errors, `CompileConfig`, recursive `Secret<T>` taint, and `inspect::scrub_secret_text`. This design supersedes `rfc-blood-matrix.md` Q1 on C11 contract lowering. It defaults `emit-c11` to `--contracts=erase`, places runtime traps behind opt-in `--contracts=trap`, and keeps contracts out of `body_hash`.
 
