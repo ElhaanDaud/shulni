@@ -20,7 +20,7 @@ void main(){
 }
 "#;
 
-/// WebGL2 fragment shader source (`GLSL ES 3.00`) tinted for Shulni ash-violet (`#1A101E`).
+/// WebGL2 fragment shader source (`GLSL ES 3.00`) tinted for Shulni emerald obsidian (`#071A13`).
 pub const FS_SRC: &str = r#"#version 300 es
 precision highp float;
 in vec3 vPos;
@@ -54,7 +54,7 @@ void main(){
   vec3 spec = ggx(ndh, rough) * F * ndl * 0.68;
   vec3 diff = uColor.rgb * (1.0 - metal) * (0.20 + 0.80 * ndl);
   float rim = pow(1.0 - ndv, 3.0);
-  vec3 rimCol = vec3(0.58, 0.54, 0.98) * rim * 0.58;
+  vec3 rimCol = vec3(0.06, 0.73, 0.51) * rim * 0.58;
   float pulse = 0.0;
   if (uRipple > 0.01) {
     float d = abs(length(vPos.xy) - (uRipple * 3.0));
@@ -63,7 +63,7 @@ void main(){
   vec3 col = diff + spec + rimCol + uColor.rgb * (em + fl * 0.25 + pulse * 0.25);
   float dist = length(uEye - vPos);
   float fog = clamp((dist - 10.0) / 36.0, 0.0, 1.0);
-  vec3 fogCol = vec3(0.102, 0.063, 0.118);
+  vec3 fogCol = vec3(0.027, 0.102, 0.075);
   col = mix(col, fogCol, fog);
   col = col / (col + vec3(1.0));
   fragColor = vec4(pow(max(col, vec3(0.0)), vec3(0.4545)), uColor.a);

@@ -1283,14 +1283,14 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
         (
             "bg_canvas",
             "--sn-bg",
-            "Ash-Violet Canvas / Lavender-White Canvas",
+            "Emerald-Obsidian Canvas / Mint-Emerald Frost Canvas",
         ),
         ("bg_recessed", "--sn-band", "Recessed Code & Footer Surface"),
         ("bg_elevated", "--sn-panel", "Card & Reader Surface"),
         (
             "accent_primary",
             "--sn-accent",
-            "Sindoor Vermilion / Deep Rose Primary Accent",
+            "Shulni Emerald / Forest Emerald Primary Accent",
         ),
         (
             "accent_on_primary",
@@ -1313,7 +1313,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
 <p class=\"lead\">Every color on this site compiles directly from <code>brand/themes/shulni.toml</code> (hex source values for dark, light, and colorblind-safe CVD overlays).</p>\n\
 <input class=\"filter-input\" type=\"checkbox\" id=\"brand-preview-light\">\
 <label class=\"btn\" for=\"brand-preview-light\">Toggle Light / Dark Preview Card</label>\
-<div class=\"brand-preview-box\"><div><strong>Shulni Ash-Violet &amp; Sindoor</strong><p class=\"muted\">Manual header mode and CVD toggles apply to the current page only.</p></div><span class=\"preview-cta\">Explore Waves</span></div>\n\
+<div class=\"brand-preview-box\"><div><strong>Shulni Emerald Obsidian &amp; Mint</strong><p class=\"muted\">Manual header mode and CVD toggles apply to the current page only.</p></div><span class=\"preview-cta\">Explore Waves</span></div>\n\
 <h2>Semantic Chrome Tokens</h2>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>TOML Key</th><th>CSS Variable</th><th>Dark</th><th>Light</th><th>Role</th></tr></thead><tbody>\n",
         resolver.href("/"),

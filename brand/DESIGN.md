@@ -20,20 +20,20 @@ spacing_unit_px: 4
 
 This document defines the visual grammar, color tokens, typography rules, and accessibility floors for **Shulni (`sn` / `.sn`)** across CLI diagnostics, `shulni.sharbh.dev`, `Prangri` quantized `RGB565` / `DRM_FORMAT_C8` displays (`G13`), and code editors.
 
-## 1. Dual-Register Brand Grammar
+## 1. Unified Emerald Brand Grammar
 
-Shulni resolves its visual duality intentionally through two coordinated registers rather than changing `brand/themes/shulni.toml`:
+Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (dark) and **Mint-Emerald Frost** (light) to match the Sharbh Trinity right wing (`brand/assets/mark.svg`):
 
 | Register | Palette Anchors | Role & Surfaces |
 | :--- | :--- | :--- |
 | **Mythic Emblem Register** | Emerald wing (`#059669`), Verification seal (`#4ADE80`), Silver crescent (`#F8FAFC`), Trishula steel (`#94A3B8`) | Artwork (`hero.jpg`, `face.jpg`, `trinity-banner.jpg`, `emblem.jpg`, `icon.jpg`, `mark.svg`), badges, and `status_pass` / verified check seals. |
-| **Editorial UI Register** | `shulni-dark` canvas (`#1A101E`), accent (`#F44F38`), info (`#9589F9`); `shulni-light` canvas (`#F8EDFB`), accent (`#A0004D`), info (`#562CA8`) | Low-fatigue editor surfaces, documentation portals, syntax highlighting, and `Sharbh` `brand/tokens.toml` byte-parity. |
+| **Editorial UI Register** | `shulni-dark` canvas (`#071A13`), accent (`#10B981`), info (`#5EEAD4`); `shulni-light` canvas (`#ECFDF5`), accent (`#046C4E`), info (`#0D645E`) | Low-fatigue editor surfaces, documentation portals, and syntax highlighting sourced from `brand/themes/shulni.toml`. |
 
-**Parity rule:** `brand/themes/shulni.toml` remains strictly flat TOML 1.0 and byte-identical to `SharbhDev/sharbh/brand/themes/shulni.toml`. Shulni-specific mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
+**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.sharbh.dev` and `sharbhdev.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
 
 ## 2. Token Layers
 
-* **`Primitive`:** Raw hex/OKLCH anchors (`emerald-wing`, `ash-violet`, `sindoor-vermilion`, `amethyst-indigo`, `silver-crescent`).
+* **`Primitive`:** Raw hex anchors (`emerald-wing`, `emerald-obsidian`, `mint-emerald-frost`, `forest-emerald`, `silver-crescent`).
 * **`Semantic`:** Elevation roles (`bg_canvas`, `bg_recessed`, `bg_elevated`, `bg_overlay`), borders, focus rings, status signals, and Mermaid tokens.
 * **`Component`:** Diff tints, `ANSI-16` terminal palettes, `cvd_overlay` overrides, and 20 canonical Tree-sitter syntax roles (`SyntaxTokens`).
 
@@ -41,19 +41,19 @@ Shulni resolves its visual duality intentionally through two coordinated registe
 
 | Role | `.sn` Construct | `shulni-dark` | `shulni-light` |
 | :--- | :--- | :--- | :--- |
-| `keyword` | `pub`, `fn`, `struct`, `enum`, `let`, `const`, `extern` | `#F44F38` | `#A0004D` |
-| `keyword_control` | `if`, `else`, `match`, `loop`, `while`, `return`, `continue` | `#F87171` | `#831843` |
-| `type` | Nominal structs, enums, `Result`, `Option`, `Secret`, `Handle` | `#9589F9` | `#562CA8` |
-| `type_builtin` | `Unit`, `Bool`, `U8`–`U64`, `I8`–`I64`, `F32`, `F64`, `Str`, `Bytes` | `#C4B5FD` | `#4C1D95` |
-| `function` | User-defined functions and methods | `#7DD3FC` | `#075985` |
-| `function_builtin` | `sn-base` / `sn-sys` core intrinsics and `ct_eq` | `#38BDF8` | `#0C4A6E` |
+| `keyword` | `pub`, `fn`, `struct`, `enum`, `let`, `const`, `extern` | `#34D399` | `#046C4E` |
+| `keyword_control` | `if`, `else`, `match`, `loop`, `while`, `return`, `continue` | `#6EE7B7` | `#065F46` |
+| `type` | Nominal structs, enums, `Result`, `Option`, `Secret`, `Handle` | `#FDE68A` | `#78350F` |
+| `type_builtin` | `Unit`, `Bool`, `U8`–`U64`, `I8`–`I64`, `F32`, `F64`, `Str`, `Bytes` | `#FCD34D` | `#713F12` |
+| `function` | User-defined functions and methods | `#5EEAD4` | `#0D645E` |
+| `function_builtin` | `sn-base` / `sn-sys` core intrinsics and `ct_eq` | `#2DD4BF` | `#115E59` |
 | `attribute` | Effect rows (`! {Io, Timer}`), `requires`, `ensures`, `@crypto_leaf` | `#FDE68A` | `#78350F` |
 | `string` / `string_escape` | UTF-8 literals and escape sequences | `#86EFAC` / `#4ADE80` | `#14532D` / `#052E16` |
-| `number` / `constant` | Integer/float literals and `const` items | `#FDBA74` / `#C4B5FD` | `#9A3412` / `#5B21B6` |
-| `comment` / `comment_doc` | Line comments and doc comments | `#B0A7B4` / `#D8D1DB` | `#584F5A` / `#322B34` |
-| `operator` / `punctuation` | `!`, `?`, `->`, `::`, bitwise ops, delimiters | `#DDD6E0` / `#B8AEB8` | `#2D1E35` / `#5D5260` |
-| `variable` / `variable_parameter` | Locals and function parameters | `#F1EDF3` / `#FED7AA` | `#211528` / `#7C2D12` |
-| `property` / `macro` / `tag` | Struct fields, reserved slots, `@fn:k` handles | `#93C5FD` / `#FB923C` / `#FCA5A5` | `#1E3A8A` / `#92400E` / `#991B1B` |
+| `number` / `constant` | Integer/float literals and `const` items | `#FDBA74` / `#A7F3D0` | `#9A3412` / `#065F46` |
+| `comment` / `comment_doc` | Line comments and doc comments | `#9AB5AA` / `#CBE3D9` | `#3B594D` / `#1A382C` |
+| `operator` / `punctuation` | `!`, `?`, `->`, `::`, bitwise ops, delimiters | `#D1FAE5` / `#9AB5AA` | `#062016` / `#3E594E` |
+| `variable` / `variable_parameter` | Locals and function parameters | `#ECFDF5` / `#FED7AA` | `#062016` / `#7C2D12` |
+| `property` / `macro` / `tag` | Struct fields, reserved slots, `@fn:k` handles | `#7DD3FC` / `#10B981` / `#FCA5A5` | `#075985` / `#046C4E` / `#991B1B` |
 
 ## 4. Accessibility, `CVD`, Quantization (`G13`), and CLI Output
 

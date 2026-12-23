@@ -52,4 +52,4 @@ Platform-sized exports live in [brand/social/README.md](./social/README.md). Arc
 | `[ERR]` | `status_fail` (`#F87171`) | Syntax, type, effect (`EFF_LEAK`), or `G11`/`G12` invariant failure. |
 | `[STALE]` | `status_warn` (`#FDE68A`) | Stale `@fn:k` `edit-CAS` lease or `K > 4` batch rejection (exit `2`). |
 | `[PQC-SEAL]` | `emblem_primary` (`#059669`) | `SN-INV-01` affine `Secret<T>` check or external `-fno-lto` archive verified. |
-| `[HOLD]` | `status_info` (`#9589F9`) | Human approval required (`signature_widening`, `capability_change`, `pqc_unsafe`). |
+| `[HOLD]` | `status_info` (`#5EEAD4`) | Human approval required (`signature_widening`, `capability_change`, `pqc_unsafe`). |

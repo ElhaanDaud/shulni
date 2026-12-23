@@ -1,43 +1,43 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 356" width="880" height="356" role="img" aria-labelledby="t d">
   <title id="t">Shulni Misery Floor Budgets (Light)</title>
   <desc id="d">Bar chart comparing Shulni hardware, memory, check latency, and LLM index budgets against common desktop baselines.</desc>
-  <rect x="1" y="1" width="878" height="354" rx="14" fill="#F8EDFB" stroke="#5D5260" stroke-width="1.5" />
-  <text x="28" y="39" fill="#1A131C" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700">Misery Floor &amp; Verification Budgets</text>
-  <rect x="652" y="20" width="200" height="26" rx="13" fill="#EFE1F4" stroke="#5D5260" stroke-width="1" />
+  <rect x="1" y="1" width="878" height="354" rx="14" fill="#ECFDF5" stroke="#3E594E" stroke-width="1.5" />
+  <text x="28" y="39" fill="#062016" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700">Misery Floor &amp; Verification Budgets</text>
+  <rect x="652" y="20" width="200" height="26" rx="13" fill="#DDF7EB" stroke="#3E594E" stroke-width="1" />
   <text x="752" y="36.5" text-anchor="middle" fill="#78350F" font-family="system-ui, sans-serif" font-size="10" font-weight="600" letter-spacing="0.6">G0–G17 TARGET THRESHOLDS</text>
-  <line x1="28" y1="60" x2="852" y2="60" stroke="#6E6570" stroke-width="1" stroke-opacity="0.45" />
+  <line x1="28" y1="60" x2="852" y2="60" stroke="#536E63" stroke-width="1" stroke-opacity="0.45" />
 
-  <text x="28" y="88" fill="#584F5A" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">SBC Idle Memory Footprint — Lower is better</text>
-  <text x="28" y="119" fill="#1A131C" font-family="system-ui, sans-serif" font-size="12">Electron ADE shells (measured)</text>
-  <rect x="260" y="106" width="432" height="17" rx="4" fill="#CCB2D6" />
-  <text x="708" y="119" fill="#584F5A" font-family="ui-monospace, monospace" font-size="11.5">741–2,397 MiB</text>
+  <text x="28" y="88" fill="#3B594D" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">SBC Idle Memory Footprint — Lower is better</text>
+  <text x="28" y="119" fill="#062016" font-family="system-ui, sans-serif" font-size="12">Electron ADE shells (measured)</text>
+  <rect x="260" y="106" width="432" height="17" rx="4" fill="#A5D8C1" />
+  <text x="708" y="119" fill="#3B594D" font-family="ui-monospace, monospace" font-size="11.5">741–2,397 MiB</text>
 
-  <text x="28" y="149" fill="#1A131C" font-family="system-ui, sans-serif" font-size="12">512 MiB ARM SBC (G4 / G14)</text>
-  <rect x="260" y="136" width="432" height="17" rx="4" fill="#E6D6EC" />
+  <text x="28" y="149" fill="#062016" font-family="system-ui, sans-serif" font-size="12">512 MiB ARM SBC (G4 / G14)</text>
+  <rect x="260" y="136" width="432" height="17" rx="4" fill="#CEEFE0" />
   <rect x="260" y="136" width="20" height="17" rx="4" fill="#14532D" />
   <text x="708" y="149" fill="#14532D" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600">&lt;= 32 MiB VmRSS</text>
 
-  <text x="28" y="188" fill="#584F5A" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">MCU Static SRAM Allocation (RP2350 · 520 KiB Total)</text>
-  <text x="28" y="219" fill="#1A131C" font-family="system-ui, sans-serif" font-size="12">RP2350 total SRAM ceiling</text>
-  <rect x="260" y="206" width="432" height="17" rx="4" fill="#CCB2D6" />
-  <text x="708" y="219" fill="#584F5A" font-family="ui-monospace, monospace" font-size="11.5">520 KiB SRAM</text>
+  <text x="28" y="188" fill="#3B594D" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">MCU Static SRAM Allocation (RP2350 · 520 KiB Total)</text>
+  <text x="28" y="219" fill="#062016" font-family="system-ui, sans-serif" font-size="12">RP2350 total SRAM ceiling</text>
+  <rect x="260" y="206" width="432" height="17" rx="4" fill="#A5D8C1" />
+  <text x="708" y="219" fill="#3B594D" font-family="ui-monospace, monospace" font-size="11.5">520 KiB SRAM</text>
 
-  <text x="28" y="249" fill="#1A131C" font-family="system-ui, sans-serif" font-size="12">Shulni static + CryptoArena (G5)</text>
-  <rect x="260" y="236" width="432" height="17" rx="4" fill="#E6D6EC" />
-  <rect x="260" y="236" width="212" height="17" rx="4" fill="#562CA8" />
-  <rect x="260" y="236" width="20" height="17" rx="4" fill="#A0004D" />
-  <text x="708" y="249" fill="#1A131C" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600">&lt;= 256 KiB (24 KiB PQC)</text>
+  <text x="28" y="249" fill="#062016" font-family="system-ui, sans-serif" font-size="12">Shulni static + CryptoArena (G5)</text>
+  <rect x="260" y="236" width="432" height="17" rx="4" fill="#CEEFE0" />
+  <rect x="260" y="236" width="212" height="17" rx="4" fill="#0D645E" />
+  <rect x="260" y="236" width="20" height="17" rx="4" fill="#046C4E" />
+  <text x="708" y="249" fill="#062016" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600">&lt;= 256 KiB (24 KiB PQC)</text>
 
-  <text x="28" y="288" fill="#584F5A" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">Developer &amp; Local LLM Loops</text>
-  <rect x="28" y="298" width="264" height="36" rx="8" fill="#EFE1F4" stroke="#5D5260" stroke-width="1" />
+  <text x="28" y="288" fill="#3B594D" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">Developer &amp; Local LLM Loops</text>
+  <rect x="28" y="298" width="264" height="36" rx="8" fill="#DDF7EB" stroke="#3E594E" stroke-width="1" />
   <text x="42" y="320" fill="#075985" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">G1: p99 &lt;= 100 ms</text>
-  <text x="190" y="320" fill="#322B34" font-family="system-ui, sans-serif" font-size="10.5">10k LOC check</text>
+  <text x="190" y="320" fill="#1A382C" font-family="system-ui, sans-serif" font-size="10.5">10k LOC check</text>
 
-  <rect x="308" y="298" width="264" height="36" rx="8" fill="#EFE1F4" stroke="#5D5260" stroke-width="1" />
+  <rect x="308" y="298" width="264" height="36" rx="8" fill="#DDF7EB" stroke="#3E594E" stroke-width="1" />
   <text x="322" y="320" fill="#78350F" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">G15: &lt;= 2,000 tok</text>
-  <text x="470" y="320" fill="#322B34" font-family="system-ui, sans-serif" font-size="10.5">stdlib index</text>
+  <text x="470" y="320" fill="#1A382C" font-family="system-ui, sans-serif" font-size="10.5">stdlib index</text>
 
-  <rect x="588" y="298" width="264" height="36" rx="8" fill="#EFE1F4" stroke="#5D5260" stroke-width="1" />
+  <rect x="588" y="298" width="264" height="36" rx="8" fill="#DDF7EB" stroke="#3E594E" stroke-width="1" />
   <text x="602" y="320" fill="#14532D" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700">G8: SHA-256 ==</text>
-  <text x="722" y="320" fill="#322B34" font-family="system-ui, sans-serif" font-size="10.5">Stage 2a/2b (3 OS)</text>
+  <text x="722" y="320" fill="#1A382C" font-family="system-ui, sans-serif" font-size="10.5">Stage 2a/2b (3 OS)</text>
 </svg>

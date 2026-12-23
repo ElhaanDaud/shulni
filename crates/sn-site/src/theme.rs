@@ -420,7 +420,7 @@ fn emit_mode_vars(out: &mut String, sel: &str, mode: &ShulniThemeMode, is_light:
             if is_light {
                 Rgb8 { r: 255, g: 255, b: 255 }.rgba("0.72")
             } else {
-                Rgb8 { r: 245, g: 239, b: 247 }.rgba("0.08")
+                Rgb8 { r: 236, g: 253, b: 245 }.rgba("0.08")
             },
             v.rgba(if is_light { "0.28" } else { "0.82" }),
             v.rgba(if is_light { "0.22" } else { "0.70" })

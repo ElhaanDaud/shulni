@@ -74,7 +74,7 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 
 ## Title 1: `EFFECT: BREAKER` (`shulni.sharbh.dev/learn/effects/`)
 
-`EFFECT: BREAKER` runs on 3 lanes inside a volcanic ash-violet conduit derived from `brand/themes/shulni.toml` (`#1A101E` canvas, `#F44F38` accent, `#9589F9` info, `#FDE68A` focus ring, CVD-safe `#38BDF8` pass and `#C4B5FD` info). Players start with `100` Core Integrity HP and a `0` to `100` Focus meter (`2.5 s` slow-motion at `0.35x` speed, `+25` per correct action).
+`EFFECT: BREAKER` runs on 3 lanes inside an emerald-obsidian conduit derived from `brand/themes/shulni.toml` (`#071A13` canvas, `#10B981` accent, `#5EEAD4` info, `#6EE7B7` focus ring, CVD-safe `#38BDF8` pass and `#C4B5FD` info). Players start with `100` Core Integrity HP and a `0` to `100` Focus meter (`2.5 s` slow-motion at `0.35x` speed, `+25` per correct action).
 
 ### Payload Classes and Actions
 

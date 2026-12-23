@@ -28,7 +28,7 @@
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--sn-border);
-  background: #1a101e;
+  background: var(--sn-bg);
 }
 
 .arcade-canvas {
@@ -77,9 +77,9 @@
   margin-top: 0.9rem;
   padding: 1rem;
   border-radius: 10px;
-  border: 2px solid #fde68a;
-  background: #070a0f;
-  color: #f8fafc;
+  border: 2px solid var(--sn-focus);
+  background: var(--sn-band);
+  color: var(--sn-ink);
 }
 
 .arcade-root.arcade-xray-open .arcade-xray {
@@ -103,10 +103,10 @@
   inset: 0;
   align-items: center;
   justify-content: center;
-  background: rgba(26, 16, 30, 0.84);
-  color: #fde68a;
+  background: var(--sn-header-bg);
+  color: var(--sn-focus);
   font-weight: 700;
-  border: 2px dashed #fde68a;
+  border: 2px dashed var(--sn-focus);
 }
 
 .arcade-root.arcade-veil-open .arcade-veil {

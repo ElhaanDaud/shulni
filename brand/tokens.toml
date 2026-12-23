@@ -1,5 +1,5 @@
-# Shulni Dual-Register Brand Token Manifest (schema_version = 1).
-# Keep brand/themes/shulni.toml strictly flat TOML 1.0 and byte-identical to Sharbh.
+# Shulni Emerald Brand Token Manifest (schema_version = 1).
+# Keep brand/themes/shulni.toml strictly flat TOML 1.0.
 
 [meta]
 schema_version = 1
@@ -19,12 +19,12 @@ trishula_steel = "#94A3B8"
 obsidian_frame = "#0D1117"
 
 [editorial_summary]
-dark_canvas = "#1A101E"
-dark_accent = "#F44F38"
-dark_info = "#9589F9"
-light_canvas = "#F8EDFB"
-light_accent = "#A0004D"
-light_info = "#562CA8"
+dark_canvas = "#071A13"
+dark_accent = "#10B981"
+dark_info = "#5EEAD4"
+light_canvas = "#ECFDF5"
+light_accent = "#046C4E"
+light_info = "#0D645E"
 
 [diagnostics]
 pass_marker = "[PASS]"
