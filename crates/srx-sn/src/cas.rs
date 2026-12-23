@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{Duration, SystemTime};
 
-/// Current `edit-CAS` sidecar YAML schema version (`design/rfc-blood-matrix.md`).
-pub const SIDECAR_SCHEMA_VERSION: u32 = 2;
+/// Current `edit-CAS` sidecar YAML schema version (`design/rfc-seam-contracts.md`).
+pub const SIDECAR_SCHEMA_VERSION: u32 = 3;
 
 /// Default maximum cache footprint across `leases/` and `ir/` (`50 MiB`, `specs/sn.md` §5).
 pub const MAX_CACHE_BYTES: u64 = 50 * 1024 * 1024;
@@ -38,6 +38,7 @@ pub struct FunctionLease {
     pub end_byte: usize,
     pub body_hash: String,
     pub sig_hash: String,
+    pub contract_hash: String,
     pub dep_env_hash: String,
     pub inferred_effect_hash: String,
     pub inferred_frame_bytes: usize,
@@ -51,6 +52,7 @@ pub struct Sidecar {
     pub prompt_epoch: u64,
     pub file_path: String,
     pub file_hash: String,
+    pub extern_attrs_hash: String,
     pub functions: Vec<FunctionLease>,
 }
 
@@ -67,13 +69,20 @@ pub struct PatchOp {
     pub new_content: String,
 }
 
+/// One contract or capability lock violation emitted under `cas-patch --lock-contracts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractLockViolation {
+    pub diag: Diagnostic,
+    pub handle: String,
+}
+
 /// Error returned by `load_lease_sidecar`, `validate_locked_candidate`, and `apply_batch_patch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CasError {
     StaleHandle(String),
     SplitRequired(String),
     OverlapSpan(String),
-    ContractLocked(Box<Diagnostic>),
+    ContractLocked(Vec<ContractLockViolation>),
     CandidateCheckFailed(Vec<Diagnostic>),
     LockFailed(String),
     Io(String),
@@ -110,6 +119,7 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
             end_byte: f.span.end_byte,
             body_hash: f.body_hash.clone(),
             sig_hash: f.sig_hash.clone(),
+            contract_hash: f.contract_hash.clone(),
             dep_env_hash: f.dep_env_hash.clone(),
             inferred_effect_hash: sha256_hex(&f.inferred_effects.0.to_le_bytes()),
             inferred_frame_bytes: f.frame_layout.frame_bytes,
@@ -121,6 +131,7 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
         prompt_epoch: epoch,
         file_path: module.module_path.clone(),
         file_hash: module.source_hash.clone(),
+        extern_attrs_hash: module.extern_attrs_hash.clone(),
         functions,
     }
 }
@@ -133,6 +144,7 @@ pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
     let _ = writeln!(out, "prompt_epoch: {}", sidecar.prompt_epoch);
     let _ = writeln!(out, "file_path: \"{}\"", sidecar.file_path);
     let _ = writeln!(out, "file_hash: \"{}\"", sidecar.file_hash);
+    let _ = writeln!(out, "extern_attrs_hash: \"{}\"", sidecar.extern_attrs_hash);
     let _ = writeln!(out, "functions:");
     for f in &sidecar.functions {
         let _ = writeln!(out, "  - handle: \"{}\"", f.handle);
@@ -144,6 +156,7 @@ pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
         );
         let _ = writeln!(out, "    body_hash: \"{}\"", f.body_hash);
         let _ = writeln!(out, "    sig_hash: \"{}\"", f.sig_hash);
+        let _ = writeln!(out, "    contract_hash: \"{}\"", f.contract_hash);
         let _ = writeln!(out, "    dep_env_hash: \"{}\"", f.dep_env_hash);
         let _ = writeln!(
             out,
@@ -205,6 +218,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     let mut prompt_epoch: Option<u64> = None;
     let mut file_path: Option<String> = None;
     let mut file_hash: Option<String> = None;
+    let mut extern_attrs_hash: Option<String> = None;
     let mut functions: Vec<FunctionLease> = Vec::new();
     let mut current: Option<FunctionLease> = None;
 
@@ -226,6 +240,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                 end_byte: 0,
                 body_hash: String::new(),
                 sig_hash: String::new(),
+                contract_hash: String::new(),
                 dep_env_hash: String::new(),
                 inferred_effect_hash: String::new(),
                 inferred_frame_bytes: 0,
@@ -249,6 +264,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                 }
                 "body_hash" => func.body_hash = unquote_yaml(val),
                 "sig_hash" => func.sig_hash = unquote_yaml(val),
+                "contract_hash" => func.contract_hash = unquote_yaml(val),
                 "dep_env_hash" => func.dep_env_hash = unquote_yaml(val),
                 "inferred_effect_hash" => func.inferred_effect_hash = unquote_yaml(val),
                 "inferred_frame_bytes" => {
@@ -275,6 +291,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
                 }
                 "file_path" => file_path = Some(unquote_yaml(val)),
                 "file_hash" => file_hash = Some(unquote_yaml(val)),
+                "extern_attrs_hash" => extern_attrs_hash = Some(unquote_yaml(val)),
                 other => return Err(format!("Unknown sidecar field '{other}'.")),
             }
         }
@@ -299,6 +316,8 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
         prompt_epoch: prompt_epoch.ok_or_else(|| "Sidecar missing prompt_epoch.".to_owned())?,
         file_path: file_path.ok_or_else(|| "Sidecar missing file_path.".to_owned())?,
         file_hash: file_hash.ok_or_else(|| "Sidecar missing file_hash.".to_owned())?,
+        extern_attrs_hash: extern_attrs_hash
+            .ok_or_else(|| "Sidecar missing extern_attrs_hash.".to_owned())?,
         functions,
     })
 }
@@ -459,10 +478,197 @@ fn sibling_temp_path(target: &Path, tag: &str, idx: usize) -> PathBuf {
     dir.join(format!(".{base}.{tag}.tmp.{}.{idx}", process::id()))
 }
 
+fn verify_locked_candidate_invariants(
+    target_str: &str,
+    prev_str: &str,
+    candidate_src: &str,
+    sidecar: &Sidecar,
+    ops: &[&PatchOp],
+    config: &CompileConfig,
+) -> Result<(), CasError> {
+    let old_ir = crate::check_source_with_config(target_str, prev_str, config)
+        .map_err(CasError::CandidateCheckFailed)?;
+    let new_ir = crate::check_source_with_config(target_str, candidate_src, config)
+        .map_err(CasError::CandidateCheckFailed)?;
+
+    let mut violations: Vec<ContractLockViolation> = Vec::new();
+    if new_ir.extern_attrs_hash != sidecar.extern_attrs_hash {
+        violations.push(ContractLockViolation {
+            handle: "@file".to_owned(),
+            diag: Diagnostic {
+                code: "EXTERN_ATTRS_LOCKED".to_owned(),
+                file: target_str.to_owned(),
+                span: Span::single(1, 1),
+                fn_name: String::new(),
+                message: "Contract lock rejected change to extern fn declarations or attributes."
+                    .to_owned(),
+                fix_kind: FixKind::CapabilityChange,
+                delta: String::new(),
+            },
+        });
+    }
+
+    if old_ir.functions.len() != new_ir.functions.len() {
+        violations.push(ContractLockViolation {
+            handle: "@file".to_owned(),
+            diag: Diagnostic {
+                code: "CAS_SIBLING_DRIFT".to_owned(),
+                file: target_str.to_owned(),
+                span: Span::single(1, 1),
+                fn_name: String::new(),
+                message: "Contract lock rejected patch that adds or removes functions.".to_owned(),
+                fix_kind: FixKind::ContractChange,
+                delta: String::new(),
+            },
+        });
+    } else {
+        let patched_handles: BTreeSet<&str> = ops.iter().map(|o| o.handle.as_str()).collect();
+        for (idx, (old_fn, new_fn)) in old_ir
+            .functions
+            .iter()
+            .zip(new_ir.functions.iter())
+            .enumerate()
+        {
+            let handle = format!("@fn:{idx}");
+            if !patched_handles.contains(handle.as_str()) {
+                if new_fn.name != old_fn.name
+                    || new_fn.body_hash != old_fn.body_hash
+                    || new_fn.sig_hash != old_fn.sig_hash
+                {
+                    violations.push(ContractLockViolation {
+                        handle,
+                        diag: Diagnostic {
+                            code: "CAS_SIBLING_DRIFT".to_owned(),
+                            file: target_str.to_owned(),
+                            span: old_fn.span,
+                            fn_name: old_fn.name.clone(),
+                            message: format!(
+                                "Contract lock rejected unintended change to sibling function '{}'.",
+                                old_fn.name
+                            ),
+                            fix_kind: FixKind::ContractChange,
+                            delta: String::new(),
+                        },
+                    });
+                }
+                continue;
+            }
+            let Some(old_lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
+                return Err(CasError::StaleHandle(format!(
+                    "Handle '{handle}' not found in epoch {}.",
+                    sidecar.prompt_epoch
+                )));
+            };
+            if new_fn.contract_hash != old_lease.contract_hash
+                || new_fn.contract_hash != old_fn.contract_hash
+            {
+                violations.push(ContractLockViolation {
+                    handle,
+                    diag: Diagnostic {
+                        code: "CONTRACT_LOCKED".to_owned(),
+                        file: target_str.to_owned(),
+                        span: old_fn.span,
+                        fn_name: old_fn.name.clone(),
+                        message: format!(
+                            "Contract lock rejected edit to '{}': attributes, requires, fallback, or ensures changed.",
+                            old_fn.name
+                        ),
+                        fix_kind: FixKind::ContractChange,
+                        delta: String::new(),
+                    },
+                });
+            } else if sha256_hex(&new_fn.inferred_effects.0.to_le_bytes())
+                != old_lease.inferred_effect_hash
+            {
+                violations.push(ContractLockViolation {
+                    handle,
+                    diag: Diagnostic {
+                        code: "CAS_EFFECT_LOCKED".to_owned(),
+                        file: target_str.to_owned(),
+                        span: old_fn.span,
+                        fn_name: old_fn.name.clone(),
+                        message: format!(
+                            "Contract lock rejected edit to '{}': inferred effects changed.",
+                            old_fn.name
+                        ),
+                        fix_kind: FixKind::CapabilityChange,
+                        delta: String::new(),
+                    },
+                });
+            } else if new_fn.sig_hash != old_fn.sig_hash || new_fn.name != old_fn.name {
+                violations.push(ContractLockViolation {
+                    handle,
+                    diag: Diagnostic {
+                        code: "CAS_SIGNATURE_LOCKED".to_owned(),
+                        file: target_str.to_owned(),
+                        span: old_fn.span,
+                        fn_name: old_fn.name.clone(),
+                        message: format!(
+                            "Contract lock rejected edit to '{}': function signature changed.",
+                            old_fn.name
+                        ),
+                        fix_kind: FixKind::SignatureWidening,
+                        delta: String::new(),
+                    },
+                });
+            }
+        }
+    }
+
+    if violations.is_empty() {
+        for op in ops {
+            let parsed = frontend::parse_module("<patch>", &op.new_content);
+            let single_fn_ok = parsed.is_ok_and(|ast| {
+                ast.functions.len() == 1
+                    && ast.uses.is_empty()
+                    && ast.structs.is_empty()
+                    && ast.enums.is_empty()
+                    && ast.interfaces.is_empty()
+                    && ast.consts.is_empty()
+                    && ast.externs.is_empty()
+                    && ast.impls.is_empty()
+            });
+            if !single_fn_ok {
+                let (line, fn_name) = sidecar
+                    .functions
+                    .iter()
+                    .find(|f| f.handle == op.handle)
+                    .map_or((1, String::new()), |l| (l.start_line, l.name.clone()));
+                violations.push(ContractLockViolation {
+                    handle: op.handle.clone(),
+                    diag: Diagnostic {
+                        code: "CAS_LOCK_SPLICE".to_owned(),
+                        file: target_str.to_owned(),
+                        span: Span::single(line, 1),
+                        fn_name: fn_name.clone(),
+                        message: format!(
+                            "Contract lock requires patch for '{fn_name}' to contain exactly one fn declaration."
+                        ),
+                        fix_kind: FixKind::ContractChange,
+                        delta: String::new(),
+                    },
+                });
+            }
+        }
+    }
+
+    if !violations.is_empty() {
+        violations.sort_by(|a, b| {
+            a.handle
+                .cmp(&b.handle)
+                .then_with(|| a.diag.code.cmp(&b.diag.code))
+                .then_with(|| a.diag.span.line.cmp(&b.diag.span.line))
+                .then_with(|| a.diag.span.col.cmp(&b.diag.span.col))
+        });
+        return Err(CasError::ContractLocked(violations));
+    }
+    Ok(())
+}
+
 /// Validates a single-file batch of byte-span patches in memory before disk writes.
 ///
-/// When `enforce_lock` is true, checks single-`FnDecl` splice boundaries, unchanged sibling
-/// items, and locked `contract_hash`, `sig_hash`, and `inferred_effect_hash` invariants.
+/// When `enforce_lock` is true, checks locked `extern_attrs_hash`, `contract_hash`,
+/// `inferred_effect_hash`, `sig_hash`, sibling stability, and single-`FnDecl` splice boundaries.
 pub fn validate_locked_candidate(
     target_file: &Path,
     sidecar: &Sidecar,
@@ -506,7 +712,6 @@ pub fn validate_locked_candidate(
     let target_str = target_file.display().to_string();
 
     let mut resolved: Vec<(usize, usize, &str)> = Vec::with_capacity(ops.len());
-    let mut patched_handles: BTreeSet<&str> = BTreeSet::new();
     for op in ops {
         let Some(lease) = lease_map.get(op.handle.as_str()).copied() else {
             return Err(CasError::StaleHandle(format!(
@@ -536,34 +741,6 @@ pub fn validate_locked_candidate(
                 target_file.display()
             )));
         }
-        if enforce_lock {
-            let parsed = frontend::parse_module("<patch>", &op.new_content);
-            let single_fn_ok = parsed.is_ok_and(|ast| {
-                ast.functions.len() == 1
-                    && ast.uses.is_empty()
-                    && ast.structs.is_empty()
-                    && ast.enums.is_empty()
-                    && ast.interfaces.is_empty()
-                    && ast.consts.is_empty()
-                    && ast.externs.is_empty()
-                    && ast.impls.is_empty()
-            });
-            if !single_fn_ok {
-                return Err(CasError::ContractLocked(Box::new(Diagnostic {
-                    code: "CAS_LOCK_SPLICE".to_owned(),
-                    file: target_str,
-                    span: Span::single(lease.start_line, 1),
-                    fn_name: lease.name.clone(),
-                    message: format!(
-                        "Contract lock requires patch for '{}' to contain exactly one fn declaration.",
-                        lease.name
-                    ),
-                    fix_kind: FixKind::ContractChange,
-                    delta: String::new(),
-                })));
-            }
-        }
-        patched_handles.insert(op.handle.as_str());
         resolved.push((sb, eb, op.new_content.as_str()));
     }
 
@@ -583,116 +760,41 @@ pub fn validate_locked_candidate(
     for (sb, eb, replacement) in resolved.into_iter().rev() {
         candidate_src.replace_range(sb..eb, replacement);
     }
-    if !enforce_lock {
-        return Ok(candidate_src);
-    }
-
-    let old_ir = crate::check_source_with_config(&target_str, &prev_str, config)
-        .map_err(CasError::CandidateCheckFailed)?;
-    let new_ir = crate::check_source_with_config(&target_str, &candidate_src, config)
-        .map_err(CasError::CandidateCheckFailed)?;
-
-    if old_ir.functions.len() != new_ir.functions.len() {
-        return Err(CasError::ContractLocked(Box::new(Diagnostic {
-            code: "CAS_SIBLING_DRIFT".to_owned(),
-            file: target_str,
-            span: Span::single(1, 1),
-            fn_name: String::new(),
-            message: "Contract lock rejected patch that adds or removes functions.".to_owned(),
-            fix_kind: FixKind::ContractChange,
-            delta: String::new(),
-        })));
-    }
-
-    for (idx, (old_fn, new_fn)) in old_ir
-        .functions
-        .iter()
-        .zip(new_ir.functions.iter())
-        .enumerate()
-    {
-        let handle = format!("@fn:{idx}");
-        if !patched_handles.contains(handle.as_str()) {
-            if new_fn.name != old_fn.name
-                || new_fn.body_hash != old_fn.body_hash
-                || new_fn.sig_hash != old_fn.sig_hash
-            {
-                return Err(CasError::ContractLocked(Box::new(Diagnostic {
-                    code: "CAS_SIBLING_DRIFT".to_owned(),
-                    file: target_str,
-                    span: old_fn.span,
-                    fn_name: old_fn.name.clone(),
-                    message: format!(
-                        "Contract lock rejected unintended change to sibling function '{}'.",
-                        old_fn.name
-                    ),
-                    fix_kind: FixKind::ContractChange,
-                    delta: String::new(),
-                })));
-            }
-            continue;
-        }
-        let Some(old_lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
-            return Err(CasError::StaleHandle(format!(
-                "Handle '{handle}' not found in epoch {}.",
-                sidecar.prompt_epoch
-            )));
-        };
-        if new_fn.contract_hash != old_fn.contract_hash {
-            return Err(CasError::ContractLocked(Box::new(Diagnostic {
-                code: "CAS_CONTRACT_LOCKED".to_owned(),
-                file: target_str,
-                span: old_fn.span,
-                fn_name: old_fn.name.clone(),
-                message: format!(
-                    "Contract lock rejected edit to '{}': requires/ensures contract changed.",
-                    old_fn.name
-                ),
-                fix_kind: FixKind::ContractChange,
-                delta: String::new(),
-            })));
-        }
-        let new_eff_hash = sha256_hex(&new_fn.inferred_effects.0.to_le_bytes());
-        if new_eff_hash != old_lease.inferred_effect_hash {
-            return Err(CasError::ContractLocked(Box::new(Diagnostic {
-                code: "CAS_EFFECT_LOCKED".to_owned(),
-                file: target_str,
-                span: old_fn.span,
-                fn_name: old_fn.name.clone(),
-                message: format!(
-                    "Contract lock rejected edit to '{}': inferred effects changed.",
-                    old_fn.name
-                ),
-                fix_kind: FixKind::CapabilityChange,
-                delta: String::new(),
-            })));
-        }
-        if new_fn.sig_hash != old_fn.sig_hash || new_fn.name != old_fn.name {
-            return Err(CasError::ContractLocked(Box::new(Diagnostic {
-                code: "CAS_SIGNATURE_LOCKED".to_owned(),
-                file: target_str,
-                span: old_fn.span,
-                fn_name: old_fn.name.clone(),
-                message: format!(
-                    "Contract lock rejected edit to '{}': function signature changed.",
-                    old_fn.name
-                ),
-                fix_kind: FixKind::SignatureWidening,
-                delta: String::new(),
-            })));
-        }
+    if enforce_lock {
+        let op_refs: Vec<&PatchOp> = ops.iter().collect();
+        verify_locked_candidate_invariants(
+            &target_str,
+            &prev_str,
+            &candidate_src,
+            sidecar,
+            &op_refs,
+            config,
+        )?;
     }
     Ok(candidate_src)
 }
 
 /// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches under `File::lock()`.
-///
-/// Phase A stages sibling temporary files before Phase B renames them onto targets.
-/// On non-fatal I/O errors during Phase B, already-renamed targets roll back via sibling
-/// temporary file + `rename`. Recovery from `SIGKILL` mid-rename uses `git checkout`.
 pub fn apply_batch_patch(
     cache_dir: &Path,
     sidecars: &BTreeMap<PathBuf, Sidecar>,
     ops: &[PatchOp],
+) -> Result<(), CasError> {
+    apply_batch_patch_with_config(cache_dir, sidecars, ops, false, &CompileConfig::default())
+}
+
+/// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches under `File::lock()`,
+/// verifying locked contract and extern-attribute invariants in memory when `lock_contracts` is true.
+///
+/// Phase A stages sibling temporary files before Phase B renames them onto targets.
+/// On non-fatal I/O errors during Phase B, already-renamed targets roll back via sibling
+/// temporary file + `rename`. Recovery from `SIGKILL` mid-rename uses `git checkout`.
+pub fn apply_batch_patch_with_config(
+    cache_dir: &Path,
+    sidecars: &BTreeMap<PathBuf, Sidecar>,
+    ops: &[PatchOp],
+    lock_contracts: bool,
+    config: &CompileConfig,
 ) -> Result<(), CasError> {
     if ops.len() > MAX_BATCH_FUNCTIONS {
         return Err(CasError::SplitRequired(format!(
@@ -835,9 +937,20 @@ pub fn apply_batch_patch(
         }
 
         // Apply splices in descending byte-offset order so earlier offsets stay valid.
-        let mut merged = prev_str;
+        let mut merged = prev_str.clone();
         for (sb, eb, replacement) in resolved.into_iter().rev() {
             merged.replace_range(sb..eb, replacement);
+        }
+        if lock_contracts {
+            let op_refs: Vec<&PatchOp> = file_ops.iter().map(|(_, o)| *o).collect();
+            verify_locked_candidate_invariants(
+                &target.display().to_string(),
+                &prev_str,
+                &merged,
+                sidecar,
+                &op_refs,
+                config,
+            )?;
         }
         prepared.push(PreparedFile {
             target,

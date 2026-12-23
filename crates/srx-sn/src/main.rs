@@ -183,11 +183,30 @@ fn parse_contract_mode(raw: &str) -> Result<c11::ContractMode, (u8, String)> {
 
 fn format_cas_error(err: cas::CasError, epoch: u64, json: bool) -> (u8, String) {
     match err {
-        cas::CasError::ContractLocked(d) => {
-            if json {
-                println!("{}", cas::format_diagnostic_jsonl(&d, epoch, "@file", 0));
+        cas::CasError::ContractLocked(mut violations) => {
+            violations.sort_by(|a, b| {
+                a.handle
+                    .cmp(&b.handle)
+                    .then_with(|| a.diag.code.cmp(&b.diag.code))
+                    .then_with(|| a.diag.span.line.cmp(&b.diag.span.line))
+                    .then_with(|| a.diag.span.col.cmp(&b.diag.span.col))
+            });
+            for v in &violations {
+                println!(
+                    "{}",
+                    cas::format_diagnostic_jsonl(&v.diag, epoch, &v.handle, 0)
+                );
             }
-            (2, inspect::scrub_secret_text(&d.message))
+            let summary = if violations.len() == 1 {
+                inspect::scrub_secret_text(&violations[0].diag.message)
+            } else {
+                format!(
+                    "{} contract lock violation(s): {}",
+                    violations.len(),
+                    inspect::scrub_secret_text(&violations[0].diag.message)
+                )
+            };
+            (2, summary)
         }
         cas::CasError::CandidateCheckFailed(errs) => {
             for d in &errs {
@@ -1039,14 +1058,14 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                 sidecars.insert(op.target_file.clone(), sc);
             }
         }
-        if emit_candidate.is_some() && sidecars.len() != 1 {
-            return Err((
-                3,
-                "cas-patch --emit-candidate requires a batch touching exactly 1 target file."
-                    .to_owned(),
-            ));
-        }
-        if lock_contracts || emit_candidate.is_some() {
+        if let Some(cand_path) = emit_candidate {
+            if sidecars.len() != 1 {
+                return Err((
+                    3,
+                    "cas-patch --emit-candidate requires a batch touching exactly 1 target file."
+                        .to_owned(),
+                ));
+            }
             let mut last_candidate = None;
             for (target_path, sc) in &sidecars {
                 let file_ops: Vec<cas::PatchOp> = ops
@@ -1064,7 +1083,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                 .map_err(|err| format_cas_error(err, epoch, json))?;
                 last_candidate = Some(cand);
             }
-            if let (Some(cand_path), Some(cand_src)) = (emit_candidate, last_candidate) {
+            if let Some(cand_src) = last_candidate {
                 return fs::write(&cand_path, cand_src).map_err(|e| {
                     (
                         3,
@@ -1073,8 +1092,14 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                 });
             }
         }
-        return cas::apply_batch_patch(&cache_dir, &sidecars, &ops)
-            .map_err(|err| format_cas_error(err, epoch, json));
+        return cas::apply_batch_patch_with_config(
+            &cache_dir,
+            &sidecars,
+            &ops,
+            lock_contracts,
+            &config,
+        )
+        .map_err(|err| format_cas_error(err, epoch, json));
     }
     let Some(target) = target else {
         return Err((3, "cas-patch requires --target <file>.".to_owned()));
@@ -1110,7 +1135,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         end_byte: None,
         new_content,
     };
-    if lock_contracts || emit_candidate.is_some() {
+    if let Some(cand_path) = emit_candidate {
         let cand_src = cas::validate_locked_candidate(
             &target,
             &sidecar,
@@ -1119,18 +1144,16 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
             lock_contracts,
         )
         .map_err(|err| format_cas_error(err, epoch, json))?;
-        if let Some(cand_path) = emit_candidate {
-            return fs::write(&cand_path, cand_src).map_err(|e| {
-                (
-                    3,
-                    format!("Failed writing candidate '{}': {e}", cand_path.display()),
-                )
-            });
-        }
+        return fs::write(&cand_path, cand_src).map_err(|e| {
+            (
+                3,
+                format!("Failed writing candidate '{}': {e}", cand_path.display()),
+            )
+        });
     }
     let mut sidecars = std::collections::BTreeMap::new();
     sidecars.insert(target, sidecar);
-    cas::apply_batch_patch(&cache_dir, &sidecars, &[op])
+    cas::apply_batch_patch_with_config(&cache_dir, &sidecars, &[op], lock_contracts, &config)
         .map_err(|err| format_cas_error(err, epoch, json))
 }
 

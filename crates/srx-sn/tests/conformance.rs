@@ -240,19 +240,29 @@ fn cas_sidecar_v2_roundtrip_and_v1_fail_closed() -> Result<(), String> {
     let yaml = render_sidecar_yaml(&sidecar);
     let parsed = parse_sidecar_yaml(&yaml)?;
     assert_eq!(parsed, sidecar);
+    assert_eq!(parsed.extern_attrs_hash, sidecar.extern_attrs_hash);
+    assert_eq!(
+        parsed.functions[0].contract_hash,
+        sidecar.functions[0].contract_hash
+    );
 
     let cache_dir = dir.join("cache");
     let saved = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
     assert!(saved.starts_with(cache_dir.join("leases")));
 
-    // Overwrite persisted lease with schema_version: 1 and verify fail-closed exit.
-    let v1_yaml = yaml.replace("schema_version: 2", "schema_version: 1");
+    // Overwrite persisted lease with schema_version: 1 and 2 and verify fail-closed exit.
     let lp = lease_path_for(&cache_dir, 7, &src_path);
-    fs::write(&lp, v1_yaml).map_err(|e| e.to_string())?;
-    assert!(matches!(
-        load_lease_sidecar(&cache_dir, 7, &src_path),
-        Err(CasError::StaleHandle(_))
-    ));
+    for stale_ver in [1u32, 2u32] {
+        let stale_yaml = yaml.replace(
+            &format!("schema_version: {SIDECAR_SCHEMA_VERSION}"),
+            &format!("schema_version: {stale_ver}"),
+        );
+        fs::write(&lp, stale_yaml).map_err(|e| e.to_string())?;
+        assert!(matches!(
+            load_lease_sidecar(&cache_dir, 7, &src_path),
+            Err(CasError::StaleHandle(_))
+        ));
+    }
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
@@ -7623,5 +7633,234 @@ fn phase_b_no_trap_failing_patterns() -> Result<(), String> {
             "expected SN_NO_TRAP_VIOLATION for {name}, got {errs:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn phase_c_cas_schema_v3_lock_contracts_single_and_batch() -> Result<(), String> {
+    assert_eq!(SIDECAR_SCHEMA_VERSION, 3);
+    let dir = temp_dir("phase_c_cas_v3");
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cache_dir = dir.join("cache");
+    let target = dir.join("seam.sn");
+    let orig = "\
+@trusted_extern
+@no_trap
+extern fn hw_tick(x: U32) -> U32 ! {}
+
+@no_trap
+pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
+    let _t: U32 = hw_tick(1)
+    Ok(x + 1)
+}
+";
+    fs::write(&target, orig).map_err(|e| e.to_string())?;
+    let idx = Command::new(bin)
+        .args(["cas-index", "--epoch", "2", "--cache-dir"])
+        .arg(&cache_dir)
+        .arg(&target)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        idx.status.success(),
+        "{}",
+        String::from_utf8_lossy(&idx.stderr)
+    );
+
+    let sc = load_lease_sidecar(&cache_dir, 2, &target).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(sc.schema_version, 3);
+    assert!(!sc.extern_attrs_hash.is_empty());
+    assert!(!sc.functions[0].contract_hash.is_empty());
+
+    // 1. Single-op removing @no_trap (even without --json) emits JSONL on stdout, text on stderr, exits 2.
+    let drop_nt = dir.join("drop_nt.sn");
+    fs::write(
+        &drop_nt,
+        "pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let out1 = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "2",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--target",
+            &target.display().to_string(),
+            "--handle",
+            "@fn:0",
+            "--patch-file",
+            &drop_nt.display().to_string(),
+            "--lock-contracts",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(out1.status.code(), Some(2));
+    let out1_stdout = String::from_utf8_lossy(&out1.stdout);
+    assert!(
+        out1_stdout.contains("\"h\":\"@fn:0\""),
+        "got: {out1_stdout}"
+    );
+    assert!(
+        out1_stdout.contains("\"code\":\"CONTRACT_LOCKED\""),
+        "got: {out1_stdout}"
+    );
+    assert!(
+        out1_stdout.contains("\"fix_kind\":\"contract_change\""),
+        "got: {out1_stdout}"
+    );
+    assert!(
+        out1_stdout.contains("\"requires_human_approval\":true"),
+        "got: {out1_stdout}"
+    );
+    assert!(!out1.stderr.is_empty(), "expected stderr error summary");
+    assert_eq!(
+        fs::read_to_string(&target).map_err(|e| e.to_string())?,
+        orig
+    );
+
+    // 2. --batch-manifest changing requires ... else fallback exits 2 and leaves target unchanged.
+    let lease = &sc.functions[0];
+    let bad_batch = dir.join("bad_batch.json");
+    let bad_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(9) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n";
+    let bad_fn_json = bad_fn.replace('\n', "\\n");
+    fs::write(
+        &bad_batch,
+        format!(
+            "[{{\"target_file\":\"{}\",\"handle\":\"@fn:0\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"new_content\":\"{bad_fn_json}\"}}]",
+            target.display(),
+            lease.body_hash,
+            lease.sig_hash,
+            sc.file_hash,
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let out2 = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "2",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--batch-manifest",
+            &bad_batch.display().to_string(),
+            "--lock-contracts",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(out2.status.code(), Some(2));
+    let out2_stdout = String::from_utf8_lossy(&out2.stdout);
+    assert!(
+        out2_stdout.contains("\"code\":\"CONTRACT_LOCKED\""),
+        "got: {out2_stdout}"
+    );
+    assert!(
+        out2_stdout.contains("\"h\":\"@fn:0\""),
+        "got: {out2_stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).map_err(|e| e.to_string())?,
+        orig
+    );
+
+    // 3. Batch patch injecting/altering @trusted_extern triggers EXTERN_ATTRS_LOCKED / capability_change.
+    let ext_batch = dir.join("ext_batch.json");
+    let ext_fn = "@trusted_extern\nextern fn extra_hw() -> U32 ! {}\n@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(1)\n    Ok(x + 1)\n}\n";
+    let ext_fn_json = ext_fn.replace('\n', "\\n");
+    fs::write(
+        &ext_batch,
+        format!(
+            "[{{\"target_file\":\"{}\",\"handle\":\"@fn:0\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"new_content\":\"{ext_fn_json}\"}}]",
+            target.display(),
+            lease.body_hash,
+            lease.sig_hash,
+            sc.file_hash,
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let out3 = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "2",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--batch-manifest",
+            &ext_batch.display().to_string(),
+            "--lock-contracts",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(out3.status.code(), Some(2));
+    let out3_stdout = String::from_utf8_lossy(&out3.stdout);
+    assert!(
+        out3_stdout.contains("\"h\":\"@file\""),
+        "got: {out3_stdout}"
+    );
+    assert!(
+        out3_stdout.contains("\"code\":\"EXTERN_ATTRS_LOCKED\""),
+        "got: {out3_stdout}"
+    );
+    assert!(
+        out3_stdout.contains("\"fix_kind\":\"capability_change\""),
+        "got: {out3_stdout}"
+    );
+    assert!(
+        out3_stdout.contains("\"requires_human_approval\":true"),
+        "got: {out3_stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).map_err(|e| e.to_string())?,
+        orig
+    );
+
+    // 4. Valid --batch-manifest body refactor with --profile rp2350 commits cleanly with empty stdout.
+    let ok_batch = dir.join("ok_batch.json");
+    let ok_fn = "@no_trap\npub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {\n    let _t: U32 = hw_tick(2)\n    Ok(x + 2)\n}\n";
+    let ok_fn_json = ok_fn.replace('\n', "\\n");
+    fs::write(
+        &ok_batch,
+        format!(
+            "[{{\"target_file\":\"{}\",\"handle\":\"@fn:0\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"new_content\":\"{ok_fn_json}\"}}]",
+            target.display(),
+            lease.body_hash,
+            lease.sig_hash,
+            sc.file_hash,
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let out4 = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "2",
+            "--profile",
+            "rp2350",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--batch-manifest",
+            &ok_batch.display().to_string(),
+            "--lock-contracts",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        out4.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out4.stderr)
+    );
+    assert!(
+        out4.stdout.is_empty(),
+        "expected empty stdout on success, got: {}",
+        String::from_utf8_lossy(&out4.stdout)
+    );
+    assert!(
+        fs::read_to_string(&target)
+            .map_err(|e| e.to_string())?
+            .contains("x + 2")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
