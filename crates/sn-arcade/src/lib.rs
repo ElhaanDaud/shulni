@@ -171,8 +171,8 @@ mod tests {
     use crate::effects::{Action, PayloadKind, SnPreset, score_grade, score_grade_for};
     use crate::math::{SplitMix64, delta_e_ok, format_utc_day, simulate_deutan};
     use crate::protocol::{
-        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_FFI, GAME_ID_PQC, GAME_ID_SECRETS,
-        IN_DENY, IN_XRAY, OPT_REDUCED_MOTION,
+        AudioCue, GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_FFI, GAME_ID_PQC,
+        GAME_ID_SECRETS, IN_DENY, IN_XRAY, OPT_REDUCED_MOTION,
     };
     use crate::shaders::GLSL_MAX_BYTES;
 
@@ -447,7 +447,9 @@ mod tests {
             boss_hp: 0,
         });
         gp.focus = 0;
-        gp.apply_action(Action::Deny, &mut Vec::new());
+        let mut perf_audio = Vec::new();
+        gp.apply_action(Action::Deny, &mut perf_audio);
+        assert!(perf_audio.contains(&(AudioCue::PresetApply as u8)));
         assert_eq!(gp.score - far_score, 150);
         assert_eq!(gp.focus - far_focus, 10);
         assert!(gp.perfect_timer > 0.0);
@@ -466,12 +468,24 @@ mod tests {
             active: true,
             boss_hp: 0,
         });
+        gp.focus_timer = 1.0;
+        gp.streak = 6;
         let draws_fx = gp.emit_draw_commands(&mut gp_out, 16.0 / 9.0);
+        gp.focus_timer = 0.0;
+        gp.streak = 0;
+        gp.hp = 100;
         gp.reduced_motion = true;
         gp.recoil = 0.0;
         gp.payloads.clear();
         gp_out.clear();
         assert!(draws_fx > gp.emit_draw_commands(&mut gp_out, 16.0 / 9.0));
+        let mut wv = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
+        wv.wave = 1;
+        wv.wave_cleared_count = 2;
+        wv.ripple = 0.0;
+        wv.apply_preset(SnPreset::DenyUnboundedAlloc, &mut Vec::new());
+        assert_eq!(wv.wave, 2);
+        assert!(wv.ripple > 0.0);
 
         let mut b = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
         b.payloads.clear();
