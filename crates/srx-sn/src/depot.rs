@@ -11,6 +11,22 @@ pub const RP2350_MAX_STATIC_SRAM_BYTES: usize = 256 * 1024;
 pub const RP2350_MAX_PQC_SRAM_BYTES: usize = 24 * 1024;
 /// Maximum `RP2350` Flash budget (`64 KiB`, `G5`/`G17`).
 pub const RP2350_MAX_FLASH_BYTES: usize = 64 * 1024;
+/// Sharbh proximity BLE GATT service UUID mirrored for future `sn-sys` bindings (`Shulni ADR-0006`).
+pub const SN_PROXIMITY_SERVICE_UUID: &str = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E";
+/// Maximum BLE GATT ATT payload length in bytes (`ADR-0018`).
+pub const SN_PROXIMITY_MAX_ATT_BYTES: usize = 512;
+/// Soft payload cap for proximity sync before falling back to `.srx-depot/` (`64 KiB`).
+pub const SN_PROXIMITY_SOFT_BYTES: usize = 64 * 1024;
+/// Hard payload cap for proximity sync (`256 KiB`).
+pub const SN_PROXIMITY_HARD_BYTES: usize = 256 * 1024;
+/// Minimum `bao-tree` leaf size in bytes (`1 KiB`).
+pub const SN_PROXIMITY_MIN_LEAF_BYTES: usize = 1_024;
+/// Maximum `bao-tree` leaf size in bytes (`4 KiB`).
+pub const SN_PROXIMITY_MAX_LEAF_BYTES: usize = 4_096;
+/// Fixed traffic-analysis-resistant envelope padding buckets (`ADR-0018`).
+pub const SN_PROXIMITY_PAD_BUCKETS: &[usize] = &[512, 1_024, 2_048, 4_096, 16_384, 65_536, 262_144];
+/// Length prefix inside padded proximity envelopes (`u32` LE byte count).
+pub const SN_PROXIMITY_LEN_PREFIX_BYTES: usize = 4;
 
 const TIER1_CRYPTO_WALL_MARKERS: &[&str] = &[
     "@crypto_leaf",
@@ -57,6 +73,9 @@ pub enum DepotPolicyError {
         actual: usize,
         limit: usize,
     },
+    InvalidGattContract(String),
+    InvalidPayloadSize(usize),
+    UnpinnedOrUnknownDigest(String),
 }
 
 impl fmt::Display for DepotPolicyError {
@@ -74,6 +93,19 @@ impl fmt::Display for DepotPolicyError {
                 limit,
             } => {
                 write!(f, "RP2350 budget exceeded for {metric}: {actual} > {limit}")
+            }
+            Self::InvalidGattContract(reason) => {
+                write!(f, "invalid sn-sys BLE GATT contract: {reason}")
+            }
+            Self::InvalidPayloadSize(bytes) => {
+                write!(
+                    f,
+                    "proximity payload size {bytes} outside 1..={}",
+                    SN_PROXIMITY_HARD_BYTES - SN_PROXIMITY_LEN_PREFIX_BYTES
+                )
+            }
+            Self::UnpinnedOrUnknownDigest(digest) => {
+                write!(f, "unpinned or unknown depot sha256_hex: `{digest}`")
             }
         }
     }
@@ -253,4 +285,142 @@ pub fn sanitize_lane_b_diff(input: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Future `sn-sys` BLE GATT transport contract mirrored from Sharbh `ADR-0018`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnBleGattContract {
+    pub service_uuid: String,
+    pub max_att_bytes: usize,
+    pub soft_payload_bytes: usize,
+    pub hard_payload_bytes: usize,
+    pub min_leaf_bytes: usize,
+    pub max_leaf_bytes: usize,
+    pub require_foreground_manual: bool,
+}
+
+impl Default for SnBleGattContract {
+    fn default() -> Self {
+        Self {
+            service_uuid: SN_PROXIMITY_SERVICE_UUID.to_owned(),
+            max_att_bytes: SN_PROXIMITY_MAX_ATT_BYTES,
+            soft_payload_bytes: SN_PROXIMITY_SOFT_BYTES,
+            hard_payload_bytes: SN_PROXIMITY_HARD_BYTES,
+            min_leaf_bytes: SN_PROXIMITY_MIN_LEAF_BYTES,
+            max_leaf_bytes: SN_PROXIMITY_MAX_LEAF_BYTES,
+            require_foreground_manual: true,
+        }
+    }
+}
+
+impl SnBleGattContract {
+    /// Validates fail-closed `sn-sys` BLE GATT invariants (`Shulni ADR-0006`).
+    pub fn validate(&self) -> Result<(), DepotPolicyError> {
+        if self.service_uuid != SN_PROXIMITY_SERVICE_UUID {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "service_uuid `{}` != {SN_PROXIMITY_SERVICE_UUID}",
+                self.service_uuid
+            )));
+        }
+        if self.max_att_bytes != SN_PROXIMITY_MAX_ATT_BYTES {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "max_att_bytes {} != {SN_PROXIMITY_MAX_ATT_BYTES}",
+                self.max_att_bytes
+            )));
+        }
+        if self.soft_payload_bytes == 0 || self.soft_payload_bytes > self.hard_payload_bytes {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "soft_payload_bytes must be within 1..=hard_payload_bytes".to_owned(),
+            ));
+        }
+        if self.hard_payload_bytes > SN_PROXIMITY_HARD_BYTES {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "hard_payload_bytes {} > {SN_PROXIMITY_HARD_BYTES}",
+                self.hard_payload_bytes
+            )));
+        }
+        if self.min_leaf_bytes < SN_PROXIMITY_MIN_LEAF_BYTES
+            || self.max_leaf_bytes > SN_PROXIMITY_MAX_LEAF_BYTES
+            || self.min_leaf_bytes > self.max_leaf_bytes
+        {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "leaf size bounds must lie within 1024..=4096".to_owned(),
+            ));
+        }
+        if !self.require_foreground_manual {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "require_foreground_manual must remain true".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Selects the smallest fixed padding bucket fitting `4 + payload_len` bytes.
+pub fn select_padding_bucket(payload_len: usize) -> Result<usize, DepotPolicyError> {
+    if payload_len == 0 {
+        return Err(DepotPolicyError::InvalidPayloadSize(0));
+    }
+    let framed = payload_len
+        .checked_add(SN_PROXIMITY_LEN_PREFIX_BYTES)
+        .ok_or(DepotPolicyError::InvalidPayloadSize(payload_len))?;
+    if framed > SN_PROXIMITY_HARD_BYTES {
+        return Err(DepotPolicyError::InvalidPayloadSize(payload_len));
+    }
+    for &bucket in SN_PROXIMITY_PAD_BUCKETS {
+        if framed <= bucket {
+            return Ok(bucket);
+        }
+    }
+    Err(DepotPolicyError::InvalidPayloadSize(payload_len))
+}
+
+/// Verifies every `sha256_hex` entry in an offline `.srx-depot/manifest.toml` against
+/// pinned `OQ-1` C11 digests and a verified `G8` `Stage 2a == Stage 2b` bootstrap digest.
+pub fn verify_shulni_depot_manifest_pins(
+    manifest_toml: &str,
+    pinned_c11_digests: &[String],
+    g8_stage2a_sha256: &str,
+    g8_stage2b_sha256: &str,
+) -> Result<Vec<String>, DepotPolicyError> {
+    if !is_valid_pinned_sha256(g8_stage2a_sha256) || !is_valid_pinned_sha256(g8_stage2b_sha256) {
+        return Err(DepotPolicyError::UnpinnedOrUnknownDigest(
+            g8_stage2a_sha256.to_owned(),
+        ));
+    }
+    if !g8_stage2a_sha256.eq_ignore_ascii_case(g8_stage2b_sha256) {
+        return Err(DepotPolicyError::Stage2ReproducibilityMismatch {
+            stage2a: g8_stage2a_sha256.to_owned(),
+            stage2b: g8_stage2b_sha256.to_owned(),
+        });
+    }
+    for pin in pinned_c11_digests {
+        if !is_valid_pinned_sha256(pin) {
+            return Err(DepotPolicyError::UnpinnedOrUnknownDigest(pin.clone()));
+        }
+    }
+
+    let mut verified = Vec::new();
+    for line in manifest_toml.lines() {
+        let Some(hex) = parse_quoted_yaml_value(line, "sha256_hex =") else {
+            continue;
+        };
+        if !is_valid_pinned_sha256(&hex) {
+            return Err(DepotPolicyError::UnpinnedOrUnknownDigest(hex));
+        }
+        let matches_g8 = hex.eq_ignore_ascii_case(g8_stage2a_sha256);
+        let matches_c11 = pinned_c11_digests
+            .iter()
+            .any(|p| hex.eq_ignore_ascii_case(p));
+        if !matches_g8 && !matches_c11 {
+            return Err(DepotPolicyError::UnpinnedOrUnknownDigest(hex));
+        }
+        verified.push(hex.to_ascii_lowercase());
+    }
+    if verified.is_empty() {
+        return Err(DepotPolicyError::UnpinnedOrUnknownDigest(
+            "manifest contains no sha256_hex entries".to_owned(),
+        ));
+    }
+    Ok(verified)
 }

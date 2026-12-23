@@ -4,9 +4,11 @@
 
 use srx_sn::depot::{
     DepotArtifactKind, DepotPolicyError, QuarantineLane, RP2350_MAX_FLASH_BYTES,
-    RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, UNPINNED_DIGEST_SENTINEL,
-    classify_offline_artifact, is_valid_pinned_sha256, parse_c11_toolchain_pins,
-    sanitize_lane_b_diff, validate_rp2350_offline_image, verify_g8_reproducible_pair,
+    RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_PROXIMITY_HARD_BYTES,
+    SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract,
+    UNPINNED_DIGEST_SENTINEL, classify_offline_artifact, is_valid_pinned_sha256,
+    parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
+    validate_rp2350_offline_image, verify_g8_reproducible_pair, verify_shulni_depot_manifest_pins,
     verify_tier1_c11_crypto_exclusion,
 };
 use srx_sn::sha256::sha256_hex;
@@ -158,4 +160,98 @@ fn enforces_rp2350_offline_memory_budgets() {
 fn sanitizes_lane_b_sn_diffs() {
     let raw = "\x1b[31m+fn main()\x1b[0m\t{}\n\x1b]0;spoof\x07\x1b]8;;https://evil\x1b\\ok\u{202E}rlo\u{200B}zw\x00\u{0085}sn";
     assert_eq!(sanitize_lane_b_diff(raw), "+fn main()\t{}\nokrlozwsn");
+}
+
+#[test]
+fn validates_sn_ble_gatt_contract_and_padding_buckets() {
+    assert_eq!(SnBleGattContract::default().validate(), Ok(()));
+    assert!(matches!(
+        SnBleGattContract {
+            service_uuid: "00000000-0000-0000-0000-000000000000".to_owned(),
+            ..SnBleGattContract::default()
+        }
+        .validate(),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    assert!(matches!(
+        SnBleGattContract {
+            max_att_bytes: 1024,
+            ..SnBleGattContract::default()
+        }
+        .validate(),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    assert!(matches!(
+        SnBleGattContract {
+            require_foreground_manual: false,
+            ..SnBleGattContract::default()
+        }
+        .validate(),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    assert!(matches!(
+        SnBleGattContract {
+            min_leaf_bytes: 512,
+            ..SnBleGattContract::default()
+        }
+        .validate(),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+
+    assert_eq!(select_padding_bucket(1), Ok(SN_PROXIMITY_PAD_BUCKETS[0]));
+    assert_eq!(select_padding_bucket(508), Ok(512));
+    assert_eq!(select_padding_bucket(509), Ok(1_024));
+    assert_eq!(
+        select_padding_bucket(SN_PROXIMITY_HARD_BYTES - SN_PROXIMITY_LEN_PREFIX_BYTES),
+        Ok(262_144)
+    );
+    assert!(matches!(
+        select_padding_bucket(0),
+        Err(DepotPolicyError::InvalidPayloadSize(0))
+    ));
+    assert!(matches!(
+        select_padding_bucket(SN_PROXIMITY_HARD_BYTES - SN_PROXIMITY_LEN_PREFIX_BYTES + 1),
+        Err(DepotPolicyError::InvalidPayloadSize(_))
+    ));
+}
+
+#[test]
+fn verifies_shulni_depot_manifest_pins_and_rejects_drift() {
+    let oq1 = sha256_hex(b"clang-19-oq1");
+    let g8 = sha256_hex(b"shulni-stage2");
+    let unknown = sha256_hex(b"untrusted-slice");
+
+    let valid_toml = format!(
+        "[[slices]]\nname = \"part-0001.bin\"\nsha256_hex = \"{oq1}\"\n\n[[slices]]\nname = \"part-0002.bin\"\nsha256_hex = \"{g8}\"\n"
+    );
+    assert_eq!(
+        verify_shulni_depot_manifest_pins(&valid_toml, std::slice::from_ref(&oq1), &g8, &g8),
+        Ok(vec![oq1.clone(), g8.clone()])
+    );
+
+    // Mismatched G8 pair fails closed.
+    assert!(matches!(
+        verify_shulni_depot_manifest_pins(&valid_toml, std::slice::from_ref(&oq1), &g8, &unknown),
+        Err(DepotPolicyError::Stage2ReproducibilityMismatch { .. })
+    ));
+
+    // Unpinned sentinel rejected.
+    let unpinned_toml = format!("sha256_hex = \"{UNPINNED_DIGEST_SENTINEL}\"\n");
+    assert!(matches!(
+        verify_shulni_depot_manifest_pins(&unpinned_toml, std::slice::from_ref(&oq1), &g8, &g8),
+        Err(DepotPolicyError::UnpinnedOrUnknownDigest(_))
+    ));
+
+    // Unknown slice digest rejected.
+    let unknown_toml = format!("sha256_hex = \"{unknown}\"\n");
+    assert!(matches!(
+        verify_shulni_depot_manifest_pins(&unknown_toml, std::slice::from_ref(&oq1), &g8, &g8),
+        Err(DepotPolicyError::UnpinnedOrUnknownDigest(_))
+    ));
+
+    // Empty manifest rejected.
+    assert!(matches!(
+        verify_shulni_depot_manifest_pins("format_version = 1\n", &[oq1], &g8, &g8),
+        Err(DepotPolicyError::UnpinnedOrUnknownDigest(_))
+    ));
 }
