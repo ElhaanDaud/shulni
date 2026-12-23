@@ -52,7 +52,7 @@ Shulni permanently rejects tracing GC, implicit RC, and explicit `'a` lifetime s
 
 ## 4. Hosting `Sharbh` Core & Coarse `FoundationBridge` Seams
 
-Shulni hosts the `Sharbh` app/ADE core (`srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`) behind versioned tracked headers (`abi/*.h`, `SRX_ABI_VERSION = 1u`, zero `cbindgen`, `G16`).
+Track A host security crates (`srxd`, `srx-kernel`, `srx-sandbox`, `srx-pty`, and `srx-mobile`) stay permanently in stable Rust per [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md) and Sharbh `P-11`. Shulni targets edge, single-board computer, microcontroller, and opt-in leaf modules (`srx-lint`, `srx-proto` non-crypto, `srx-sbc`) behind versioned tracked headers (`abi/*.h`, `SRX_ABI_VERSION = 1u`, zero `cbindgen`, `G16`).
 
 Audited Rust `Foundation` crates remain behind **coarse-grained handle-batched `FoundationBridge` seams**:
 
