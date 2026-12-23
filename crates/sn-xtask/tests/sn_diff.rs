@@ -1,7 +1,21 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static BUILD_SRX_SN: Once = Once::new();
+
+fn ensure_srx_sn_built() {
+    BUILD_SRX_SN.call_once(|| {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+        let _ = Command::new("cargo")
+            .args(["build", "--manifest-path"])
+            .arg(&manifest)
+            .args(["-p", "srx-sn"])
+            .status();
+    });
+}
 
 struct TempDir {
     path: PathBuf,
@@ -34,6 +48,7 @@ fn run_sn_diff(
     target: &str,
     extra: &[&str],
 ) -> Result<(bool, String), String> {
+    ensure_srx_sn_built();
     let bin = env!("CARGO_BIN_EXE_sn-xtask");
     let mut cmd = Command::new(bin);
     cmd.args(["sn-diff", "--baseline"])
@@ -251,5 +266,173 @@ fn sn_diff_timeout_returns_inconclusive() -> Result<(), String> {
     assert!(!ok, "expected inconclusive on timeout: {json}");
     assert!(json.contains("\"verdict\":\"inconclusive\""), "got: {json}");
     assert!(json.contains("timeout"), "got: {json}");
+    Ok(())
+}
+
+#[test]
+fn sn_diff_stdlib_math_result_and_unit_enum() -> Result<(), String> {
+    let tmp = TempDir::new("math-result")?;
+    let math_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/src/math.sn");
+    let full_src = fs::read_to_string(&math_path).map_err(|e| e.to_string())?;
+    // Strip `pub fn wrap_*` whose unmangled single-file C11 names collide with `c11.rs` static helpers.
+    let mut src = String::new();
+    let mut skip_fn = false;
+    for line in full_src.lines() {
+        if line.starts_with("pub fn wrap_") {
+            skip_fn = true;
+            continue;
+        }
+        if skip_fn {
+            if line.trim() == "}" {
+                skip_fn = false;
+            }
+            continue;
+        }
+        src.push_str(line);
+        src.push('\n');
+    }
+
+    // Equivalent optimization on `trap_add_u64`.
+    let base = tmp.path.join("math_base.sn");
+    let cand_ok = tmp.path.join("math_ok.sn");
+    let cand_bad = tmp.path.join("math_bad.sn");
+    fs::write(&base, &src).map_err(|e| e.to_string())?;
+    let eq_src = src.replace(
+        "if a > U64_MAX - b {\n        return Err(TrapKind::AddOverflow)\n    }",
+        "if b > U64_MAX - a {\n        return Err(TrapKind::AddOverflow)\n    }",
+    );
+    assert_ne!(
+        eq_src, src,
+        "expected trap_add_u64 guard pattern in math.sn"
+    );
+    fs::write(&cand_ok, &eq_src).map_err(|e| e.to_string())?;
+    let (ok, json) = run_sn_diff(&base, &cand_ok, "trap_add_u64", &["--samples", "500"])?;
+    assert!(ok, "expected equiv_sampled on trap_add_u64: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    // Buggy candidate missing overflow check.
+    let bad_src = src.replace(
+        "if a > U64_MAX - b {\n        return Err(TrapKind::AddOverflow)\n    }",
+        "if a == 0 && b == 0 && a > 0 {\n        return Err(TrapKind::AddOverflow)\n    }",
+    );
+    assert_ne!(
+        bad_src, src,
+        "expected trap_add_u64 guard pattern in math.sn"
+    );
+    fs::write(&cand_bad, &bad_src).map_err(|e| e.to_string())?;
+    let (ok, json) = run_sn_diff(&base, &cand_bad, "trap_add_u64", &["--samples", "500"])?;
+    assert!(!ok, "expected refuted on buggy trap_add_u64: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("Ok(") || json.contains("Err(") || json.contains("TrapKind"),
+        "expected Result/TrapKind in counterexample: {json}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sn_diff_option_signed_i16_and_module_const_in_requires() -> Result<(), String> {
+    let tmp = TempDir::new("opt-const")?;
+    let base = tmp.path.join("opt_base.sn");
+    let cand_ok = tmp.path.join("opt_ok.sn");
+    let cand_bad = tmp.path.join("opt_bad.sn");
+    let src_base = "\
+pub const LIMIT: I16 = 1000
+
+pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
+    if x <= 0 {
+        return None
+    }
+    Some(x)
+}
+";
+    let src_ok = "\
+pub const LIMIT: I16 = 1000
+
+pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
+    if x > 0 {
+        return Some(x)
+    }
+    None
+}
+";
+    let src_bad = "\
+pub const LIMIT: I16 = 1000
+
+pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
+    if x < 0 {
+        return None
+    }
+    Some(x)
+}
+";
+    fs::write(&base, src_base).map_err(|e| e.to_string())?;
+    fs::write(&cand_ok, src_ok).map_err(|e| e.to_string())?;
+    fs::write(&cand_bad, src_bad).map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&base, &cand_ok, "clamp_pos", &["--samples", "500"])?;
+    assert!(ok, "expected equiv_sampled for Option/I16/const: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&base, &cand_bad, "clamp_pos", &["--samples", "500"])?;
+    assert!(!ok, "expected refuted for Option mismatch: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("None") && json.contains("Some("),
+        "expected Option counterexample: {json}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sn_diff_tagged_payload_enum() -> Result<(), String> {
+    let tmp = TempDir::new("tagged-enum")?;
+    let base = tmp.path.join("shape_base.sn");
+    let cand_ok = tmp.path.join("shape_ok.sn");
+    let cand_bad = tmp.path.join("shape_bad.sn");
+    let defs = "\
+pub struct Pair {
+    w: U32,
+    h: U32,
+}
+
+pub enum Shape {
+    Empty,
+    Dot(U32),
+    Rect(Pair),
+}
+";
+    let src_base = format!(
+        "{defs}\npub fn scale_shape(s: Shape) -> Shape ! {{}} {{\n    match s {{\n        Empty => Empty,\n        Dot(v) => Dot(v + 0),\n        Rect(p) => Rect(Pair {{ w: p.w, h: p.h }}),\n    }}\n}}\n"
+    );
+    let src_ok = format!("{defs}\npub fn scale_shape(s: Shape) -> Shape ! {{}} {{\n    s\n}}\n");
+    let src_bad = format!(
+        "{defs}\npub fn scale_shape(s: Shape) -> Shape ! {{}} {{\n    match s {{\n        Empty => Dot(1),\n        Dot(v) => Dot(v),\n        Rect(p) => Rect(p),\n    }}\n}}\n"
+    );
+    fs::write(&base, src_base).map_err(|e| e.to_string())?;
+    fs::write(&cand_ok, src_ok).map_err(|e| e.to_string())?;
+    fs::write(&cand_bad, src_bad).map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&base, &cand_ok, "scale_shape", &["--samples", "500"])?;
+    assert!(ok, "expected equiv_sampled for tagged enum: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&base, &cand_bad, "scale_shape", &["--samples", "500"])?;
+    assert!(!ok, "expected refuted for tagged enum mismatch: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("Shape::"),
+        "expected Shape counterexample: {json}"
+    );
     Ok(())
 }

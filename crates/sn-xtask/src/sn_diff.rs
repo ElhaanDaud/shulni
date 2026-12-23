@@ -53,49 +53,75 @@ struct DiffArgs {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DiffTy {
+    Unit,
     Bool,
     U8,
     U16,
     U32,
     U64,
+    I8,
+    I16,
     I32,
     I64,
+    Option(Box<DiffTy>),
+    Result(Box<DiffTy>, Box<DiffTy>),
     Array(Box<DiffTy>, usize),
+    UnitEnum(String),
+    TaggedEnum(String),
     Struct(String),
 }
 
 impl DiffTy {
     fn mangle(&self) -> String {
         match self {
+            Self::Unit => "unit".to_owned(),
             Self::Bool => "bool".to_owned(),
             Self::U8 => "u8".to_owned(),
             Self::U16 => "u16".to_owned(),
             Self::U32 => "u32".to_owned(),
             Self::U64 => "u64".to_owned(),
+            Self::I8 => "i8".to_owned(),
+            Self::I16 => "i16".to_owned(),
             Self::I32 => "i32".to_owned(),
             Self::I64 => "i64".to_owned(),
+            Self::Option(inner) => format!("opt_{}", inner.mangle()),
+            Self::Result(ok, err) => format!("res_{}_{}", ok.mangle(), err.mangle()),
             Self::Array(inner, len) => format!("arr_{}_{len}", inner.mangle()),
-            Self::Struct(name) => name.clone(),
+            Self::UnitEnum(name) | Self::TaggedEnum(name) | Self::Struct(name) => name.clone(),
         }
     }
 
     fn c_type(&self) -> String {
         match self {
+            Self::Unit => "void".to_owned(),
             Self::Bool | Self::U8 => "uint8_t".to_owned(),
             Self::U16 => "uint16_t".to_owned(),
             Self::U32 => "uint32_t".to_owned(),
-            Self::U64 => "uint64_t".to_owned(),
+            Self::U64 | Self::UnitEnum(_) => "uint64_t".to_owned(),
+            Self::I8 => "int8_t".to_owned(),
+            Self::I16 => "int16_t".to_owned(),
             Self::I32 => "int32_t".to_owned(),
             Self::I64 => "int64_t".to_owned(),
+            Self::Option(inner) => format!("srx_opt_{}_t", inner.mangle()),
+            Self::Result(ok, err) => format!("srx_res_{}_{}_t", ok.mangle(), err.mangle()),
             Self::Array(inner, len) => format!("srx_arr_{}_{len}_t", inner.mangle()),
-            Self::Struct(name) => format!("srx_{name}_t"),
+            Self::TaggedEnum(name) | Self::Struct(name) => format!("srx_{name}_t"),
         }
     }
 
     fn is_scalar(&self) -> bool {
         matches!(
             self,
-            Self::Bool | Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::I32 | Self::I64
+            Self::Bool
+                | Self::U8
+                | Self::U16
+                | Self::U32
+                | Self::U64
+                | Self::I8
+                | Self::I16
+                | Self::I32
+                | Self::I64
+                | Self::UnitEnum(_)
         )
     }
 }
@@ -103,6 +129,12 @@ impl DiffTy {
 #[derive(Clone, Debug)]
 struct StructDef {
     fields: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug)]
+struct EnumDef {
+    variants: Vec<(String, Option<String>)>,
+    has_payloads: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +153,8 @@ struct FnHeader {
 #[derive(Clone, Debug)]
 struct ParsedFile {
     structs: BTreeMap<String, StructDef>,
+    enums: BTreeMap<String, EnumDef>,
+    consts: BTreeMap<String, u64>,
     functions: Vec<FnHeader>,
 }
 
@@ -362,14 +396,46 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
     let mut visited = BTreeSet::new();
     let mut param_tys: Vec<(String, DiffTy)> = Vec::with_capacity(base_fn.params.len());
     for (pname, pty_raw) in &base_fn.params {
-        match resolve_diff_ty(pty_raw, &base_parsed.structs, &mut visited) {
+        match resolve_diff_ty(
+            pty_raw,
+            &base_parsed.structs,
+            &base_parsed.enums,
+            &mut visited,
+        ) {
+            Ok(DiffTy::Unit) => {
+                return make_verdict(
+                    &handle,
+                    &fn_name,
+                    "unsupported",
+                    0,
+                    0,
+                    start,
+                    "direct Unit parameter is unsupported",
+                );
+            }
             Ok(ty) => param_tys.push((pname.clone(), ty)),
             Err(reason) => {
                 return make_verdict(&handle, &fn_name, "unsupported", 0, 0, start, reason);
             }
         }
     }
-    let ret_ty = match resolve_diff_ty(&base_fn.ret_ty_raw, &base_parsed.structs, &mut visited) {
+    let ret_ty = match resolve_diff_ty(
+        &base_fn.ret_ty_raw,
+        &base_parsed.structs,
+        &base_parsed.enums,
+        &mut visited,
+    ) {
+        Ok(DiffTy::Unit) => {
+            return make_verdict(
+                &handle,
+                &fn_name,
+                "unsupported",
+                0,
+                0,
+                start,
+                "direct Unit return type is unsupported",
+            );
+        }
         Ok(ty) => ty,
         Err(reason) => {
             return make_verdict(&handle, &fn_name, "unsupported", 0, 0, start, reason);
@@ -490,6 +556,8 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         &param_tys,
         &ret_ty,
         &base_parsed.structs,
+        &base_parsed.enums,
+        &base_parsed.consts,
         &base_fn.requires,
         args.seed,
         args.samples,
@@ -1070,6 +1138,8 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
     let clean = strip_comments(raw);
     let bytes = clean.as_bytes();
     let mut structs = BTreeMap::new();
+    let mut enums = BTreeMap::new();
+    let mut consts = BTreeMap::new();
     let mut functions = Vec::new();
     let mut pos = 0usize;
     let mut fn_idx = 0usize;
@@ -1122,6 +1192,73 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
                 pos = end + 1;
                 continue;
             }
+        } else if starts_with_kw(&clean[pos..], "enum") {
+            pos += "enum".len();
+            let (name, next) = read_ident(&clean, pos);
+            pos = next;
+            while pos < bytes.len() && bytes[pos] != b'{' && bytes[pos] != b'\n' {
+                pos += 1;
+            }
+            if let Some(brace) = clean[pos..].find('{').map(|o| pos + o)
+                && let Some(end) = find_matching(bytes, brace, b'{', b'}')
+            {
+                let body = &clean[brace + 1..end];
+                let mut variants = Vec::new();
+                for part in split_top_level_commas(body) {
+                    let trimmed = part.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(lp) = trimmed.find('(')
+                        && let Some(rp) = trimmed.rfind(')')
+                        && rp > lp
+                    {
+                        let vname = trimmed[..lp].trim().to_owned();
+                        let pty = trimmed[lp + 1..rp].trim().to_owned();
+                        variants.push((vname, Some(pty)));
+                    } else {
+                        variants.push((trimmed.to_owned(), None));
+                    }
+                }
+                let has_payloads = variants
+                    .iter()
+                    .any(|(_, p)| p.as_ref().is_some_and(|t| t.trim() != "Unit"));
+                if !name.is_empty() {
+                    enums.insert(
+                        name,
+                        EnumDef {
+                            variants,
+                            has_payloads,
+                        },
+                    );
+                }
+                pos = end + 1;
+                continue;
+            }
+        } else if starts_with_kw(&clean[pos..], "const") {
+            pos += "const".len();
+            let (name, next) = read_ident(&clean, pos);
+            pos = next;
+            let line_end = clean[pos..]
+                .find('\n')
+                .map(|o| pos + o)
+                .unwrap_or(bytes.len());
+            if let Some(eq_off) = clean[pos..line_end].find('=') {
+                let raw_val = clean[pos + eq_off + 1..line_end]
+                    .trim()
+                    .trim_end_matches(';');
+                if let Some(val) = parse_const_u64(raw_val)
+                    && !name.is_empty()
+                {
+                    consts.insert(name, val);
+                }
+            }
+            pos = if line_end < bytes.len() {
+                line_end + 1
+            } else {
+                line_end
+            };
+            continue;
         } else if starts_with_kw(&clean[pos..], "fn") {
             pos += "fn".len();
             let (name, next) = read_ident(&clean, pos);
@@ -1258,7 +1395,26 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
         }
     }
 
-    ParsedFile { structs, functions }
+    ParsedFile {
+        structs,
+        enums,
+        consts,
+        functions,
+    }
+}
+
+fn parse_const_u64(raw: &str) -> Option<u64> {
+    let cleaned = raw.trim().replace('_', "");
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        u64::from_str_radix(hex, 16).ok()
+    } else if cleaned.chars().all(|c| c.is_ascii_digit()) && !cleaned.is_empty() {
+        cleaned.parse::<u64>().ok()
+    } else {
+        None
+    }
 }
 
 fn starts_with_kw(s: &str, kw: &str) -> bool {
@@ -1286,19 +1442,23 @@ fn read_ident(src: &str, mut pos: usize) -> (String, usize) {
 fn resolve_diff_ty(
     raw: &str,
     structs: &BTreeMap<String, StructDef>,
+    enums: &BTreeMap<String, EnumDef>,
     visiting: &mut BTreeSet<String>,
 ) -> Result<DiffTy, String> {
     let t = raw.trim();
     match t {
+        "Unit" => return Ok(DiffTy::Unit),
         "Bool" => return Ok(DiffTy::Bool),
         "U8" => return Ok(DiffTy::U8),
         "U16" => return Ok(DiffTy::U16),
         "U32" => return Ok(DiffTy::U32),
         "U64" => return Ok(DiffTy::U64),
+        "I8" => return Ok(DiffTy::I8),
+        "I16" => return Ok(DiffTy::I16),
         "I32" => return Ok(DiffTy::I32),
         "I64" => return Ok(DiffTy::I64),
         "F32" | "F64" => return Err("floating-point types are unsupported".to_owned()),
-        "Unit" | "Str" | "Bytes" | "ArenaSlice" | "LockGuard" => {
+        "Str" | "Bytes" | "LockGuard" => {
             return Err(format!("type '{t}' is unsupported"));
         }
         _ => {}
@@ -1308,6 +1468,19 @@ fn resolve_diff_ty(
     }
     if t.starts_with("Secret") || t.contains("Secret<") {
         return Err("Secret<T> is unsupported (SN-INV-01)".to_owned());
+    }
+    if let Some(inner_opt) = t.strip_prefix("Option<").and_then(|s| s.strip_suffix('>')) {
+        let inner = resolve_diff_ty(inner_opt, structs, enums, visiting)?;
+        return Ok(DiffTy::Option(Box::new(inner)));
+    }
+    if let Some(inner_res) = t.strip_prefix("Result<").and_then(|s| s.strip_suffix('>')) {
+        let parts = split_top_level_commas(inner_res);
+        if parts.len() != 2 {
+            return Err(format!("invalid Result type '{t}'"));
+        }
+        let ok_ty = resolve_diff_ty(parts[0], structs, enums, visiting)?;
+        let err_ty = resolve_diff_ty(parts[1], structs, enums, visiting)?;
+        return Ok(DiffTy::Result(Box::new(ok_ty), Box::new(err_ty)));
     }
     if let Some(inner_arr) = t.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
         && let Some((elem_raw, len_raw)) = inner_arr.rsplit_once(';')
@@ -1321,18 +1494,37 @@ fn resolve_diff_ty(
                 "array length {len} outside supported 1..={MAX_ARRAY_LEN}"
             ));
         }
-        let elem = resolve_diff_ty(elem_raw, structs, visiting)?;
+        let elem = resolve_diff_ty(elem_raw, structs, enums, visiting)?;
         return Ok(DiffTy::Array(Box::new(elem), len));
+    }
+    if let Some(def) = enums.get(t) {
+        if !visiting.insert(t.to_owned()) {
+            return Err(format!("recursive enum '{t}' is unsupported"));
+        }
+        if def.has_payloads {
+            for (_, pty) in &def.variants {
+                if let Some(pty_raw) = pty {
+                    resolve_diff_ty(pty_raw, structs, enums, visiting)?;
+                }
+            }
+            visiting.remove(t);
+            return Ok(DiffTy::TaggedEnum(t.to_owned()));
+        }
+        visiting.remove(t);
+        return Ok(DiffTy::UnitEnum(t.to_owned()));
     }
     if let Some(def) = structs.get(t) {
         if !visiting.insert(t.to_owned()) {
             return Err(format!("recursive struct '{t}' is unsupported"));
         }
         for (_, fty) in &def.fields {
-            resolve_diff_ty(fty, structs, visiting)?;
+            resolve_diff_ty(fty, structs, enums, visiting)?;
         }
         visiting.remove(t);
         return Ok(DiffTy::Struct(t.to_owned()));
+    }
+    if t == "ArenaSlice" {
+        return Err("type 'ArenaSlice' is unsupported".to_owned());
     }
     Err(format!("unsupported type '{t}'"))
 }
@@ -1346,12 +1538,47 @@ struct ExprParser<'a> {
     pos: usize,
     params: &'a BTreeMap<String, DiffTy>,
     structs: &'a BTreeMap<String, StructDef>,
+    enums: &'a BTreeMap<String, EnumDef>,
+    consts: &'a BTreeMap<String, u64>,
+}
+
+fn format_signed_safe_cmp(
+    op: &str,
+    lhs: &str,
+    rhs: &str,
+    params: &BTreeMap<String, DiffTy>,
+) -> String {
+    let is_signed_expr = |s: &str| -> bool {
+        let trimmed = s.trim();
+        if let Some(name) = trimmed.strip_prefix("p_") {
+            return matches!(
+                params.get(name),
+                Some(DiffTy::I8 | DiffTy::I16 | DiffTy::I32 | DiffTy::I64)
+            );
+        }
+        false
+    };
+    let is_fit_i64_lit = |s: &str| -> bool {
+        s.trim()
+            .strip_prefix("UINT64_C(")
+            .and_then(|r| r.strip_suffix(')'))
+            .and_then(|n| n.parse::<u64>().ok())
+            .is_some_and(|v| v <= i64::MAX as u64)
+    };
+    if (is_signed_expr(lhs) && is_fit_i64_lit(rhs)) || (is_fit_i64_lit(lhs) && is_signed_expr(rhs))
+    {
+        format!("(((int64_t)({lhs})) {op} ((int64_t)({rhs})))")
+    } else {
+        format!("(({lhs}) {op} ({rhs}))")
+    }
 }
 
 fn translate_requires_to_c(
     expr: &str,
     params: &[(String, DiffTy)],
     structs: &BTreeMap<String, StructDef>,
+    enums: &BTreeMap<String, EnumDef>,
+    consts: &BTreeMap<String, u64>,
 ) -> Result<String, String> {
     let pmap: BTreeMap<String, DiffTy> = params.iter().cloned().collect();
     let mut p = ExprParser {
@@ -1359,6 +1586,8 @@ fn translate_requires_to_c(
         pos: 0,
         params: &pmap,
         structs,
+        enums,
+        consts,
     };
     let c = p.parse_logic_or()?;
     p.skip_ws();
@@ -1408,10 +1637,10 @@ impl<'a> ExprParser<'a> {
         loop {
             if self.eat("==") {
                 let rhs = self.parse_cmp()?;
-                lhs = format!("(({lhs}) == ({rhs}))");
+                lhs = format_signed_safe_cmp("==", &lhs, &rhs, self.params);
             } else if self.eat("!=") {
                 let rhs = self.parse_cmp()?;
-                lhs = format!("(({lhs}) != ({rhs}))");
+                lhs = format_signed_safe_cmp("!=", &lhs, &rhs, self.params);
             } else {
                 break;
             }
@@ -1424,16 +1653,16 @@ impl<'a> ExprParser<'a> {
         loop {
             if self.eat("<=") {
                 let rhs = self.parse_bit_or()?;
-                lhs = format!("(({lhs}) <= ({rhs}))");
+                lhs = format_signed_safe_cmp("<=", &lhs, &rhs, self.params);
             } else if self.eat(">=") {
                 let rhs = self.parse_bit_or()?;
-                lhs = format!("(({lhs}) >= ({rhs}))");
+                lhs = format_signed_safe_cmp(">=", &lhs, &rhs, self.params);
             } else if self.eat("<") && !self.starts_with_char(b'<') {
                 let rhs = self.parse_bit_or()?;
-                lhs = format!("(({lhs}) < ({rhs}))");
+                lhs = format_signed_safe_cmp("<", &lhs, &rhs, self.params);
             } else if self.eat(">") && !self.starts_with_char(b'>') {
                 let rhs = self.parse_bit_or()?;
-                lhs = format!("(({lhs}) > ({rhs}))");
+                lhs = format_signed_safe_cmp(">", &lhs, &rhs, self.params);
             } else {
                 break;
             }
@@ -1561,7 +1790,7 @@ impl<'a> ExprParser<'a> {
                         .get(sn)
                         .and_then(|s| s.fields.iter().find(|(n, _)| n == &fname))
                         .and_then(|(_, ft)| {
-                            resolve_diff_ty(ft, self.structs, &mut BTreeSet::new()).ok()
+                            resolve_diff_ty(ft, self.structs, self.enums, &mut BTreeSet::new()).ok()
                         }),
                     _ => None,
                 };
@@ -1619,8 +1848,12 @@ impl<'a> ExprParser<'a> {
             "true" => Ok(("1".to_owned(), Some(DiffTy::Bool))),
             "false" => Ok(("0".to_owned(), Some(DiffTy::Bool))),
             _ => {
-                let ty = self.params.get(&ident).cloned();
-                Ok((format!("p_{ident}"), ty))
+                if let Some(val) = self.consts.get(&ident) {
+                    Ok((format!("UINT64_C({val})"), Some(DiffTy::U64)))
+                } else {
+                    let ty = self.params.get(&ident).cloned();
+                    Ok((format!("p_{ident}"), ty))
+                }
             }
         }
     }
@@ -1653,6 +1886,8 @@ fn generate_driver_c(
     params: &[(String, DiffTy)],
     ret_ty: &DiffTy,
     structs: &BTreeMap<String, StructDef>,
+    enums: &BTreeMap<String, EnumDef>,
+    consts: &BTreeMap<String, u64>,
     requires: &[String],
     seed: u64,
     samples: usize,
@@ -1714,9 +1949,9 @@ fn generate_driver_c(
     // Emit recursive field-by-field equality and print helpers (never memcmp on structs).
     let mut emitted = BTreeSet::new();
     for (_, ty) in params {
-        emit_type_helpers(ty, structs, &mut emitted, &mut out)?;
+        emit_type_helpers(ty, structs, enums, &mut emitted, &mut out)?;
     }
-    emit_type_helpers(ret_ty, structs, &mut emitted, &mut out)?;
+    emit_type_helpers(ret_ty, structs, enums, &mut emitted, &mut out)?;
 
     // Emit precondition checker.
     let precond_sig = if params.is_empty() {
@@ -1742,7 +1977,7 @@ fn generate_driver_c(
         let _ = writeln!(out, "    (void)p_{n};");
     }
     for req in requires {
-        let c_expr = translate_requires_to_c(req, params, structs)?;
+        let c_expr = translate_requires_to_c(req, params, structs, enums, consts)?;
         let _ = writeln!(out, "    if (!({c_expr}) || !ok_flag) {{ return 0; }}");
     }
     let _ = writeln!(out, "    return ok_flag;");
@@ -1824,7 +2059,7 @@ fn generate_driver_c(
         if params.iter().all(|(_, t)| t.is_scalar()) && params.len() <= 3 {
             let mut bvecs: Vec<Vec<String>> = vec![Vec::new()];
             for (_, ty) in params {
-                let vals = boundary_literals(ty);
+                let vals = boundary_literals(ty, enums);
                 let mut next = Vec::new();
                 for prefix in &bvecs {
                     for v in &vals {
@@ -1832,7 +2067,7 @@ fn generate_driver_c(
                             break;
                         }
                         let mut row = prefix.clone();
-                        row.push((*v).to_owned());
+                        row.push(v.clone());
                         next.push(row);
                     }
                 }
@@ -1851,7 +2086,7 @@ fn generate_driver_c(
         let _ = writeln!(out, "    for (int i = 0; i < {samples}; ++i) {{");
         for (n, ty) in params {
             let _ = writeln!(out, "        {} p_{n};", ty.c_type());
-            emit_random_init(&format!("p_{n}"), ty, structs, &mut out, 2);
+            emit_random_init(&format!("p_{n}"), ty, structs, enums, &mut out, 2);
         }
         let _ = writeln!(out, "        total_cnt++;");
         let _ = writeln!(
@@ -1871,16 +2106,51 @@ fn generate_driver_c(
     Ok(out)
 }
 
-fn boundary_literals(ty: &DiffTy) -> Vec<&'static str> {
+fn boundary_literals(ty: &DiffTy, enums: &BTreeMap<String, EnumDef>) -> Vec<String> {
     match ty {
-        DiffTy::Bool => vec!["0u", "1u"],
-        DiffTy::U8 => vec!["0u", "1u", "2u", "254u", "255u"],
-        DiffTy::U16 => vec!["0u", "1u", "2u", "65534u", "65535u"],
-        DiffTy::U32 => vec!["0u", "1u", "2u", "UINT32_MAX - 1u", "UINT32_MAX"],
-        DiffTy::U64 => vec!["0u", "1u", "2u", "UINT64_MAX - 1u", "UINT64_MAX"],
-        DiffTy::I32 => vec!["INT32_MIN", "-1", "0", "1", "INT32_MAX"],
-        DiffTy::I64 => vec!["INT64_MIN", "-1", "0", "1", "INT64_MAX"],
-        DiffTy::Array(_, _) | DiffTy::Struct(_) => vec![],
+        DiffTy::Bool => vec!["0u".to_owned(), "1u".to_owned()],
+        DiffTy::U8 => vec!["0u", "1u", "2u", "254u", "255u"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::U16 => vec!["0u", "1u", "2u", "65534u", "65535u"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::U32 => vec!["0u", "1u", "2u", "UINT32_MAX - 1u", "UINT32_MAX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::U64 => vec!["0u", "1u", "2u", "UINT64_MAX - 1u", "UINT64_MAX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::I8 => vec!["INT8_MIN", "-1", "0", "1", "INT8_MAX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::I16 => vec!["INT16_MIN", "-1", "0", "1", "INT16_MAX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::I32 => vec!["INT32_MIN", "-1", "0", "1", "INT32_MAX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::I64 => vec!["INT64_MIN", "-1", "0", "1", "INT64_MAX"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        DiffTy::UnitEnum(name) => {
+            let count = enums.get(name).map_or(0, |d| d.variants.len()).min(16);
+            (0..count).map(|i| format!("{i}u")).collect()
+        }
+        DiffTy::Unit
+        | DiffTy::Option(_)
+        | DiffTy::Result(_, _)
+        | DiffTy::Array(_, _)
+        | DiffTy::TaggedEnum(_)
+        | DiffTy::Struct(_) => vec![],
     }
 }
 
@@ -1888,11 +2158,13 @@ fn emit_random_init(
     lhs: &str,
     ty: &DiffTy,
     structs: &BTreeMap<String, StructDef>,
+    enums: &BTreeMap<String, EnumDef>,
     out: &mut String,
     indent: usize,
 ) {
     let pad = "    ".repeat(indent);
     match ty {
+        DiffTy::Unit => {}
         DiffTy::Bool => {
             let _ = writeln!(out, "{pad}{lhs} = (uint8_t)(sn_diff_rng(&rng) & 1u);");
         }
@@ -1911,6 +2183,18 @@ fn emit_random_init(
         DiffTy::U64 => {
             let _ = writeln!(out, "{pad}{lhs} = sn_diff_rng(&rng);");
         }
+        DiffTy::I8 => {
+            let _ = writeln!(
+                out,
+                "{pad}{{ uint8_t u = (uint8_t)(sn_diff_rng(&rng) & 0xffu); memcpy(&{lhs}, &u, sizeof({lhs})); }}"
+            );
+        }
+        DiffTy::I16 => {
+            let _ = writeln!(
+                out,
+                "{pad}{{ uint16_t u = (uint16_t)(sn_diff_rng(&rng) & 0xffffu); memcpy(&{lhs}, &u, sizeof({lhs})); }}"
+            );
+        }
         DiffTy::I32 => {
             let _ = writeln!(
                 out,
@@ -1923,6 +2207,100 @@ fn emit_random_init(
                 "{pad}{{ uint64_t u = sn_diff_rng(&rng); memcpy(&{lhs}, &u, sizeof({lhs})); }}"
             );
         }
+        DiffTy::UnitEnum(name) => {
+            let count = enums.get(name).map_or(0, |d| d.variants.len());
+            if count == 0 {
+                let _ = writeln!(out, "{pad}{lhs} = 0u;");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{pad}{lhs} = (uint64_t)(sn_diff_rng(&rng) % {count}u);"
+                );
+            }
+        }
+        DiffTy::Option(inner) => {
+            let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
+            let _ = writeln!(
+                out,
+                "{pad}{lhs}.is_some = (uint8_t)(sn_diff_rng(&rng) & 1u);"
+            );
+            if !matches!(inner.as_ref(), DiffTy::Unit) {
+                let _ = writeln!(out, "{pad}if ({lhs}.is_some) {{");
+                emit_random_init(
+                    &format!("{lhs}.value"),
+                    inner,
+                    structs,
+                    enums,
+                    out,
+                    indent + 1,
+                );
+                let _ = writeln!(out, "{pad}}}");
+            }
+        }
+        DiffTy::Result(ok, err) => {
+            let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
+            let _ = writeln!(out, "{pad}{lhs}.is_ok = (uint8_t)(sn_diff_rng(&rng) & 1u);");
+            let has_ok = !matches!(ok.as_ref(), DiffTy::Unit);
+            let has_err = !matches!(err.as_ref(), DiffTy::Unit);
+            if has_ok || has_err {
+                let _ = writeln!(out, "{pad}if ({lhs}.is_ok) {{");
+                if has_ok {
+                    emit_random_init(
+                        &format!("{lhs}.data.ok"),
+                        ok,
+                        structs,
+                        enums,
+                        out,
+                        indent + 1,
+                    );
+                }
+                let _ = writeln!(out, "{pad}}} else {{");
+                if has_err {
+                    emit_random_init(
+                        &format!("{lhs}.data.err"),
+                        err,
+                        structs,
+                        enums,
+                        out,
+                        indent + 1,
+                    );
+                }
+                let _ = writeln!(out, "{pad}}}");
+            }
+        }
+        DiffTy::TaggedEnum(name) => {
+            let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
+            if let Some(def) = enums.get(name)
+                && !def.variants.is_empty()
+            {
+                let count = def.variants.len();
+                let _ = writeln!(
+                    out,
+                    "{pad}{lhs}.tag = (uint32_t)(sn_diff_rng(&rng) % {count}u);"
+                );
+                let _ = writeln!(out, "{pad}switch ({lhs}.tag) {{");
+                for (idx, (vname, pty)) in def.variants.iter().enumerate() {
+                    if let Some(pty_raw) = pty
+                        && let Ok(pty_ty) =
+                            resolve_diff_ty(pty_raw, structs, enums, &mut BTreeSet::new())
+                        && !matches!(pty_ty, DiffTy::Unit)
+                    {
+                        let _ = writeln!(out, "{pad}    case {idx}u:");
+                        emit_random_init(
+                            &format!("{lhs}.data.{vname}"),
+                            &pty_ty,
+                            structs,
+                            enums,
+                            out,
+                            indent + 2,
+                        );
+                        let _ = writeln!(out, "{pad}        break;");
+                    }
+                }
+                let _ = writeln!(out, "{pad}    default: break;");
+                let _ = writeln!(out, "{pad}}}");
+            }
+        }
         DiffTy::Array(inner, len) => {
             let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
             let _ = writeln!(
@@ -1933,6 +2311,7 @@ fn emit_random_init(
                 &format!("{lhs}.data[k_{indent}]"),
                 inner,
                 structs,
+                enums,
                 out,
                 indent + 1,
             );
@@ -1942,8 +2321,16 @@ fn emit_random_init(
             let _ = writeln!(out, "{pad}memset(&{lhs}, 0, sizeof({lhs}));");
             if let Some(def) = structs.get(name) {
                 for (fname, fty_raw) in &def.fields {
-                    if let Ok(fty) = resolve_diff_ty(fty_raw, structs, &mut BTreeSet::new()) {
-                        emit_random_init(&format!("{lhs}.{fname}"), &fty, structs, out, indent);
+                    if let Ok(fty) = resolve_diff_ty(fty_raw, structs, enums, &mut BTreeSet::new())
+                    {
+                        emit_random_init(
+                            &format!("{lhs}.{fname}"),
+                            &fty,
+                            structs,
+                            enums,
+                            out,
+                            indent,
+                        );
                     }
                 }
             }
@@ -1954,15 +2341,20 @@ fn emit_random_init(
 fn emit_type_helpers(
     ty: &DiffTy,
     structs: &BTreeMap<String, StructDef>,
+    enums: &BTreeMap<String, EnumDef>,
     emitted: &mut BTreeSet<String>,
     out: &mut String,
 ) -> Result<(), String> {
+    if matches!(ty, DiffTy::Unit) {
+        return Ok(());
+    }
     let m = ty.mangle();
     if !emitted.insert(m.clone()) {
         return Ok(());
     }
     let cty = ty.c_type();
     match ty {
+        DiffTy::Unit => {}
         DiffTy::Bool | DiffTy::U8 | DiffTy::U16 | DiffTy::U32 | DiffTy::U64 => {
             let _ = writeln!(
                 out,
@@ -1973,7 +2365,7 @@ fn emit_type_helpers(
                 "static void sn_print_{m}({cty} a) {{ printf(\"%\" PRIu64, (uint64_t)a); }}"
             );
         }
-        DiffTy::I32 | DiffTy::I64 => {
+        DiffTy::I8 | DiffTy::I16 | DiffTy::I32 | DiffTy::I64 => {
             let _ = writeln!(
                 out,
                 "static int sn_eq_{m}({cty} a, {cty} b) {{ return a == b; }}"
@@ -1983,8 +2375,164 @@ fn emit_type_helpers(
                 "static void sn_print_{m}({cty} a) {{ printf(\"%\" PRId64, (int64_t)a); }}"
             );
         }
+        DiffTy::UnitEnum(name) => {
+            let def = enums
+                .get(name)
+                .ok_or_else(|| format!("missing enum '{name}'"))?;
+            let _ = writeln!(
+                out,
+                "static int sn_eq_{m}({cty} a, {cty} b) {{ return a == b; }}"
+            );
+            let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
+            let _ = writeln!(out, "    switch (a) {{");
+            for (idx, (vname, _)) in def.variants.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "        case {idx}u: printf(\"{name}::{vname}\"); break;"
+                );
+            }
+            let _ = writeln!(
+                out,
+                "        default: printf(\"{name}(%\" PRIu64 \")\", (uint64_t)a); break;"
+            );
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "}}");
+        }
+        DiffTy::Option(inner) => {
+            let has_inner = !matches!(inner.as_ref(), DiffTy::Unit);
+            if has_inner {
+                emit_type_helpers(inner, structs, enums, emitted, out)?;
+            }
+            let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
+            let _ = writeln!(out, "    if (a.is_some != b.is_some) {{ return 0; }}");
+            if has_inner {
+                let _ = writeln!(
+                    out,
+                    "    if (a.is_some) {{ return sn_eq_{}(a.value, b.value); }}",
+                    inner.mangle()
+                );
+            }
+            let _ = writeln!(out, "    return 1;");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
+            let _ = writeln!(out, "    if (!a.is_some) {{ printf(\"None\"); return; }}");
+            let _ = writeln!(out, "    printf(\"Some(\");");
+            if has_inner {
+                let _ = writeln!(out, "    sn_print_{}(a.value);", inner.mangle());
+            }
+            let _ = writeln!(out, "    printf(\")\");");
+            let _ = writeln!(out, "}}");
+        }
+        DiffTy::Result(ok, err) => {
+            let has_ok = !matches!(ok.as_ref(), DiffTy::Unit);
+            let has_err = !matches!(err.as_ref(), DiffTy::Unit);
+            if has_ok {
+                emit_type_helpers(ok, structs, enums, emitted, out)?;
+            }
+            if has_err {
+                emit_type_helpers(err, structs, enums, emitted, out)?;
+            }
+            let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
+            let _ = writeln!(out, "    if (a.is_ok != b.is_ok) {{ return 0; }}");
+            let _ = writeln!(out, "    if (a.is_ok) {{");
+            if has_ok {
+                let _ = writeln!(
+                    out,
+                    "        return sn_eq_{}(a.data.ok, b.data.ok);",
+                    ok.mangle()
+                );
+            } else {
+                let _ = writeln!(out, "        return 1;");
+            }
+            let _ = writeln!(out, "    }}");
+            if has_err {
+                let _ = writeln!(
+                    out,
+                    "    return sn_eq_{}(a.data.err, b.data.err);",
+                    err.mangle()
+                );
+            } else {
+                let _ = writeln!(out, "    return 1;");
+            }
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
+            let _ = writeln!(out, "    if (a.is_ok) {{");
+            let _ = writeln!(out, "        printf(\"Ok(\");");
+            if has_ok {
+                let _ = writeln!(out, "        sn_print_{}(a.data.ok);", ok.mangle());
+            }
+            let _ = writeln!(out, "        printf(\")\");");
+            let _ = writeln!(out, "    }} else {{");
+            let _ = writeln!(out, "        printf(\"Err(\");");
+            if has_err {
+                let _ = writeln!(out, "        sn_print_{}(a.data.err);", err.mangle());
+            }
+            let _ = writeln!(out, "        printf(\")\");");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "}}");
+        }
+        DiffTy::TaggedEnum(name) => {
+            let def = enums
+                .get(name)
+                .ok_or_else(|| format!("missing enum '{name}'"))?;
+            let mut v_types = Vec::new();
+            for (vname, pty_opt) in &def.variants {
+                if let Some(pty_raw) = pty_opt {
+                    let pty = resolve_diff_ty(pty_raw, structs, enums, &mut BTreeSet::new())?;
+                    if !matches!(pty, DiffTy::Unit) {
+                        emit_type_helpers(&pty, structs, enums, emitted, out)?;
+                        v_types.push((vname.clone(), Some(pty)));
+                        continue;
+                    }
+                }
+                v_types.push((vname.clone(), None));
+            }
+            let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
+            let _ = writeln!(out, "    if (a.tag != b.tag) {{ return 0; }}");
+            let _ = writeln!(out, "    switch (a.tag) {{");
+            for (idx, (vname, pty_opt)) in v_types.iter().enumerate() {
+                if let Some(pty) = pty_opt {
+                    let _ = writeln!(
+                        out,
+                        "        case {idx}u: return sn_eq_{}(a.data.{vname}, b.data.{vname});",
+                        pty.mangle()
+                    );
+                } else {
+                    let _ = writeln!(out, "        case {idx}u: return 1;");
+                }
+            }
+            let _ = writeln!(out, "        default: return 0;");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out, "static void sn_print_{m}({cty} a) {{");
+            let _ = writeln!(out, "    switch (a.tag) {{");
+            for (idx, (vname, pty_opt)) in v_types.iter().enumerate() {
+                if let Some(pty) = pty_opt {
+                    let _ = writeln!(out, "        case {idx}u:");
+                    let _ = writeln!(out, "            printf(\"{name}::{vname}(\");");
+                    let _ = writeln!(
+                        out,
+                        "            sn_print_{}(a.data.{vname});",
+                        pty.mangle()
+                    );
+                    let _ = writeln!(out, "            printf(\")\");");
+                    let _ = writeln!(out, "            break;");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "        case {idx}u: printf(\"{name}::{vname}\"); break;"
+                    );
+                }
+            }
+            let _ = writeln!(
+                out,
+                "        default: printf(\"{name}(%\" PRIu32 \")\", a.tag); break;"
+            );
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "}}");
+        }
         DiffTy::Array(inner, len) => {
-            emit_type_helpers(inner, structs, emitted, out)?;
+            emit_type_helpers(inner, structs, enums, emitted, out)?;
             let im = inner.mangle();
             let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
             let _ = writeln!(out, "    for (size_t i = 0u; i < {len}u; ++i) {{");
@@ -2010,8 +2558,8 @@ fn emit_type_helpers(
                 .ok_or_else(|| format!("missing struct '{name}'"))?;
             let mut f_types = Vec::new();
             for (fname, fty_raw) in &def.fields {
-                let fty = resolve_diff_ty(fty_raw, structs, &mut BTreeSet::new())?;
-                emit_type_helpers(&fty, structs, emitted, out)?;
+                let fty = resolve_diff_ty(fty_raw, structs, enums, &mut BTreeSet::new())?;
+                emit_type_helpers(&fty, structs, enums, emitted, out)?;
                 f_types.push((fname.clone(), fty));
             }
             let _ = writeln!(out, "static int sn_eq_{m}({cty} a, {cty} b) {{");
