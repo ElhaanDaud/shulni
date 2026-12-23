@@ -70,6 +70,10 @@ fn validate_wasm_framing(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn js_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 fn compile_and_run_c11(
     dir: &Path,
     include_dir: &Path,
@@ -79,6 +83,7 @@ fn compile_and_run_c11(
     let (cc, is_msvc) = find_c11_cc();
     let bin = dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
     let mut cmd = Command::new(&cc);
+    cmd.current_dir(dir);
     if is_msvc {
         cmd.args([
             "/nologo",
@@ -228,16 +233,16 @@ fn g10_ten_thousand_program_c11_vs_wasm_differential_parity() -> Result<(), Stri
             "const b_{m} = fs.readFileSync('{}');\n\
              if (!WebAssembly.validate(b_{m})) {{ throw new Error('invalid wasm m_{m}'); }}\n\
              const inst_{m} = new WebAssembly.Instance(new WebAssembly.Module(b_{m}));\n",
-            w_dir.join(format!("{crate_name}.wasm")).display()
+            js_path(&w_dir.join(format!("{crate_name}.wasm")))
         ));
         driver_js.push_str(&calls_js);
-        driver_c.push_str(&format!("static void run_m_{m}(void) {{\n"));
         for j in 0..FNS_PER_MOD {
             let idx = m * FNS_PER_MOD + j;
             driver_c.push_str(&format!(
-                "    extern uint64_t sn_f_{idx}(uint64_t, uint64_t);\n"
+                "extern uint64_t sn_f_{idx}(uint64_t, uint64_t);\n"
             ));
         }
+        driver_c.push_str(&format!("static void run_m_{m}(void) {{\n"));
         driver_c.push_str(&calls_c);
         driver_c.push_str("}\n");
     }
@@ -395,7 +400,7 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
              const inst = new WebAssembly.Instance(m);\n\
              try {{ inst.exports.{fn_name}({js_args}); process.exit(2); }}\n\
              catch (e) {{ if (e instanceof WebAssembly.RuntimeError) process.exit(0); process.exit(3); }}\n",
-            wasm_path.display()
+            js_path(&wasm_path)
         );
         let w_res = Command::new("node")
             .args(["-e", &js])
@@ -437,7 +442,7 @@ fn g10_stdlib_sn_base_wasm_validation_execution_and_size_budget() -> Result<(), 
              const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
              if (inst.exports.math__wrap_add_u64(18446744073709551615n, 1n) !== 0n) throw new Error('wrap_add');\n\
              if (inst.exports.math__saturating_add_u32(4294967290, 20) !== 4294967295) throw new Error('sat_add');\n",
-            wasm_path.display()
+            js_path(&wasm_path)
         );
         let res = Command::new("node")
             .args(["-e", &js])
@@ -451,7 +456,7 @@ fn g10_stdlib_sn_base_wasm_validation_execution_and_size_budget() -> Result<(), 
                  if (!WebAssembly.validate(bytes)) throw new Error('invalid sn_base.wasm');\n\
                  const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
                  if (Object.keys(inst.exports).length < 2) throw new Error('missing exports');\n",
-                wasm_path.display()
+                js_path(&wasm_path)
             );
             let vr = Command::new("node")
                 .args(["-e", &val_js])
