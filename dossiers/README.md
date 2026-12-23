@@ -14,7 +14,7 @@ This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary pe
 | :--- | :--- | :--- | :--- | :--- |
 | [rattle](./rattle/README.md) | `anthropics/rattle` | `Apache-2.0` (exc.) | `Disqualified` | Proof-carrying `SKILL.md` concept; preview unmaintained, Linux x86-64 only. |
 | [zerolang](./zerolang/README.md) | `vercel-labs/zerolang` | `Apache-2.0` | `Supersede` | Great JSON `fix --plan` UX; Shulni drops Node/TS and adds MCU + PQC. |
-| [blood](./blood/README.md) | `anomalyco/blood` | `MIT` | `Interop` / `Supersede` | `G0` wave study; Shulni drops `LLVM 18` & blanket gen-check overhead. |
+| [blood](./blood/README.md) | `anomalyco/blood` | `MIT` | `Interop` / `Supersede` | `G0` wave study; Shulni drops `LLVM` & `@derive`, adds `RP2350` C11 + PQC. |
 | [moonbit](./moonbit/README.md) | `moonbitlang/*` | `Apache-2.0` / **Relaxed SSPL** | `Disqualified` (compiler) | Strong Wasm DX; Shulni stays `MIT`, zero-GC, and `WasmGC`-free. |
 | [fire](./fire/README.md) | `justrach/firelang` | `MIT` | `Supersede` | `SHA-256` pkgs & contracts; Shulni drops hard `Zig`/`Z3` runtime deps. |
 | [mojo](./mojo/README.md) | `modular/modular` | `Apache-2.0 + LLVM` | `Interop` | GPU/MLIR kernels (`1.0`); opposite hardware floor from SBC/MCU/ADE. |

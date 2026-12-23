@@ -11,7 +11,7 @@ All `15` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM mem
 | :--- | :--- | :--- | :--- | :--- |
 | `rattle` | `https://github.com/anthropics/rattle` | `2026-12-21` | `Apache-2.0` (folder exceptions) | Unmaintained preview; no code copied. |
 | `zerolang` | `https://github.com/vercel-labs/zerolang` | `2026-12-22` | `Apache-2.0` | Live CLI concept comparison only. |
-| `blood` | `https://github.com/anomalyco/blood` | `2026-12-21` | `MIT` | Clean-room `G0` wave study. |
+| `blood` | `https://github.com/anomalyco/blood` | `2026-12-23` | `MIT` | Clean-room `G0` wave study (`anomalyco/blood`; distinct from `jkindrix/blood`). |
 | `moonbit` | `https://github.com/moonbitlang/moonbit-docs` | `2026-12-21` | `Apache-2.0` stdlib / Relaxed SSPL compiler | Compiler excluded from linking. |
 | `fire` | `https://github.com/justrach/firelang` | `2026-12-21` | `MIT` | Clean-room contract/package study. |
 | `mojo` | `https://github.com/modular/modular` | `2026-12-22` | `Apache-2.0 WITH LLVM-exception` | Open-sourced Aug 2026 (`1.0`). |

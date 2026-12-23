@@ -17,7 +17,7 @@ This non-normative ledger captures design tensions, rejected alternatives, and T
 | Agent reliability without unreadable syntax | De Bruijn prefix tokens (`LLMLang`) or JSON-only AST (`X07`) | Rust-adjacent plain `.sn` text + `edit-CAS` sidecars + `LLGuidance` EBNF | `SN-P06`, `SN-P12` |
 | Fast edit loops without unsound verification | Mandatory SMT/dependent proofs on every save (`Rattle`) | `Tier 0` `p99 <= 100 ms` checks; optional async `Tier 1/2` SMT | `SN-P07` |
 | PQC secret safety without relying on programmer discipline | Library-only `zeroize` conventions | Compiler-enforced `Secret<T>` opacity + `-fno-lto` external `.a` (`SN-INV-01`) | `SN-P02` |
-| Portable bootstrap without bundled `LLVM` bloat | Mandatory `LLVM 18` backend on Day 1 (`Blood`, `With`) | `Backend Tier 1` strict ISO C11; `Backend Tier 2` `WASI 0.3` in `v0.3.0` | `SN-P08` |
+| Portable bootstrap without bundled `LLVM` bloat | Mandatory `LLVM` backend on Day 1 (`Blood`, `With`) | `Backend Tier 1` strict ISO C11; `Backend Tier 2` `WASI 0.3` in `v0.3.0` | `SN-P08` |
 
 ## 2. Rejected Language Proposals
 

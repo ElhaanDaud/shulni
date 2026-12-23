@@ -15,7 +15,7 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `15` live-verified contem
 | **Shulni (`sn`)** | `<= 32 MiB` SBC; `256 KiB` MCU | 3-Stratum (no GC, no `'a`) | Single-shot `! { ... }` | `edit-CAS` `@fn:k` + `<= 2k` idx | `Tier 0` + `G9`/`G10` + opt SMT | `SN-INV-01` + `-fno-lto` `.a` | `MIT` | **First-Party** |
 | **Rattle** | Linux `x86-64` only | Polonius borrow | Dependent types | `AGENTS.md` + `SKILL.md` | `AnTT` cubical proofs | None | `Apache-2.0` (exc.) | `Disqualified` |
 | **Zero** | Tiny native | Value + cap objects | Effect-visible | `check/fix --plan --json` | Static cap checks | None | `Apache-2.0` | `Supersede` |
-| **Blood** | `LLVM 18` + `WASI` | Value + gen refs | Algebraic effects | Content-addressed AST | Refinement types | None | `MIT` | `Interop` / `Supersede` |
+| **Blood** | `LLVM` + `wasm32` | Value + lexical own. | `needs`/`fails` caps | Def-addressed + `SKILL.md` | Refinement types | None | `MIT` | `Interop` / `Supersede` |
 | **MoonBit** | `WasmGC`, JS, native | Tracing GC | `!` error annot. | `SKILL.md` + token sampler | Inline snapshot tests | None | `Apache-2.0` / **SSPL** | `Disqualified` (comp.) |
 | **Fire** | Native (`Zig`) + `WASM` | Value/simple | Contracts | Digest `fire pkg` | External `Z3`/`Lean 4` | None | `MIT` | `Supersede` |
 | **Mojo `1.0`** | CPU/GPU (MLIR) | Ownership + value | None | Python-like tokens | Compile-time typing | None | `Apache-2.0 + LLVM` | `Interop` |
@@ -48,5 +48,5 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `15` live-verified contem
 
 | Track | Members | Dominant GTM Wedge | Toolchain Pattern | Shulni Adoption Decision |
 | :--- | :--- | :--- | :--- | :--- |
-| **Track 1: Contemporary Agentic** (`9`) | `Rattle`, `Zero`, `Blood`, `MoonBit`, `Fire`, `Mojo`, `With`, `X07`, `LLMLang` | `SKILL.md` packs, web playgrounds, JSON CLIs, or MLIR GPU wedges | Often heavy (`LLVM 18`, Node/TS, MLIR, `Z3`) or non-OSI (`SSPL`, `GPL-3.0`) | Adopt JSON introspection, `SKILL.md`, and `SHA-256` digest hygiene in zero-dep `MIT` Rust; reject heavy host runtimes and opaque JSON/De Bruijn source text. |
+| **Track 1: Contemporary Agentic** (`9`) | `Rattle`, `Zero`, `Blood`, `MoonBit`, `Fire`, `Mojo`, `With`, `X07`, `LLMLang` | `SKILL.md` packs, web playgrounds, JSON CLIs, or MLIR GPU wedges | Often heavy (`LLVM`, Node/TS, MLIR, `Z3`) or non-OSI (`SSPL`, `GPL-3.0`) | Adopt JSON introspection, `SKILL.md`, and `SHA-256` digest hygiene in zero-dep `MIT` Rust; reject heavy host runtimes and opaque JSON/De Bruijn source text. |
 | **Track 2: Systems, Effect & Linear** (`6`) | `Rust`, `Zig`, `C11/C23`, `Koka`, `Austral`, `Vale` | Incremental C interop (`zig cc`, `extern "C"`), peer-reviewed papers, or safety essays | Mature sanitizers, LSPs, or compact C emitters | Reuse `Rust` (`FoundationBridge`) and strict `ISO C11` (`Backend Tier 1`); combine non-storable borrows (`Austral`), generational `Handle<T>` (`Vale`), and single-shot effects (`Koka`). |
