@@ -1154,6 +1154,37 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
 
     fn emit_memcpy(&mut self, dst_local: u32, src_local: u32, bytes: usize) {
         let mut off = 0usize;
+        if bytes >= 64 {
+            let words_end = (bytes / 8) * 8;
+            let idx_l = self.alloc_local(ValType::I32);
+            self.emit_i32_const(0);
+            self.emit_local_set(idx_l);
+            self.code.push(0x03); // loop
+            self.code.push(0x40); // void
+            self.emit_local_get(dst_local);
+            self.emit_local_get(idx_l);
+            self.code.push(0x6A); // i32.add
+            self.emit_local_get(src_local);
+            self.emit_local_get(idx_l);
+            self.code.push(0x6A); // i32.add
+            self.code.push(0x29); // i64.load
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, 0);
+            self.code.push(0x37); // i64.store
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, 0);
+            self.emit_local_get(idx_l);
+            self.emit_i32_const(8);
+            self.code.push(0x6A); // i32.add
+            self.emit_local_set(idx_l);
+            self.emit_local_get(idx_l);
+            self.emit_i32_const(i32::try_from(words_end).unwrap_or(0));
+            self.code.push(0x49); // i32.lt_u
+            self.code.push(0x0D); // br_if
+            self.code.push(0x00); // depth 0
+            self.code.push(0x0B); // end
+            off = words_end;
+        }
         while off + 8 <= bytes {
             self.emit_local_get(dst_local);
             self.emit_local_get(src_local);
@@ -1191,6 +1222,32 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
 
     fn emit_memzero(&mut self, dst_local: u32, bytes: usize) {
         let mut off = 0usize;
+        if bytes >= 64 {
+            let words_end = (bytes / 8) * 8;
+            let idx_l = self.alloc_local(ValType::I32);
+            self.emit_i32_const(0);
+            self.emit_local_set(idx_l);
+            self.code.push(0x03); // loop
+            self.code.push(0x40); // void
+            self.emit_local_get(dst_local);
+            self.emit_local_get(idx_l);
+            self.code.push(0x6A); // i32.add
+            self.emit_i64_const(0);
+            self.code.push(0x37); // i64.store
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, 0);
+            self.emit_local_get(idx_l);
+            self.emit_i32_const(8);
+            self.code.push(0x6A); // i32.add
+            self.emit_local_set(idx_l);
+            self.emit_local_get(idx_l);
+            self.emit_i32_const(i32::try_from(words_end).unwrap_or(0));
+            self.code.push(0x49); // i32.lt_u
+            self.code.push(0x0D); // br_if
+            self.code.push(0x00); // depth 0
+            self.code.push(0x0B); // end
+            off = words_end;
+        }
         while off + 8 <= bytes {
             self.emit_local_get(dst_local);
             self.emit_i64_const(0);
@@ -2533,31 +2590,56 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
                 let addr = self.alloc_stack_addr(&arr_ty);
                 self.emit_memzero(addr, arr_sz);
-                let vty = self.lower_expr_expected(value, Some(&elem_ty));
-                if self.mod_ctx.is_composite(&elem_ty) {
-                    let src_l = self.alloc_local(ValType::I32);
-                    self.emit_local_set(src_l);
-                    for i in 0..*len {
-                        let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
-                        let dst_l = self.alloc_local(ValType::I32);
-                        self.emit_local_get(addr);
-                        if off > 0 {
-                            self.emit_i32_const(off as i32);
-                            self.code.push(0x6A);
+                if !matches!(value.as_ref(), Expr::Int(0, _) | Expr::Bool(false, _)) {
+                    let vty = self.lower_expr_expected(value, Some(&elem_ty));
+                    if self.mod_ctx.is_composite(&elem_ty) {
+                        let src_l = self.alloc_local(ValType::I32);
+                        self.emit_local_set(src_l);
+                        for i in 0..*len {
+                            let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                            let dst_l = self.alloc_local(ValType::I32);
+                            self.emit_local_get(addr);
+                            if off > 0 {
+                                self.emit_i32_const(off as i32);
+                                self.code.push(0x6A);
+                            }
+                            self.emit_local_set(dst_l);
+                            self.emit_memcpy(dst_l, src_l, elem_sz);
                         }
-                        self.emit_local_set(dst_l);
-                        self.emit_memcpy(dst_l, src_l, elem_sz);
-                    }
-                } else {
-                    self.emit_coerce(&vty, &elem_ty);
-                    let vt = self.mod_ctx.val_type(&elem_ty).unwrap_or(ValType::I64);
-                    let val_l = self.alloc_local(vt);
-                    self.emit_local_set(val_l);
-                    for i in 0..*len {
-                        let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
-                        self.emit_local_get(addr);
-                        self.emit_local_get(val_l);
-                        self.emit_store(&elem_ty, off);
+                    } else {
+                        self.emit_coerce(&vty, &elem_ty);
+                        let vt = self.mod_ctx.val_type(&elem_ty).unwrap_or(ValType::I64);
+                        let val_l = self.alloc_local(vt);
+                        self.emit_local_set(val_l);
+                        if *len >= 16 && elem_sz > 0 {
+                            let idx_l = self.alloc_local(ValType::I32);
+                            self.emit_i32_const(0);
+                            self.emit_local_set(idx_l);
+                            self.code.push(0x03); // loop
+                            self.code.push(0x40); // void
+                            self.emit_local_get(addr);
+                            self.emit_local_get(idx_l);
+                            self.code.push(0x6A); // i32.add
+                            self.emit_local_get(val_l);
+                            self.emit_store(&elem_ty, 0);
+                            self.emit_local_get(idx_l);
+                            self.emit_i32_const(i32::try_from(elem_sz).unwrap_or(0));
+                            self.code.push(0x6A); // i32.add
+                            self.emit_local_set(idx_l);
+                            self.emit_local_get(idx_l);
+                            self.emit_i32_const(i32::try_from(arr_sz).unwrap_or(0));
+                            self.code.push(0x49); // i32.lt_u
+                            self.code.push(0x0D); // br_if
+                            self.code.push(0x00); // depth 0
+                            self.code.push(0x0B); // end
+                        } else {
+                            for i in 0..*len {
+                                let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                                self.emit_local_get(addr);
+                                self.emit_local_get(val_l);
+                                self.emit_store(&elem_ty, off);
+                            }
+                        }
                     }
                 }
                 self.emit_local_get(addr);

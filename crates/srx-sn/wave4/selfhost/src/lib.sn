@@ -6,6 +6,8 @@ pub use check::ERR_NO_TRAP_REQUIRES_ELSE
 pub use check::ERR_PUB_SEAM_INCOMPLETE
 pub use check::ERR_UNDEF_FN
 pub use check::ERR_UNDEF_VAR
+pub use check::ERR_UNKNOWN_FIELD
+pub use check::ERR_UNKNOWN_STRUCT
 pub use check::check_module
 pub use emit::ERR_EMIT_OVERFLOW
 pub use emit::OUT_CAP
@@ -139,6 +141,33 @@ fn push_err_no_trap_req(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_const_struct_for(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 182] = [99, 111, 110, 115, 116, 32, 66, 65, 83, 69, 58, 32, 85, 54, 52, 32, 61, 32, 49, 48, 32, 115, 116, 114, 117, 99, 116, 32, 80, 97, 105, 114, 32, 123, 32, 120, 58, 32, 85, 54, 52, 44, 32, 121, 58, 32, 85, 54, 52, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 115, 99, 111, 114, 101, 40, 110, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 112, 32, 61, 32, 80, 97, 105, 114, 32, 123, 32, 120, 58, 32, 66, 65, 83, 69, 44, 32, 121, 58, 32, 50, 32, 125, 32, 108, 101, 116, 32, 97, 99, 99, 32, 61, 32, 112, 46, 120, 32, 102, 111, 114, 32, 105, 32, 105, 110, 32, 49, 46, 46, 110, 32, 123, 32, 97, 99, 99, 32, 61, 32, 97, 99, 99, 32, 43, 32, 112, 46, 121, 32, 43, 32, 105, 32, 125, 32, 114, 101, 116, 117, 114, 110, 32, 97, 99, 99, 32, 125]
+    let i: U32 = 0
+    while i < 182 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_unknown_field(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 104] = [115, 116, 114, 117, 99, 116, 32, 80, 97, 105, 114, 32, 123, 32, 120, 58, 32, 85, 54, 52, 44, 32, 121, 58, 32, 85, 54, 52, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 102, 105, 101, 108, 100, 40, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 112, 32, 61, 32, 80, 97, 105, 114, 32, 123, 32, 120, 58, 32, 49, 44, 32, 121, 58, 32, 50, 32, 125, 32, 114, 101, 116, 117, 114, 110, 32, 112, 46, 122, 32, 125]
+    let i: U32 = 0
+    while i < 104 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_unknown_struct(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 69] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 115, 116, 114, 117, 99, 116, 40, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 103, 32, 61, 32, 71, 104, 111, 115, 116, 32, 123, 32, 120, 58, 32, 49, 32, 125, 32, 114, 101, 116, 117, 114, 110, 32, 103, 46, 120, 32, 125]
+    let i: U32 = 0
+    while i < 69 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 1 {
@@ -170,6 +199,18 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
                                     } else {
                                         if id == 10 {
                                             push_err_no_trap_req(s)
+                                        } else {
+                                            if id == 11 {
+                                                push_const_struct_for(s)
+                                            } else {
+                                                if id == 12 {
+                                                    push_err_unknown_field(s)
+                                                } else {
+                                                    if id == 13 {
+                                                        push_err_unknown_struct(s)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -251,6 +292,18 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(10) != ERR_NO_TRAP_REQUIRES_ELSE {
         return 12
+    }
+    if stage2_sample_compile_code(11) != ERR_OK {
+        return 13
+    }
+    if stage2_sample_out_len(11) == 0 {
+        return 14
+    }
+    if stage2_sample_compile_code(12) != ERR_UNKNOWN_FIELD {
+        return 15
+    }
+    if stage2_sample_compile_code(13) != ERR_UNKNOWN_STRUCT {
+        return 16
     }
     0
 }

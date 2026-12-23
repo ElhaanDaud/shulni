@@ -98,6 +98,18 @@ pub const TK_AT: U32 = 35
 
 pub const TK_KW_REQUIRES: U32 = 36
 
+pub const TK_KW_CONST: U32 = 37
+
+pub const TK_KW_STRUCT: U32 = 38
+
+pub const TK_KW_FOR: U32 = 39
+
+pub const TK_KW_IN: U32 = 40
+
+pub const TK_DOT: U32 = 41
+
+pub const TK_DOTDOT: U32 = 42
+
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
 }
@@ -194,11 +206,17 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes2(s, st, len, 105, 102) {
         return TK_KW_IF
     }
+    if match_bytes2(s, st, len, 105, 110) {
+        return TK_KW_IN
+    }
     if match_bytes3(s, st, len, 112, 117, 98) {
         return TK_KW_PUB
     }
     if match_bytes3(s, st, len, 108, 101, 116) {
         return TK_KW_LET
+    }
+    if match_bytes3(s, st, len, 102, 111, 114) {
+        return TK_KW_FOR
     }
     if match_bytes4(s, st, len, 101, 108, 115, 101) {
         return TK_KW_ELSE
@@ -212,8 +230,14 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes5(s, st, len, 102, 97, 108, 115, 101) {
         return TK_KW_FALSE
     }
+    if match_bytes5(s, st, len, 99, 111, 110, 115, 116) {
+        return TK_KW_CONST
+    }
     if match_bytes6(s, st, len, 114, 101, 116, 117, 114, 110) {
         return TK_KW_RETURN
+    }
+    if match_bytes6(s, st, len, 115, 116, 114, 117, 99, 116) {
+        return TK_KW_STRUCT
     }
     if match_bytes8(s, st, len, 114, 101, 113, 117, 105, 114, 101, 115) {
         return TK_KW_REQUIRES
@@ -348,25 +372,31 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                                     kind = TK_OROR
                                     adv = 2
                                 } else {
-                                    kind = match b0 {
-                                        40 => TK_LPAREN,
-                                        41 => TK_RPAREN,
-                                        123 => TK_LBRACE,
-                                        125 => TK_RBRACE,
-                                        44 => TK_COMMA,
-                                        58 => TK_COLON,
-                                        59 => TK_SEMI,
-                                        33 => TK_BANG,
-                                        61 => TK_EQ,
-                                        60 => TK_LT,
-                                        62 => TK_GT,
-                                        43 => TK_PLUS,
-                                        45 => TK_MINUS,
-                                        42 => TK_STAR,
-                                        47 => TK_SLASH,
-                                        37 => TK_PERCENT,
-                                        64 => TK_AT,
-                                        _ => 0,
+                                    if b0 == 46 && b1 == 46 {
+                                        kind = TK_DOTDOT
+                                        adv = 2
+                                    } else {
+                                        kind = match b0 {
+                                            40 => TK_LPAREN,
+                                            41 => TK_RPAREN,
+                                            123 => TK_LBRACE,
+                                            125 => TK_RBRACE,
+                                            44 => TK_COMMA,
+                                            46 => TK_DOT,
+                                            58 => TK_COLON,
+                                            59 => TK_SEMI,
+                                            33 => TK_BANG,
+                                            61 => TK_EQ,
+                                            60 => TK_LT,
+                                            62 => TK_GT,
+                                            43 => TK_PLUS,
+                                            45 => TK_MINUS,
+                                            42 => TK_STAR,
+                                            47 => TK_SLASH,
+                                            37 => TK_PERCENT,
+                                            64 => TK_AT,
+                                            _ => 0,
+                                        }
                                     }
                                 }
                             }
