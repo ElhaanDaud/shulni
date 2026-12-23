@@ -24,6 +24,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [principles.md](./principles.md) | Non-Normative | Brainstorm and trade-off ledger behind `SN-P01` to `SN-P12`. |
 | [arcade.md](./arcade.md) | Proposed | Standalone procedural 3D WebGL2 arcade (`sn-arcade`) and `EFFECT: BREAKER` design. |
 | [rfc-blood-matrix.md](./rfc-blood-matrix.md) | Draft | Pre-freeze Shulni vs. `anomalyco/blood` divergence matrix, Stage 0 repairs, `G0`/`G2` protocols, and `v0.3.0` `wasm32` boundaries. |
+| [rfc-contracts-verify.md](./rfc-contracts-verify.md) | Draft | Opt-in `requires`/`ensures` `Check Tier 0` hardening, `edit-CAS --lock-contracts`, and isolated `crates/sn-verify`. |
 
 ## Related Directories
 
