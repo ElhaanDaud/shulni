@@ -362,7 +362,7 @@ pub struct MatchArm {
 /// Surface expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
-    Int(i64, Span),
+    Int(u64, Span),
     Bool(bool, Span),
     Str(String, Span),
     Ident(String, Span),
@@ -521,7 +521,7 @@ const FORBIDDEN_KEYWORDS: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TokKind {
     Ident(String),
-    Int(i64),
+    Int(u64),
     Str(String),
     LBrace,
     RBrace,
@@ -784,7 +784,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                         FixKind::Mechanical,
                     ));
                 } else {
-                    match i64::from_str_radix(&digits, radix) {
+                    match u64::from_str_radix(&digits, radix) {
                         Ok(n) => out.push(Tok {
                             kind: TokKind::Int(n),
                             span,
@@ -794,7 +794,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                             file,
                             span,
                             "",
-                            "Integer literal exceeds i64 range.",
+                            "Integer literal exceeds u64 range.",
                             FixKind::Mechanical,
                         )),
                     }
@@ -810,7 +810,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                 i += 1;
                 col += 1;
             }
-            match digits.parse::<i64>() {
+            match digits.parse::<u64>() {
                 Ok(n) => out.push(Tok {
                     kind: TokKind::Int(n),
                     span,
@@ -820,7 +820,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     file,
                     span,
                     "",
-                    "Integer literal exceeds i64 range.",
+                    "Integer literal exceeds u64 range.",
                     FixKind::Mechanical,
                 )),
             }
@@ -1189,7 +1189,7 @@ impl<'a> Parser<'a> {
             self.expect_tok(&TokKind::Semi)?;
             let tok = self.bump();
             let len = match tok.kind {
-                TokKind::Int(n) if n >= 0 => usize::try_from(n).unwrap_or(0),
+                TokKind::Int(n) => usize::try_from(n).unwrap_or(0),
                 _ => {
                     return Err(diag(
                         "SYN_ARRAY_LEN",
@@ -1636,8 +1636,10 @@ impl<'a> Parser<'a> {
                 }
                 TokKind::Dot => {
                     let s = self.bump().span;
-                    let (name, _) = self.expect_ident()?;
-                    if matches!(self.peek().kind, TokKind::LParen) {
+                    let (name, name_span) = self.expect_ident()?;
+                    if matches!(self.peek().kind, TokKind::LParen)
+                        && self.peek().span.line == name_span.line
+                    {
                         let args = self.parse_args()?;
                         expr = Expr::MethodCall {
                             receiver: Box::new(expr),
@@ -1653,7 +1655,7 @@ impl<'a> Parser<'a> {
                         };
                     }
                 }
-                TokKind::LBracket => {
+                TokKind::LBracket if self.peek().span.line == expr.span().end_line => {
                     let s = self.bump().span;
                     let prev_allow = self.allow_struct_lit;
                     self.allow_struct_lit = true;
@@ -1723,7 +1725,7 @@ impl<'a> Parser<'a> {
                     let len_tok = self.bump();
                     self.allow_struct_lit = prev_allow;
                     let len = match len_tok.kind {
-                        TokKind::Int(n) if n >= 0 => usize::try_from(n).unwrap_or(0),
+                        TokKind::Int(n) => usize::try_from(n).unwrap_or(0),
                         _ => {
                             return Err(diag(
                                 "SYN_ARRAY_LEN",
@@ -1858,7 +1860,9 @@ impl<'a> Parser<'a> {
                 })
             }
             TokKind::Ident(name) => {
-                if matches!(self.peek().kind, TokKind::LParen) {
+                if matches!(self.peek().kind, TokKind::LParen)
+                    && self.peek().span.line == tok.span.line
+                {
                     let args = self.parse_args()?;
                     Ok(Expr::Call {
                         callee: name,

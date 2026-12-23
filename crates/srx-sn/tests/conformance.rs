@@ -3424,7 +3424,12 @@ int main(void) {
         ),
         (
             "overflow_hex",
-            "pub fn f() -> U64 ! {} { 0x8000_0000_0000_0000 }\n",
+            "pub fn f() -> U64 ! {} { 0x1_0000_0000_0000_0000 }\n",
+            "LEX_INT_RANGE",
+        ),
+        (
+            "overflow_dec",
+            "pub fn f() -> U64 ! {} { 18446744073709551616 }\n",
             "LEX_INT_RANGE",
         ),
         (
@@ -3446,5 +3451,102 @@ int main(void) {
             "missing {expected_code} on {label}: {errs:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn u64_full_range_literals_and_newline_paren_separation_execute_under_ubsan() -> Result<(), String>
+{
+    let src = "\
+const FNV1A_OFFSET_BASIS: U64 = 0xcbf2_9ce4_8422_2325
+const FNV1A_PRIME: U64 = 0x0000_0100_0000_01b3
+const U64_MAX_VAL: U64 = 0xFFFF_FFFF_FFFF_FFFF
+const HIGH_BIT: U64 = 0x8000_0000_0000_0000
+
+pub fn fnv1a64_init() -> U64 ! {} {
+    FNV1A_OFFSET_BASIS
+}
+
+pub fn fnv1a64_step(hash: U64, byte: U8) -> U64 ! {} {
+    let b: U64 = byte
+    (hash ^ b) * FNV1A_PRIME
+}
+
+pub fn u64_max() -> U64 ! {} {
+    18_446_744_073_709_551_615
+}
+
+pub fn u64_max_const() -> U64 ! {} {
+    U64_MAX_VAL
+}
+
+pub fn high_bit_const() -> U64 ! {} {
+    HIGH_BIT
+}
+
+pub fn i64_min() -> I64 ! {} {
+    -9223372036854775808
+}
+
+pub fn newline_paren_math(a: U64) -> U64 ! {} {
+    let x = a
+    (x + 1) * 2
+}
+";
+    let parsed = parse_module("u64_nl.sn", src).map_err(|e| format!("parse: {e:?}"))?;
+    let formatted = format_module(&parsed);
+    assert!(
+        formatted.contains("let b: U64 = byte\n    (hash ^ b) * FNV1A_PRIME"),
+        "formatter merged newline paren or dropped precedence parens:\n{formatted}"
+    );
+    let _module = check_source("u64_nl.sn", &formatted).map_err(|e| format!("check: {e:?}"))?;
+
+    let driver_c = r#"
+#include "u64_nl.h"
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void) {
+    const char *msg = "Prangri";
+    uint64_t h_got = sn_fnv1a64_init();
+    uint64_t h_exp = 0xcbf29ce484222325ull;
+    size_t i = 0u;
+    for (i = 0u; msg[i] != '\0'; ++i) {
+        uint8_t byte = (uint8_t)msg[i];
+        h_got = sn_fnv1a64_step(h_got, byte);
+        h_exp = (h_exp ^ (uint64_t)byte) * 0x00000100000001b3ull;
+    }
+    if (h_got != h_exp) {
+        fprintf(stderr, "fnv1a64 mismatch got=%016llx exp=%016llx\n",
+            (unsigned long long)h_got, (unsigned long long)h_exp);
+        return 1;
+    }
+    if (sn_u64_max() != UINT64_MAX || sn_u64_max_const() != UINT64_MAX) {
+        fprintf(stderr, "u64_max mismatch\n");
+        return 2;
+    }
+    if (sn_high_bit_const() != 0x8000000000000000ull) {
+        fprintf(stderr, "high_bit mismatch\n");
+        return 3;
+    }
+    if (sn_i64_min() != INT64_MIN) {
+        fprintf(stderr, "i64_min mismatch got=%lld\n", (long long)sn_i64_min());
+        return 4;
+    }
+    if (sn_newline_paren_math(5ull) != 12ull) {
+        fprintf(stderr, "newline_paren_math mismatch\n");
+        return 5;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("u64_nl", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "u64_nl failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
     Ok(())
 }

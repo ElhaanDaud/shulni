@@ -1402,14 +1402,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         expected_ty: Option<&IrTy>,
     ) -> (String, IrTy) {
         match expr {
-            Expr::Int(n, _) => {
-                if *n >= 0 {
-                    (format!("(uint64_t){n}ull"), IrTy::U64)
-                } else {
-                    let mag = n.unsigned_abs();
-                    (format!("(uint64_t)(0ull - {mag}ull)"), IrTy::U64)
-                }
-            }
+            Expr::Int(n, _) => (format!("(uint64_t){n}ull"), IrTy::U64),
             Expr::Bool(b, _) => (if *b { "1u" } else { "0u" }.to_owned(), IrTy::Bool),
             Expr::Str(s, _) => (
                 format!("(srx_slice_t){{0u, 0u, {}u, 0u}}", s.len()),
