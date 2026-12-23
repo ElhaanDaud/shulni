@@ -205,9 +205,11 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `srx-sn fmt [--check] <path...>` | Formats `.sn` files canonically. `--check` exits `1` on diff without writes. |
 | `srx-sn check [--json] [--profile host\|rp2350] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics with `@fn:k` handles. |
 | `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and `<crate>.h` into `--abi-dir`. Defaults to `--contracts=erase`; `--contracts=trap` rejects `rp2350`. |
+| `srx-sn emit-wasm --out-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] <path...>` | Emits linear-memory `wasm32` `.wasm`, `WASI 0.3` `.wit`, and `.wasm.map.yaml` into `--out-dir` (`Backend Tier 2`). |
 | `srx-sn pkg-check [--json] [--locked] [--profile host\|rp2350] <sn.toml>` | Loads package graph, checks visibility and cycles, and validates IR under target profile. |
 | `srx-sn pkg-lock [--check] <sn.toml>` | Writes or verifies deterministic `SHA-256` `sn.lock`. |
 | `srx-sn pkg-emit-c11 [--locked] [--profile host\|rp2350] --out-dir <dir> --abi-dir <dir> <sn.toml>` | Checks package and emits strict ISO C11 plus `ModuleSeam` header. |
+| `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] [--profile host\|rp2350] [--contracts erase\|trap] <sn.toml>` | Checks a package (with optional `sn.lock` verification) and emits `Backend Tier 2` `.wasm`/`.wit` artifacts. |
 | `srx-sn cas-index [--profile host\|rp2350] --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v2 lease sidecars under `--cache-dir/leases/`. |
 | `srx-sn cas-patch --cache-dir <dir> --epoch <n> (--handle <@fn:k> --patch-file <path> \| --batch-manifest <json>) [--lock-contracts] [--emit-candidate <path>] [--json]` | Verifies lease and optional contract lock before atomic `K <= 4` swap under file lock. `--emit-candidate` writes merged output without target edits. |
 | `srx-sn map-trap --map <path> <--symbol <sym> \| --line <n>>` | Maps a C11 trap symbol or line to canonical `.sn` coordinates and scrubs secrets. |

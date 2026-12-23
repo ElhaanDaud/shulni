@@ -2,7 +2,7 @@
 
 use srx_sn::{
     CompileConfig, c11, cas, check_source_with_config, fn_handles_from_source, frontend, guide,
-    inspect, ir, pkg,
+    inspect, ir, pkg, wasm,
 };
 use std::env;
 use std::fs;
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|check|emit-c11|pkg-check|pkg-lock|pkg-emit-c11|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf|graph|budget|fix-plan> [args...]"
+        "Usage: srx-sn <fmt|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf|graph|budget|fix-plan> [args...]"
     );
 }
 
@@ -31,9 +31,11 @@ fn run() -> Result<(), (u8, String)> {
         "fmt" => cmd_fmt(rest),
         "check" => cmd_check(rest),
         "emit-c11" => cmd_emit_c11(rest),
+        "emit-wasm" => cmd_emit_wasm(rest),
         "pkg-check" => cmd_pkg_check(rest),
         "pkg-lock" => cmd_pkg_lock(rest),
         "pkg-emit-c11" => cmd_pkg_emit_c11(rest),
+        "pkg-emit-wasm" => cmd_pkg_emit_wasm(rest),
         "cas-index" => cmd_cas_index(rest),
         "cas-patch" => cmd_cas_patch(rest),
         "map-trap" => cmd_map_trap(rest),
@@ -506,6 +508,161 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
         (1, "C11 emission rejected.".to_owned())
     })?;
     c11::write_artifacts(&artifacts, &out_dir, &abi_dir, &stem).map_err(|e| (3, e))?;
+    Ok(())
+}
+
+fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut config = CompileConfig::default();
+    let mut contract_mode = c11::ContractMode::Erase;
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" => {
+                i += 1;
+                out_dir = args.get(i).map(PathBuf::from);
+            }
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-wasm --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.target_profile = parse_profile(val)?;
+            }
+            "--contracts" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-wasm --contracts requires 'erase' or 'trap'.".to_owned(),
+                    ));
+                };
+                contract_mode = parse_contract_mode(val)?;
+            }
+            other if other.starts_with("--contracts=") => {
+                let val = other.trim_start_matches("--contracts=");
+                contract_mode = parse_contract_mode(val)?;
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown emit-wasm argument '{other}'.")));
+            }
+            p => paths.push(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    let Some(out_dir) = out_dir else {
+        return Err((3, "emit-wasm requires --out-dir <dir>.".to_owned()));
+    };
+    if paths.is_empty() {
+        return Err((3, "emit-wasm requires at least one .sn path.".to_owned()));
+    }
+    let opts = wasm::WasmOptions { contract_mode };
+    for path in paths {
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let module = check_source_with_config(&path.display().to_string(), &src, &config)
+            .map_err(|_| (1, "Check failed before WASM emit.".to_owned()))?;
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("module");
+        let artifacts = wasm::emit_wasm_with_options(&module, stem, opts).map_err(|errs| {
+            for d in &errs {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file,
+                    d.span.line,
+                    d.span.col,
+                    d.code,
+                    inspect::scrub_secret_text(&d.message)
+                );
+            }
+            (1, "WASM emission rejected.".to_owned())
+        })?;
+        wasm::write_wasm_artifacts(&artifacts, &out_dir, stem).map_err(|e| (3, e))?;
+    }
+    Ok(())
+}
+
+fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut locked = false;
+    let mut config = CompileConfig::default();
+    let mut contract_mode = c11::ContractMode::Erase;
+    let mut manifest: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" => {
+                i += 1;
+                out_dir = args.get(i).map(PathBuf::from);
+            }
+            "--locked" => locked = true,
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.target_profile = parse_profile(val)?;
+            }
+            "--contracts" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --contracts requires 'erase' or 'trap'.".to_owned(),
+                    ));
+                };
+                contract_mode = parse_contract_mode(val)?;
+            }
+            other if other.starts_with("--contracts=") => {
+                let val = other.trim_start_matches("--contracts=");
+                contract_mode = parse_contract_mode(val)?;
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown pkg-emit-wasm argument '{other}'.")));
+            }
+            p => manifest = Some(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    let Some(manifest_path) = manifest else {
+        return Err((3, "pkg-emit-wasm requires a sn.toml path.".to_owned()));
+    };
+    let Some(out_dir) = out_dir else {
+        return Err((3, "pkg-emit-wasm requires --out-dir <dir>.".to_owned()));
+    };
+    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config)
+        .map_err(|_| (1, "Package check failed before WASM emit.".to_owned()))?;
+    if locked {
+        let lock_path = loaded.root_dir.join("sn.lock");
+        let lock_raw = fs::read_to_string(&lock_path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
+        pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
+    }
+    let stem = loaded.manifest.name.replace('-', "_");
+    let opts = wasm::WasmOptions { contract_mode };
+    let artifacts = wasm::emit_wasm_with_options(&ir, &stem, opts).map_err(|errs| {
+        for d in &errs {
+            eprintln!(
+                "{}:{}:{}: [{}] {}",
+                d.file,
+                d.span.line,
+                d.span.col,
+                d.code,
+                inspect::scrub_secret_text(&d.message)
+            );
+        }
+        (1, "WASM emission rejected.".to_owned())
+    })?;
+    wasm::write_wasm_artifacts(&artifacts, &out_dir, &stem).map_err(|e| (3, e))?;
     Ok(())
 }
 

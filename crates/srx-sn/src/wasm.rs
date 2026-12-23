@@ -1,0 +1,3185 @@
+//! `Backend Tier 2` (`wasm32` / `WASI 0.3`) binary emitter (`sn-emit-wasm`, `specs/wasm.md`).
+//!
+//! Pure stable Rust, zero external crates, `#![forbid(unsafe_code)]`, linear-memory MVP
+//! WebAssembly (no `WasmGC`), deterministic trap parity with `Backend Tier 1` ISO C11 (`G10`).
+
+use crate::c11::ContractMode;
+use crate::frontend::{AssignOp, BinOp, Diagnostic, Effect, Expr, FixKind, Span, Stmt, UnOp};
+use crate::ir::{ContractIr, ContractKind, EnumIr, ExternIr, FnIr, IrTy, ModuleIr, StructIr};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+/// Binary WebAssembly, `WASI 0.3` `WIT` capability interface, and source-map artifacts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WasmArtifacts {
+    pub wasm_bytes: Vec<u8>,
+    pub wit_source: String,
+    pub source_map_yaml: String,
+}
+
+/// Options controlling `Backend Tier 2` code emission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WasmOptions {
+    pub contract_mode: ContractMode,
+}
+
+/// Secondary `G17.3` crypto-exclusion token scan shared with `Backend Tier 1`.
+const FORBIDDEN_WASM_CRYPTO_TOKENS: &[&str] =
+    &["subtle", "zeroize", "HostOsSlab", "McuStaticVault"];
+
+/// Initial downward shadow stack pointer (`64 KiB`).
+const INITIAL_STACK_POINTER: i32 = 65_536;
+/// Initial linear memory size in `64 KiB` pages (`1 MiB`).
+const MIN_MEM_PAGES: u32 = 16;
+/// Maximum linear memory size in `64 KiB` pages (`16 MiB`).
+const MAX_MEM_PAGES: u32 = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum ValType {
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl ValType {
+    const fn byte(self) -> u8 {
+        match self {
+            Self::I32 => 0x7F,
+            Self::I64 => 0x7E,
+            Self::F32 => 0x7D,
+            Self::F64 => 0x7C,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FuncSig {
+    params: Vec<ValType>,
+    results: Vec<ValType>,
+}
+
+struct ModuleCtx<'a> {
+    structs: BTreeMap<&'a str, &'a StructIr>,
+    enums: BTreeMap<&'a str, &'a EnumIr>,
+    tagged_enums: BTreeMap<&'a str, &'a EnumIr>,
+    unit_variant_tags: BTreeMap<&'a str, u32>,
+    tagged_variants: BTreeMap<&'a str, (&'a EnumIr, u32)>,
+    consts: BTreeMap<&'a str, &'a crate::ir::ConstIr>,
+    externs: BTreeMap<&'a str, &'a ExternIr>,
+    functions: BTreeMap<&'a str, &'a FnIr>,
+    type_layouts: BTreeMap<String, (usize, usize)>,
+    fn_indices: BTreeMap<String, u32>,
+    fn_sret: BTreeSet<String>,
+    str_offsets: BTreeMap<String, (u32, u32)>,
+    data_bytes: Vec<u8>,
+    contract_mode: ContractMode,
+}
+
+impl<'a> ModuleCtx<'a> {
+    fn is_composite(&self, ty: &IrTy) -> bool {
+        match ty {
+            IrTy::Str | IrTy::Bytes | IrTy::Option(_) | IrTy::Result(_, _) | IrTy::Array(_, _) => {
+                true
+            }
+            IrTy::Named(n) => {
+                self.structs.contains_key(n.as_str()) || self.tagged_enums.contains_key(n.as_str())
+            }
+            _ => false,
+        }
+    }
+
+    fn val_type(&self, ty: &IrTy) -> Option<ValType> {
+        match ty {
+            IrTy::Unit => None,
+            IrTy::Bool
+            | IrTy::U8
+            | IrTy::U16
+            | IrTy::U32
+            | IrTy::I8
+            | IrTy::I16
+            | IrTy::I32
+            | IrTy::Ref { .. } => Some(ValType::I32),
+            IrTy::U64 | IrTy::I64 | IrTy::Handle(_) | IrTy::SecretHandle | IrTy::LockGuard => {
+                Some(ValType::I64)
+            }
+            IrTy::F32 => Some(ValType::F32),
+            IrTy::F64 => Some(ValType::F64),
+            IrTy::Named(n) => {
+                if self.is_composite(ty) || self.enums.contains_key(n.as_str()) {
+                    Some(ValType::I32)
+                } else {
+                    Some(ValType::I64)
+                }
+            }
+            _ => Some(ValType::I32),
+        }
+    }
+
+    fn layout_of(&self, ty: &IrTy) -> (usize, usize) {
+        ty.layout_of(&self.type_layouts)
+    }
+
+    fn param_val_types(
+        &self,
+        params: &[(String, IrTy)],
+        ret_ty: &IrTy,
+    ) -> (Vec<ValType>, Vec<ValType>) {
+        let mut ptypes = Vec::new();
+        let mut rtypes = Vec::new();
+        if self.is_composite(ret_ty) {
+            ptypes.push(ValType::I32); // hidden sret pointer
+        } else if let Some(vt) = self.val_type(ret_ty) {
+            rtypes.push(vt);
+        }
+        for (_, ty) in params {
+            if let Some(vt) = self.val_type(ty) {
+                ptypes.push(vt);
+            }
+        }
+        (ptypes, rtypes)
+    }
+
+    fn intern_str(&mut self, s: &str) -> (u32, u32) {
+        if let Some(&pair) = self.str_offsets.get(s) {
+            return pair;
+        }
+        let off = 1024u32.saturating_add(u32::try_from(self.data_bytes.len()).unwrap_or(0));
+        let len = u32::try_from(s.len()).unwrap_or(0);
+        self.data_bytes.extend_from_slice(s.as_bytes());
+        self.data_bytes.push(0);
+        self.str_offsets.insert(s.to_owned(), (off, len));
+        (off, len)
+    }
+}
+
+fn scan_name_for_crypto_token(name: &str) -> Option<&'static str> {
+    FORBIDDEN_WASM_CRYPTO_TOKENS
+        .iter()
+        .copied()
+        .find(|tok| name.contains(tok))
+}
+
+fn scan_expr_for_crypto_token(expr: &Expr) -> Option<&'static str> {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => None,
+        Expr::Ident(n, _) => scan_name_for_crypto_token(n),
+        Expr::Call { callee, args, .. } => scan_name_for_crypto_token(callee)
+            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
+        Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => scan_expr_for_crypto_token(receiver)
+            .or_else(|| scan_name_for_crypto_token(method))
+            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
+        Expr::Field { target, name, .. } => {
+            scan_expr_for_crypto_token(target).or_else(|| scan_name_for_crypto_token(name))
+        }
+        Expr::Index { target, index, .. } => {
+            scan_expr_for_crypto_token(target).or_else(|| scan_expr_for_crypto_token(index))
+        }
+        Expr::ArrayLit(elems, _) => elems.iter().find_map(scan_expr_for_crypto_token),
+        Expr::ArrayRepeat { value, .. } => scan_expr_for_crypto_token(value),
+        Expr::StructLit { name, fields, .. } => scan_name_for_crypto_token(name).or_else(|| {
+            fields.iter().find_map(|(k, v)| {
+                scan_name_for_crypto_token(k).or_else(|| scan_expr_for_crypto_token(v))
+            })
+        }),
+        Expr::Bin { lhs, rhs, .. } => {
+            scan_expr_for_crypto_token(lhs).or_else(|| scan_expr_for_crypto_token(rhs))
+        }
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            scan_expr_for_crypto_token(expr)
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => scan_expr_for_crypto_token(cond)
+            .or_else(|| scan_stmts_for_crypto_token(then_body))
+            .or_else(|| scan_stmts_for_crypto_token(else_body)),
+        Expr::Loop { body, .. } => scan_stmts_for_crypto_token(body),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => scan_expr_for_crypto_token(scrutinee).or_else(|| {
+            arms.iter().find_map(|a| {
+                scan_name_for_crypto_token(&a.pat).or_else(|| scan_expr_for_crypto_token(&a.expr))
+            })
+        }),
+    }
+}
+
+fn scan_stmts_for_crypto_token(stmts: &[Stmt]) -> Option<&'static str> {
+    for st in stmts {
+        let hit = match st {
+            Stmt::Let { name, value, .. } => {
+                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
+            }
+            Stmt::Assign { name, value, .. } => {
+                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
+            }
+            Stmt::IndexAssign {
+                name, index, value, ..
+            } => scan_name_for_crypto_token(name)
+                .or_else(|| scan_expr_for_crypto_token(index))
+                .or_else(|| scan_expr_for_crypto_token(value)),
+            Stmt::While { cond, body, .. } => {
+                scan_expr_for_crypto_token(cond).or_else(|| scan_stmts_for_crypto_token(body))
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => scan_name_for_crypto_token(var)
+                .or_else(|| scan_expr_for_crypto_token(start))
+                .or_else(|| scan_expr_for_crypto_token(end))
+                .or_else(|| scan_stmts_for_crypto_token(body)),
+            Stmt::Return { value, .. } => value.as_ref().and_then(scan_expr_for_crypto_token),
+            Stmt::Break(_) | Stmt::Continue(_) => None,
+            Stmt::Expr(e) => scan_expr_for_crypto_token(e),
+        };
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    None
+}
+
+/// Emits `Backend Tier 2` (`wasm32` / `WASI 0.3`) binary `.wasm`, `.wit`, and `.map.yaml`.
+pub fn emit_wasm(module: &ModuleIr, crate_name: &str) -> Result<WasmArtifacts, Vec<Diagnostic>> {
+    emit_wasm_with_options(module, crate_name, WasmOptions::default())
+}
+
+/// Emits `Backend Tier 2` artifacts with explicit contract lowering options.
+pub fn emit_wasm_with_options(
+    module: &ModuleIr,
+    crate_name: &str,
+    options: WasmOptions,
+) -> Result<WasmArtifacts, Vec<Diagnostic>> {
+    let mut errs = Vec::new();
+    for ex in &module.externs {
+        if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
+            errs.push(Diagnostic {
+                code: "WASM_NO_CRYPTO".to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: ex.name.clone(),
+                message: format!(
+                    "Extern symbol '{}' matches forbidden Backend Tier 2 crypto token '{tok}' (G9, G17.3).",
+                    ex.name
+                ),
+                fix_kind: FixKind::PqcUnsafe,
+                delta: String::new(),
+            });
+        }
+    }
+    for f in &module.functions {
+        if f.is_crypto_leaf {
+            errs.push(Diagnostic {
+                code: "WASM_NO_CRYPTO".to_owned(),
+                file: module.module_path.clone(),
+                span: f.span,
+                fn_name: f.name.clone(),
+                message: format!(
+                    "Function '{}' is marked @crypto_leaf and cannot be lowered into Backend Tier 2 wasm32 (G17.3).",
+                    f.name
+                ),
+                fix_kind: FixKind::PqcUnsafe,
+                delta: String::new(),
+            });
+        }
+        let body_tok = scan_name_for_crypto_token(&f.name)
+            .or_else(|| {
+                f.params
+                    .iter()
+                    .find_map(|(n, _, _)| scan_name_for_crypto_token(n))
+            })
+            .or_else(|| scan_stmts_for_crypto_token(&f.body))
+            .or_else(|| {
+                f.contracts
+                    .iter()
+                    .find_map(|c| scan_expr_for_crypto_token(&c.expr))
+            });
+        if let Some(tok) = body_tok {
+            errs.push(Diagnostic {
+                code: "WASM_NO_CRYPTO".to_owned(),
+                file: module.module_path.clone(),
+                span: f.span,
+                fn_name: f.name.clone(),
+                message: format!(
+                    "Function '{}' references forbidden Backend Tier 2 crypto token '{tok}' (G17.3).",
+                    f.name
+                ),
+                fix_kind: FixKind::PqcUnsafe,
+                delta: String::new(),
+            });
+        }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+
+    let mut type_layouts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut structs = BTreeMap::new();
+    for s in &module.structs {
+        structs.insert(s.name.as_str(), s);
+        type_layouts.insert(s.name.clone(), (s.size, s.align));
+    }
+    let mut enums = BTreeMap::new();
+    let mut tagged_enums = BTreeMap::new();
+    let mut unit_variant_tags = BTreeMap::new();
+    let mut tagged_variants = BTreeMap::new();
+    for en in &module.enums {
+        enums.insert(en.name.as_str(), en);
+        type_layouts.insert(en.name.clone(), (en.size, en.align));
+        if en.has_payloads {
+            tagged_enums.insert(en.name.as_str(), en);
+            for (i, v) in en.variants.iter().enumerate() {
+                let tag = u32::try_from(i).unwrap_or(0);
+                tagged_variants.entry(v.name.as_str()).or_insert((en, tag));
+            }
+        } else {
+            for (i, v) in en.variants.iter().enumerate() {
+                let tag = u32::try_from(i).unwrap_or(0);
+                unit_variant_tags.entry(v.name.as_str()).or_insert(tag);
+            }
+        }
+    }
+    let mut consts = BTreeMap::new();
+    for c in &module.consts {
+        consts.insert(c.name.as_str(), c);
+    }
+    let mut externs = BTreeMap::new();
+    for ex in &module.externs {
+        externs.insert(ex.name.as_str(), ex);
+    }
+    let mut functions = BTreeMap::new();
+    for f in &module.functions {
+        functions.insert(f.name.as_str(), f);
+    }
+
+    let needs_ct_eq = module
+        .functions
+        .iter()
+        .any(|f| f.body_callees.iter().any(|c| c == "ct_eq"));
+
+    let mut ctx = ModuleCtx {
+        structs,
+        enums,
+        tagged_enums,
+        unit_variant_tags,
+        tagged_variants,
+        consts,
+        externs,
+        functions,
+        type_layouts,
+        fn_indices: BTreeMap::new(),
+        fn_sret: BTreeSet::new(),
+        str_offsets: BTreeMap::new(),
+        data_bytes: Vec::new(),
+        contract_mode: options.contract_mode,
+    };
+
+    // Assign function index space: imports first, then defined functions.
+    let mut next_idx = 0u32;
+    let mut imports: Vec<(String, String, FuncSig)> = Vec::new();
+    for ex in &module.externs {
+        let ns = wit_namespace_for_effects(ex.effects);
+        let (params, results) = ctx.param_val_types(&ex.params, &ex.ret_ty);
+        if ctx.is_composite(&ex.ret_ty) {
+            ctx.fn_sret.insert(ex.name.clone());
+        }
+        imports.push((ns.to_owned(), ex.name.clone(), FuncSig { params, results }));
+        ctx.fn_indices.insert(ex.name.clone(), next_idx);
+        next_idx += 1;
+    }
+    if needs_ct_eq {
+        imports.push((
+            "srx:env/host@0.3.0".to_owned(),
+            "srx_sn_ct_eq".to_owned(),
+            FuncSig {
+                params: vec![ValType::I64, ValType::I64],
+                results: vec![ValType::I32],
+            },
+        ));
+        ctx.fn_indices.insert("srx_sn_ct_eq".to_owned(), next_idx);
+        next_idx += 1;
+    }
+
+    let mut def_sigs: Vec<FuncSig> = Vec::with_capacity(module.functions.len());
+    for f in &module.functions {
+        let p_pairs: Vec<(String, IrTy)> = f
+            .params
+            .iter()
+            .map(|(n, t, _)| (n.clone(), t.clone()))
+            .collect();
+        let (params, results) = ctx.param_val_types(&p_pairs, &f.ret_ty);
+        if ctx.is_composite(&f.ret_ty) {
+            ctx.fn_sret.insert(f.name.clone());
+        }
+        def_sigs.push(FuncSig { params, results });
+        ctx.fn_indices.insert(f.name.clone(), next_idx);
+        next_idx += 1;
+    }
+
+    // Build deduplicated type section.
+    let mut sig_to_type_idx: BTreeMap<FuncSigKey, u32> = BTreeMap::new();
+    let mut type_entries: Vec<FuncSig> = Vec::new();
+    let mut intern_sig = |sig: &FuncSig| -> u32 {
+        let key = FuncSigKey::from(sig);
+        if let Some(&idx) = sig_to_type_idx.get(&key) {
+            return idx;
+        }
+        let idx = u32::try_from(type_entries.len()).unwrap_or(0);
+        type_entries.push(sig.clone());
+        sig_to_type_idx.insert(key, idx);
+        idx
+    };
+
+    let import_type_indices: Vec<u32> = imports.iter().map(|(_, _, s)| intern_sig(s)).collect();
+    let def_type_indices: Vec<u32> = def_sigs.iter().map(&mut intern_sig).collect();
+
+    // Lower every defined function body.
+    let mut code_bodies: Vec<Vec<u8>> = Vec::with_capacity(module.functions.len());
+    let mut map_entries: Vec<(String, u32, usize, usize, String)> =
+        Vec::with_capacity(module.functions.len());
+    for (idx, f) in module.functions.iter().enumerate() {
+        let fn_idx = imports.len() + idx;
+        let body_bytes = lower_function(f, &mut ctx, &module.module_path, &mut errs);
+        code_bodies.push(body_bytes);
+        map_entries.push((
+            f.name.clone(),
+            u32::try_from(fn_idx).unwrap_or(0),
+            f.span.line,
+            f.span.col,
+            f.body_hash.clone(),
+        ));
+    }
+
+    if !errs.is_empty() {
+        return Err(errs);
+    }
+
+    // Encode binary WebAssembly module (MVP wasm32).
+    let mut wasm = Vec::with_capacity(1024);
+    wasm.extend_from_slice(&[0x00, 0x61, 0x73, 0x6D]); // \0asm
+    wasm.extend_from_slice(&[0x01, 0x00, 0x00, 0x00]); // version 1
+
+    // Section 1: Type
+    {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, u64::try_from(type_entries.len()).unwrap_or(0));
+        for sig in &type_entries {
+            sec.push(0x60);
+            write_uleb128(&mut sec, u64::try_from(sig.params.len()).unwrap_or(0));
+            for p in &sig.params {
+                sec.push(p.byte());
+            }
+            write_uleb128(&mut sec, u64::try_from(sig.results.len()).unwrap_or(0));
+            for r in &sig.results {
+                sec.push(r.byte());
+            }
+        }
+        write_section(&mut wasm, 1, &sec);
+    }
+
+    // Section 2: Import
+    if !imports.is_empty() {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, u64::try_from(imports.len()).unwrap_or(0));
+        for ((ns, name, _), t_idx) in imports.iter().zip(import_type_indices.iter()) {
+            write_str(&mut sec, ns);
+            write_str(&mut sec, name);
+            sec.push(0x00); // func import
+            write_uleb128(&mut sec, u64::from(*t_idx));
+        }
+        write_section(&mut wasm, 2, &sec);
+    }
+
+    // Section 3: Function
+    if !def_type_indices.is_empty() {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, u64::try_from(def_type_indices.len()).unwrap_or(0));
+        for t_idx in &def_type_indices {
+            write_uleb128(&mut sec, u64::from(*t_idx));
+        }
+        write_section(&mut wasm, 3, &sec);
+    }
+
+    // Section 5: Memory (1 linear memory, min 16 pages = 1 MiB, max 256 pages = 16 MiB)
+    {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, 1);
+        sec.push(0x01); // has max
+        write_uleb128(&mut sec, u64::from(MIN_MEM_PAGES));
+        write_uleb128(&mut sec, u64::from(MAX_MEM_PAGES));
+        write_section(&mut wasm, 5, &sec);
+    }
+
+    // Section 6: Global (__stack_pointer: mut i32 = INITIAL_STACK_POINTER)
+    {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, 1);
+        sec.push(ValType::I32.byte());
+        sec.push(0x01); // mutable
+        sec.push(0x41); // i32.const
+        write_sleb128_i32(&mut sec, INITIAL_STACK_POINTER);
+        sec.push(0x0B); // end
+        write_section(&mut wasm, 6, &sec);
+    }
+
+    // Section 7: Export ("memory" + pub functions)
+    {
+        let pub_fns: Vec<(&FnIr, u32)> = module
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.is_pub)
+            .map(|(i, f)| (f, u32::try_from(imports.len() + i).unwrap_or(0)))
+            .collect();
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, u64::try_from(1 + pub_fns.len()).unwrap_or(0));
+        write_str(&mut sec, "memory");
+        sec.push(0x02); // memory export
+        write_uleb128(&mut sec, 0);
+        for (f, fn_idx) in pub_fns {
+            write_str(&mut sec, &f.name);
+            sec.push(0x00); // func export
+            write_uleb128(&mut sec, u64::from(fn_idx));
+        }
+        write_section(&mut wasm, 7, &sec);
+    }
+
+    // Section 10: Code
+    if !code_bodies.is_empty() {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, u64::try_from(code_bodies.len()).unwrap_or(0));
+        for body in &code_bodies {
+            write_uleb128(&mut sec, u64::try_from(body.len()).unwrap_or(0));
+            sec.extend_from_slice(body);
+        }
+        write_section(&mut wasm, 10, &sec);
+    }
+
+    // Section 11: Data (interned string literals starting at offset 1024)
+    if !ctx.data_bytes.is_empty() {
+        let mut sec = Vec::new();
+        write_uleb128(&mut sec, 1);
+        sec.push(0x00); // active segment, memory 0
+        sec.push(0x41); // i32.const 1024
+        write_sleb128_i32(&mut sec, 1024);
+        sec.push(0x0B); // end
+        write_uleb128(&mut sec, u64::try_from(ctx.data_bytes.len()).unwrap_or(0));
+        sec.extend_from_slice(&ctx.data_bytes);
+        write_section(&mut wasm, 11, &sec);
+    }
+
+    let wit_source = render_wit(module, crate_name, needs_ct_eq);
+    let mut map = String::new();
+    let _ = writeln!(map, "schema_version: 1");
+    let _ = writeln!(map, "target: \"wasm32-wasi-0.3\"");
+    let _ = writeln!(map, "file: \"{}\"", module.module_path);
+    let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
+    let _ = writeln!(map, "entries:");
+    for (name, fn_idx, line, col, body_hash) in map_entries {
+        let _ = writeln!(map, "  - fn_path: \"{name}\"");
+        let _ = writeln!(map, "    wasm_export: \"{name}\"");
+        let _ = writeln!(map, "    wasm_func_index: {fn_idx}");
+        let _ = writeln!(map, "    line: {line}");
+        let _ = writeln!(map, "    col: {col}");
+        let _ = writeln!(map, "    body_hash: \"{body_hash}\"");
+    }
+
+    Ok(WasmArtifacts {
+        wasm_bytes: wasm,
+        wit_source,
+        source_map_yaml: map,
+    })
+}
+
+/// Writes `.wasm`, `.wit`, and `.map.yaml` artifacts under `out_dir`.
+pub fn write_wasm_artifacts(
+    artifacts: &WasmArtifacts,
+    out_dir: &Path,
+    crate_name: &str,
+) -> Result<(), String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
+    let wasm_path = out_dir.join(format!("{crate_name}.wasm"));
+    let wit_path = out_dir.join(format!("{crate_name}.wit"));
+    let map_path = out_dir.join(format!("{crate_name}.wasm.map.yaml"));
+    fs::write(&wasm_path, &artifacts.wasm_bytes)
+        .map_err(|e| format!("Failed writing '{}': {e}", wasm_path.display()))?;
+    fs::write(&wit_path, &artifacts.wit_source)
+        .map_err(|e| format!("Failed writing '{}': {e}", wit_path.display()))?;
+    fs::write(&map_path, &artifacts.source_map_yaml)
+        .map_err(|e| format!("Failed writing '{}': {e}", map_path.display()))?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FuncSigKey {
+    params: Vec<ValType>,
+    results: Vec<ValType>,
+}
+
+impl From<&FuncSig> for FuncSigKey {
+    fn from(s: &FuncSig) -> Self {
+        Self {
+            params: s.params.clone(),
+            results: s.results.clone(),
+        }
+    }
+}
+
+fn wit_namespace_for_effects(effects: crate::ir::EffectSet) -> &'static str {
+    if effects.contains(Effect::PqcKem) {
+        "srx:pqc-kem/ops@0.3.0"
+    } else if effects.contains(Effect::PqcSign) {
+        "srx:pqc-sign/ops@0.3.0"
+    } else if effects.contains(Effect::Io) {
+        "wasi:io/streams@0.3.0"
+    } else if effects.contains(Effect::Timer) {
+        "wasi:clocks/monotonic-clock@0.3.0"
+    } else if effects.contains(Effect::Task) {
+        "wasi:cli/environment@0.3.0"
+    } else if effects.contains(Effect::Entropy) {
+        "wasi:random/random@0.3.0"
+    } else if effects.contains(Effect::BlockFfi) {
+        "srx:block-ffi/host@0.3.0"
+    } else {
+        "srx:env/host@0.3.0"
+    }
+}
+
+fn kebab_case(raw: &str) -> String {
+    raw.replace('_', "-")
+}
+
+fn wit_ty(ty: &IrTy) -> String {
+    match ty {
+        IrTy::Unit => "unit".to_owned(),
+        IrTy::Bool => "bool".to_owned(),
+        IrTy::U8 => "u8".to_owned(),
+        IrTy::U16 => "u16".to_owned(),
+        IrTy::U32 => "u32".to_owned(),
+        IrTy::U64 | IrTy::Handle(_) | IrTy::SecretHandle | IrTy::LockGuard => "u64".to_owned(),
+        IrTy::I8 => "s8".to_owned(),
+        IrTy::I16 => "s16".to_owned(),
+        IrTy::I32 => "s32".to_owned(),
+        IrTy::I64 => "s64".to_owned(),
+        IrTy::F32 => "f32".to_owned(),
+        IrTy::F64 => "f64".to_owned(),
+        IrTy::Str => "string".to_owned(),
+        IrTy::Bytes => "list<u8>".to_owned(),
+        IrTy::Ref { inner, .. } => wit_ty(inner),
+        IrTy::Option(inner) => format!("option<{}>", wit_ty(inner)),
+        IrTy::Result(ok, err) => format!("result<{}, {}>", wit_ty(ok), wit_ty(err)),
+        IrTy::Array(inner, len) => format!("list<{}> /* len={len} */", wit_ty(inner)),
+        IrTy::Named(n) => kebab_case(n),
+    }
+}
+
+fn render_wit(module: &ModuleIr, crate_name: &str, needs_ct_eq: bool) -> String {
+    let pkg = kebab_case(crate_name);
+    let mut out = String::new();
+    let _ = writeln!(out, "// Generated by srx-sn Backend Tier 2 (WASI 0.3).");
+    let _ = writeln!(out, "package shulni:{pkg}@0.3.0;");
+    let _ = writeln!(out);
+
+    let mut grouped_imports: BTreeMap<&'static str, Vec<&ExternIr>> = BTreeMap::new();
+    for ex in &module.externs {
+        grouped_imports
+            .entry(wit_namespace_for_effects(ex.effects))
+            .or_default()
+            .push(ex);
+    }
+
+    let _ = writeln!(out, "world {pkg} {{");
+    for (ns, exs) in grouped_imports {
+        let _ = writeln!(
+            out,
+            "  import {ns}; // {}",
+            exs.iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if needs_ct_eq {
+        let _ = writeln!(out, "  import srx:env/host@0.3.0; // srx_sn_ct_eq");
+    }
+    for f in &module.functions {
+        if !f.is_pub {
+            continue;
+        }
+        let params = f
+            .params
+            .iter()
+            .map(|(n, t, _)| format!("{}: {}", kebab_case(n), wit_ty(t)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ret = if matches!(f.ret_ty, IrTy::Unit) {
+            String::new()
+        } else {
+            format!(" -> {}", wit_ty(&f.ret_ty))
+        };
+        let _ = writeln!(
+            out,
+            "  export {}: func({params}){ret};",
+            kebab_case(&f.name)
+        );
+    }
+    let _ = writeln!(out, "}}");
+    out
+}
+
+// ---------------------------------------------------------------------------
+// LEB128 & binary section helpers
+// ---------------------------------------------------------------------------
+
+fn write_uleb128(out: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn write_sleb128_i32(out: &mut Vec<u8>, mut val: i32) {
+    loop {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
+        if !done {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if done {
+            break;
+        }
+    }
+}
+
+fn write_sleb128_i64(out: &mut Vec<u8>, mut val: i64) {
+    loop {
+        let mut byte = (val & 0x7F) as u8;
+        val >>= 7;
+        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
+        if !done {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if done {
+            break;
+        }
+    }
+}
+
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    write_uleb128(out, u64::try_from(s.len()).unwrap_or(0));
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn write_section(wasm: &mut Vec<u8>, id: u8, payload: &[u8]) {
+    wasm.push(id);
+    write_uleb128(wasm, u64::try_from(payload.len()).unwrap_or(0));
+    wasm.extend_from_slice(payload);
+}
+
+fn align_up(value: usize, align: usize) -> usize {
+    if align <= 1 {
+        return value;
+    }
+    let rem = value % align;
+    if rem == 0 {
+        value
+    } else {
+        value + (align - rem)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Function lowering into linear-memory MVP WebAssembly
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct LocalBinding {
+    local_idx: u32,
+    ty: IrTy,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct LoopFrame {
+    break_depth: u32,
+    continue_depth: u32,
+}
+
+struct FnEmitter<'a, 'b> {
+    mod_ctx: &'a mut ModuleCtx<'b>,
+    file_path: &'b str,
+    fn_name: &'b str,
+    ret_ty: IrTy,
+    sret_local: Option<u32>,
+    sp_local: Option<u32>,
+    orig_sp_local: Option<u32>,
+    frame_size: u32,
+    next_local: u32,
+    extra_locals: Vec<ValType>,
+    scopes: Vec<BTreeMap<String, LocalBinding>>,
+    label_depth: u32,
+    loop_stack: Vec<LoopFrame>,
+    ensures: Vec<&'b ContractIr>,
+    code: Vec<u8>,
+    errors: Vec<Diagnostic>,
+}
+
+impl<'a, 'b> FnEmitter<'a, 'b> {
+    fn alloc_local(&mut self, vt: ValType) -> u32 {
+        let idx = self.next_local;
+        self.next_local += 1;
+        self.extra_locals.push(vt);
+        idx
+    }
+
+    fn alloc_frame_slot(&mut self, size: usize, align: usize) -> u32 {
+        let aligned = align_up(usize::try_from(self.frame_size).unwrap_or(0), align.max(1));
+        self.frame_size =
+            u32::try_from(aligned.saturating_add(size.max(1))).unwrap_or(self.frame_size);
+        u32::try_from(aligned).unwrap_or(0)
+    }
+
+    fn ensure_sp_local(&mut self) -> u32 {
+        if let Some(l) = self.sp_local {
+            return l;
+        }
+        let l = self.alloc_local(ValType::I32);
+        self.sp_local = Some(l);
+        l
+    }
+
+    fn alloc_stack_addr(&mut self, ty: &IrTy) -> u32 {
+        let (sz, al) = self.mod_ctx.layout_of(ty);
+        let off = self.alloc_frame_slot(sz.max(1), al.max(1));
+        let sp = self.ensure_sp_local();
+        let addr_local = self.alloc_local(ValType::I32);
+        self.emit_local_get(sp);
+        if off > 0 {
+            self.emit_i32_const(off as i32);
+            self.code.push(0x6A); // i32.add
+        }
+        self.emit_local_set(addr_local);
+        addr_local
+    }
+
+    fn lookup(&self, name: &str) -> Option<LocalBinding> {
+        for sc in self.scopes.iter().rev() {
+            if let Some(b) = sc.get(name) {
+                return Some(b.clone());
+            }
+        }
+        None
+    }
+
+    fn bind_local(&mut self, name: &str, local_idx: u32, ty: IrTy) {
+        if let Some(sc) = self.scopes.last_mut() {
+            sc.insert(name.to_owned(), LocalBinding { local_idx, ty });
+        }
+    }
+
+    fn emit_i32_const(&mut self, v: i32) {
+        self.code.push(0x41);
+        write_sleb128_i32(&mut self.code, v);
+    }
+
+    fn emit_i64_const(&mut self, v: i64) {
+        self.code.push(0x42);
+        write_sleb128_i64(&mut self.code, v);
+    }
+
+    fn emit_f32_const(&mut self, v: f32) {
+        self.code.push(0x43);
+        self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn emit_f64_const(&mut self, v: f64) {
+        self.code.push(0x44);
+        self.code.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn emit_local_get(&mut self, idx: u32) {
+        self.code.push(0x20);
+        write_uleb128(&mut self.code, u64::from(idx));
+    }
+
+    fn emit_local_set(&mut self, idx: u32) {
+        self.code.push(0x21);
+        write_uleb128(&mut self.code, u64::from(idx));
+    }
+
+    fn emit_global_set(&mut self, idx: u32) {
+        self.code.push(0x24);
+        write_uleb128(&mut self.code, u64::from(idx));
+    }
+
+    fn emit_call(&mut self, fn_idx: u32) {
+        self.code.push(0x10);
+        write_uleb128(&mut self.code, u64::from(fn_idx));
+    }
+
+    fn emit_br(&mut self, depth: u32) {
+        self.code.push(0x0C);
+        write_uleb128(&mut self.code, u64::from(depth));
+    }
+
+    fn emit_load(&mut self, ty: &IrTy, offset: u32) {
+        match ty {
+            IrTy::Bool | IrTy::U8 => {
+                self.code.push(0x2D); // i32.load8_u
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::I8 => {
+                self.code.push(0x2C); // i32.load8_s
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::U16 => {
+                self.code.push(0x2F); // i32.load16_u
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::I16 => {
+                self.code.push(0x2E); // i32.load16_s
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::U32 | IrTy::I32 | IrTy::Ref { .. } => {
+                self.code.push(0x28); // i32.load
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::U64 | IrTy::I64 | IrTy::Handle(_) | IrTy::SecretHandle | IrTy::LockGuard => {
+                self.code.push(0x29); // i64.load
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::F32 => {
+                self.code.push(0x2A); // f32.load
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::F64 => {
+                self.code.push(0x2B); // f64.load
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::Named(_) if !self.mod_ctx.is_composite(ty) => {
+                self.code.push(0x28); // i32.load (unit enum)
+                write_uleb128(&mut self.code, 0);
+            }
+            _ => {
+                // Composite stays as pointer address.
+                if offset > 0 {
+                    self.emit_i32_const(offset as i32);
+                    self.code.push(0x6A);
+                }
+                return;
+            }
+        }
+        write_uleb128(&mut self.code, u64::from(offset));
+    }
+
+    fn emit_store(&mut self, ty: &IrTy, offset: u32) {
+        match ty {
+            IrTy::Bool | IrTy::U8 | IrTy::I8 => {
+                self.code.push(0x3A); // i32.store8
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::U16 | IrTy::I16 => {
+                self.code.push(0x3B); // i32.store16
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::U32 | IrTy::I32 | IrTy::Ref { .. } => {
+                self.code.push(0x36); // i32.store
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::U64 | IrTy::I64 | IrTy::Handle(_) | IrTy::SecretHandle | IrTy::LockGuard => {
+                self.code.push(0x37); // i64.store
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::F32 => {
+                self.code.push(0x38); // f32.store
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::F64 => {
+                self.code.push(0x39); // f64.store
+                write_uleb128(&mut self.code, 0);
+            }
+            IrTy::Named(_) if !self.mod_ctx.is_composite(ty) => {
+                self.code.push(0x36); // i32.store (unit enum)
+                write_uleb128(&mut self.code, 0);
+            }
+            _ => return,
+        }
+        write_uleb128(&mut self.code, u64::from(offset));
+    }
+
+    fn emit_memcpy(&mut self, dst_local: u32, src_local: u32, bytes: usize) {
+        let mut off = 0usize;
+        while off + 8 <= bytes {
+            self.emit_local_get(dst_local);
+            self.emit_local_get(src_local);
+            self.code.push(0x29); // i64.load
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            self.code.push(0x37); // i64.store
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            off += 8;
+        }
+        while off + 4 <= bytes {
+            self.emit_local_get(dst_local);
+            self.emit_local_get(src_local);
+            self.code.push(0x28); // i32.load
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            self.code.push(0x36); // i32.store
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            off += 4;
+        }
+        while off < bytes {
+            self.emit_local_get(dst_local);
+            self.emit_local_get(src_local);
+            self.code.push(0x2D); // i32.load8_u
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            self.code.push(0x3A); // i32.store8
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            off += 1;
+        }
+    }
+
+    fn emit_memzero(&mut self, dst_local: u32, bytes: usize) {
+        let mut off = 0usize;
+        while off + 8 <= bytes {
+            self.emit_local_get(dst_local);
+            self.emit_i64_const(0);
+            self.code.push(0x37); // i64.store
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            off += 8;
+        }
+        while off < bytes {
+            self.emit_local_get(dst_local);
+            self.emit_i32_const(0);
+            self.code.push(0x3A); // i32.store8
+            write_uleb128(&mut self.code, 0);
+            write_uleb128(&mut self.code, u64::try_from(off).unwrap_or(0));
+            off += 1;
+        }
+    }
+
+    fn emit_zero_value(&mut self, ty: &IrTy) {
+        match self.mod_ctx.val_type(ty) {
+            None => {}
+            Some(ValType::I32) if self.mod_ctx.is_composite(ty) => {
+                let addr = self.alloc_stack_addr(ty);
+                let (sz, _) = self.mod_ctx.layout_of(ty);
+                self.emit_memzero(addr, sz);
+                self.emit_local_get(addr);
+            }
+            Some(ValType::I32) => self.emit_i32_const(0),
+            Some(ValType::I64) => self.emit_i64_const(0),
+            Some(ValType::F32) => self.emit_f32_const(0.0),
+            Some(ValType::F64) => self.emit_f64_const(0.0),
+        }
+    }
+
+    fn emit_coerce(&mut self, from: &IrTy, to: &IrTy) {
+        if matches!(to, IrTy::Unit) || from == to {
+            return;
+        }
+        if self.mod_ctx.is_composite(to) {
+            return;
+        }
+        let from_vt = self.mod_ctx.val_type(from).unwrap_or(ValType::I64);
+        let to_vt = self.mod_ctx.val_type(to).unwrap_or(ValType::I64);
+        let from_signed = is_signed_int_ty(from);
+        match (from_vt, to_vt) {
+            (ValType::I32, ValType::I64) => {
+                if from_signed {
+                    self.code.push(0xAC); // i64.extend_i32_s
+                } else {
+                    self.code.push(0xAD); // i64.extend_i32_u
+                }
+            }
+            (ValType::I64, ValType::I32) => {
+                self.code.push(0xA7); // i32.wrap_i64
+                self.emit_mask_i32(to);
+            }
+            (ValType::I32, ValType::I32) => {
+                self.emit_mask_i32(to);
+            }
+            (ValType::F32, ValType::F64) => self.code.push(0xBB), // f64.promote_f32
+            (ValType::F64, ValType::F32) => self.code.push(0xB6), // f32.demote_f64
+            (ValType::I32, ValType::F64) => {
+                if from_signed {
+                    self.code.push(0xB7); // f64.convert_i32_s
+                } else {
+                    self.code.push(0xB8); // f64.convert_i32_u
+                }
+            }
+            (ValType::I64, ValType::F64) => {
+                if from_signed {
+                    self.code.push(0xB9); // f64.convert_i64_s
+                } else {
+                    self.code.push(0xBA); // f64.convert_i64_u
+                }
+            }
+            (ValType::I32, ValType::F32) => {
+                if from_signed {
+                    self.code.push(0xB2); // f32.convert_i32_s
+                } else {
+                    self.code.push(0xB3); // f32.convert_i32_u
+                }
+            }
+            (ValType::I64, ValType::F32) => {
+                if from_signed {
+                    self.code.push(0xB4); // f32.convert_i64_s
+                } else {
+                    self.code.push(0xB5); // f32.convert_i64_u
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_mask_i32(&mut self, to: &IrTy) {
+        match to {
+            IrTy::Bool => {
+                self.emit_i32_const(0);
+                self.code.push(0x47); // i32.ne
+            }
+            IrTy::U8 => {
+                self.emit_i32_const(0xFF);
+                self.code.push(0x71); // i32.and
+            }
+            IrTy::U16 => {
+                self.emit_i32_const(0xFFFF);
+                self.code.push(0x71); // i32.and
+            }
+            IrTy::I8 => {
+                self.emit_i32_const(24);
+                self.code.push(0x74); // i32.shl
+                self.emit_i32_const(24);
+                self.code.push(0x75); // i32.shr_s
+            }
+            IrTy::I16 => {
+                self.emit_i32_const(16);
+                self.code.push(0x74); // i32.shl
+                self.emit_i32_const(16);
+                self.code.push(0x75); // i32.shr_s
+            }
+            _ => {}
+        }
+    }
+
+    fn emit_widen_to_i64(&mut self, ty: &IrTy) {
+        match self.mod_ctx.val_type(ty) {
+            Some(ValType::I32) => {
+                if is_signed_int_ty(ty) {
+                    self.code.push(0xAC); // i64.extend_i32_s
+                } else {
+                    self.code.push(0xAD); // i64.extend_i32_u
+                }
+            }
+            Some(ValType::I64) => {}
+            Some(ValType::F64) => self.code.push(0xB0), // i64.trunc_f64_s
+            Some(ValType::F32) => self.code.push(0xAE), // i64.trunc_f32_s
+            None => self.emit_i64_const(0),
+        }
+    }
+
+    fn emit_epilogue_restore_sp(&mut self) {
+        if let Some(orig) = self.orig_sp_local {
+            self.emit_local_get(orig);
+            self.emit_global_set(0);
+        }
+    }
+
+    fn emit_return_from_stack(&mut self, val_ty: &IrTy) {
+        if self.mod_ctx.contract_mode == ContractMode::Trap && !self.ensures.is_empty() {
+            let ret_t = self.ret_ty.clone();
+            if matches!(ret_t, IrTy::Unit) {
+                self.emit_ensures_checks(None);
+            } else {
+                let vt = self.mod_ctx.val_type(&ret_t).unwrap_or(ValType::I64);
+                let tmp = self.alloc_local(vt);
+                self.emit_coerce(val_ty, &ret_t);
+                self.emit_local_set(tmp);
+                self.emit_ensures_checks(Some(tmp));
+                self.emit_local_get(tmp);
+            }
+        } else if !matches!(self.ret_ty, IrTy::Unit) {
+            self.emit_coerce(val_ty, &self.ret_ty.clone());
+        }
+
+        if let Some(sret) = self.sret_local {
+            let src_tmp = self.alloc_local(ValType::I32);
+            self.emit_local_set(src_tmp);
+            let (sz, _) = self.mod_ctx.layout_of(&self.ret_ty);
+            self.emit_memcpy(sret, src_tmp, sz);
+            self.emit_epilogue_restore_sp();
+            self.code.push(0x0F); // return
+            return;
+        }
+        if matches!(self.ret_ty, IrTy::Unit) {
+            if !matches!(val_ty, IrTy::Unit) {
+                self.code.push(0x1A); // drop
+            }
+            self.emit_epilogue_restore_sp();
+            self.code.push(0x0F); // return
+        } else {
+            if self.sp_local.is_some() {
+                let vt = self.mod_ctx.val_type(&self.ret_ty).unwrap_or(ValType::I64);
+                let tmp = self.alloc_local(vt);
+                self.emit_local_set(tmp);
+                self.emit_epilogue_restore_sp();
+                self.emit_local_get(tmp);
+            }
+            self.code.push(0x0F); // return
+        }
+    }
+
+    fn emit_requires_checks(&mut self, contracts: &[ContractIr]) {
+        if self.mod_ctx.contract_mode != ContractMode::Trap {
+            return;
+        }
+        for c in contracts {
+            if matches!(c.kind, ContractKind::Requires) {
+                let ty = self.lower_expr(&c.expr);
+                self.emit_coerce(&ty, &IrTy::Bool);
+                self.code.push(0x45); // i32.eqz
+                self.code.push(0x04); // if void
+                self.code.push(0x40);
+                self.code.push(0x00); // unreachable
+                self.code.push(0x0B); // end
+            }
+        }
+    }
+
+    fn emit_ensures_checks(&mut self, ret_local: Option<u32>) {
+        if self.mod_ctx.contract_mode != ContractMode::Trap || self.ensures.is_empty() {
+            return;
+        }
+        let ensures_list: Vec<&'b ContractIr> = self.ensures.clone();
+        self.scopes.push(BTreeMap::new());
+        if let Some(rl) = ret_local
+            && !matches!(self.ret_ty, IrTy::Unit)
+        {
+            self.bind_local("result", rl, self.ret_ty.clone());
+        }
+        for c in ensures_list {
+            let ty = self.lower_expr(&c.expr);
+            self.emit_coerce(&ty, &IrTy::Bool);
+            self.code.push(0x45); // i32.eqz
+            self.code.push(0x04); // if void
+            self.code.push(0x40);
+            self.code.push(0x00); // unreachable
+            self.code.push(0x0B); // end
+        }
+        self.scopes.pop();
+    }
+
+    fn emit_bounds_check(&mut self, idx_local: u32, len: usize) {
+        self.emit_local_get(idx_local);
+        self.emit_i64_const(i64::try_from(len).unwrap_or(0));
+        self.code.push(0x5A); // i64.ge_u
+        self.code.push(0x04); // if void
+        self.code.push(0x40);
+        self.code.push(0x00); // unreachable
+        self.code.push(0x0B); // end
+    }
+
+    fn infer_expr_ty(&self, expr: &Expr) -> IrTy {
+        match expr {
+            Expr::Int(_, _) => IrTy::U64,
+            Expr::Bool(_, _) => IrTy::Bool,
+            Expr::Str(_, _) => IrTy::Str,
+            Expr::Ident(name, _) => {
+                if let Some(b) = self.lookup(name) {
+                    b.ty
+                } else if let Some(c) = self.mod_ctx.consts.get(name.as_str()) {
+                    c.ty.clone()
+                } else if let Some((en, _)) = self.mod_ctx.tagged_variants.get(name.as_str()) {
+                    IrTy::Named(en.name.clone())
+                } else if self.mod_ctx.unit_variant_tags.contains_key(name.as_str()) {
+                    IrTy::U32
+                } else {
+                    IrTy::U64
+                }
+            }
+            Expr::Call { callee, args, .. } => {
+                if callee == "ct_eq" {
+                    IrTy::Bool
+                } else if callee == "handle_new" || callee == "Handle::new" {
+                    IrTy::Handle(Box::new(IrTy::U64))
+                } else if callee == "Some" && args.len() == 1 {
+                    IrTy::Option(Box::new(self.infer_expr_ty(&args[0])))
+                } else if callee == "Ok" && args.len() == 1 {
+                    IrTy::Result(Box::new(self.infer_expr_ty(&args[0])), Box::new(IrTy::U32))
+                } else if callee == "Err" && args.len() == 1 {
+                    IrTy::Result(Box::new(IrTy::U64), Box::new(self.infer_expr_ty(&args[0])))
+                } else if let Some(ex) = self.mod_ctx.externs.get(callee.as_str()) {
+                    ex.ret_ty.clone()
+                } else if let Some(f) = self.mod_ctx.functions.get(callee.as_str()) {
+                    f.ret_ty.clone()
+                } else if let Some((en, _)) = self.mod_ctx.tagged_variants.get(callee.as_str()) {
+                    IrTy::Named(en.name.clone())
+                } else {
+                    IrTy::U64
+                }
+            }
+            Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                let rty = self.infer_expr_ty(receiver);
+                match (rty, method.as_str()) {
+                    (IrTy::Handle(_), "index") | (IrTy::Handle(_), "generation") => IrTy::U32,
+                    (IrTy::Handle(_), "is_valid") => IrTy::Bool,
+                    (IrTy::Array(_, _), "len") => IrTy::U64,
+                    _ => IrTy::U64,
+                }
+            }
+            Expr::StructLit { name, .. } => IrTy::Named(name.clone()),
+            Expr::Field { target, name, .. } => {
+                let mut t = self.infer_expr_ty(target);
+                while let IrTy::Ref { inner, .. } = t {
+                    t = *inner;
+                }
+                match t {
+                    IrTy::Named(sn) => self
+                        .mod_ctx
+                        .structs
+                        .get(sn.as_str())
+                        .and_then(|s| s.fields.iter().find(|f| f.name == *name))
+                        .map_or(IrTy::U64, |f| f.ty.clone()),
+                    IrTy::Option(_) if name == "is_some" => IrTy::Bool,
+                    IrTy::Result(_, _) if name == "is_ok" => IrTy::Bool,
+                    _ => IrTy::U64,
+                }
+            }
+            Expr::Index { target, .. } => {
+                let mut t = self.infer_expr_ty(target);
+                while let IrTy::Ref { inner, .. } = t {
+                    t = *inner;
+                }
+                match t {
+                    IrTy::Array(inner, _) => *inner,
+                    _ => IrTy::U8,
+                }
+            }
+            Expr::ArrayLit(elems, _) => {
+                let elem = elems.first().map_or(IrTy::U64, |e| self.infer_expr_ty(e));
+                IrTy::Array(Box::new(elem), elems.len())
+            }
+            Expr::ArrayRepeat { value, len, .. } => {
+                IrTy::Array(Box::new(self.infer_expr_ty(value)), *len)
+            }
+            Expr::Bin { op, lhs, rhs, .. } => match op {
+                BinOp::And
+                | BinOp::Or
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge => IrTy::Bool,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    let lt = self.infer_expr_ty(lhs);
+                    let rt = self.infer_expr_ty(rhs);
+                    if !matches!(op, BinOp::Rem) && (is_float_ty(&lt) || is_float_ty(&rt)) {
+                        if matches!(lt, IrTy::F64) || matches!(rt, IrTy::F64) {
+                            IrTy::F64
+                        } else {
+                            IrTy::F32
+                        }
+                    } else if is_signed_int_ty(&lt) || is_signed_int_ty(&rt) {
+                        IrTy::I64
+                    } else {
+                        IrTy::U64
+                    }
+                }
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => IrTy::U64,
+            },
+            Expr::Unary { op, expr, .. } => match op {
+                UnOp::Not => IrTy::Bool,
+                UnOp::Neg => {
+                    let inner = self.infer_expr_ty(expr);
+                    if is_float_ty(&inner) {
+                        inner
+                    } else {
+                        IrTy::I64
+                    }
+                }
+                UnOp::BitNot => IrTy::U64,
+            },
+            Expr::Borrow { is_mut, target, .. } => IrTy::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(self.infer_expr_ty(target)),
+            },
+            Expr::Try(inner, _) => match self.infer_expr_ty(inner) {
+                IrTy::Option(ok) | IrTy::Result(ok, _) => *ok,
+                _ => IrTy::U64,
+            },
+            Expr::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let then_t = then_body
+                    .last()
+                    .and_then(|s| match s {
+                        Stmt::Expr(e) => Some(self.infer_expr_ty(e)),
+                        _ => None,
+                    })
+                    .unwrap_or(IrTy::Unit);
+                let else_t = else_body
+                    .last()
+                    .and_then(|s| match s {
+                        Stmt::Expr(e) => Some(self.infer_expr_ty(e)),
+                        _ => None,
+                    })
+                    .unwrap_or(IrTy::Unit);
+                unify_tys(then_t, else_t)
+            }
+            Expr::Loop { .. } => IrTy::Unit,
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                let s_ty = self.infer_expr_ty(scrutinee);
+                let mut acc = IrTy::Unit;
+                for arm in arms {
+                    let b_ty = self.match_arm_binding_ty(&s_ty, &arm.pat);
+                    let t = if let (Some(b), Some(bt)) = (&arm.binding, b_ty) {
+                        self.infer_expr_ty_with_binding(&arm.expr, b, &bt)
+                    } else {
+                        self.infer_expr_ty(&arm.expr)
+                    };
+                    acc = unify_tys(acc, t);
+                }
+                acc
+            }
+        }
+    }
+
+    fn infer_expr_ty_with_binding(&self, expr: &Expr, name: &str, ty: &IrTy) -> IrTy {
+        match expr {
+            Expr::Ident(id, _) if id == name => ty.clone(),
+            _ => self.infer_expr_ty(expr),
+        }
+    }
+
+    fn match_arm_binding_ty(&self, s_ty: &IrTy, pat: &str) -> Option<IrTy> {
+        match s_ty {
+            IrTy::Option(inner) if pat == "Some" => Some(inner.as_ref().clone()),
+            IrTy::Result(ok, _) if pat == "Ok" => Some(ok.as_ref().clone()),
+            IrTy::Result(_, err) if pat == "Err" => Some(err.as_ref().clone()),
+            IrTy::Named(en_name) => self
+                .mod_ctx
+                .tagged_enums
+                .get(en_name.as_str())
+                .and_then(|en| en.variants.iter().find(|v| v.name == pat))
+                .and_then(|v| v.payload.clone()),
+            _ => None,
+        }
+    }
+
+    fn lower_stmts(
+        &mut self,
+        stmts: &[Stmt],
+        need_value: bool,
+        expected_ty: Option<&IrTy>,
+    ) -> Option<IrTy> {
+        let len = stmts.len();
+        let mut last_ty = None;
+        for (idx, st) in stmts.iter().enumerate() {
+            let is_tail = idx + 1 == len;
+            match st {
+                Stmt::Let {
+                    name, ty, value, ..
+                } => {
+                    let exp = ty.as_ref().map(IrTy::from_surface);
+                    let vty = self.lower_expr_expected(value, exp.as_ref());
+                    let target_ty = exp.unwrap_or_else(|| vty.clone());
+                    if matches!(target_ty, IrTy::Unit) {
+                        if !matches!(vty, IrTy::Unit) {
+                            self.code.push(0x1A); // drop
+                        }
+                        continue;
+                    }
+                    if self.mod_ctx.is_composite(&target_ty) {
+                        let ptr = self.alloc_stack_addr(&target_ty);
+                        let src_tmp = self.alloc_local(ValType::I32);
+                        self.emit_local_set(src_tmp);
+                        let (sz, _) = self.mod_ctx.layout_of(&target_ty);
+                        self.emit_memcpy(ptr, src_tmp, sz);
+                        self.bind_local(name, ptr, target_ty);
+                    } else {
+                        self.emit_coerce(&vty, &target_ty);
+                        let vt = self.mod_ctx.val_type(&target_ty).unwrap_or(ValType::I64);
+                        let l = self.alloc_local(vt);
+                        self.emit_local_set(l);
+                        self.bind_local(name, l, target_ty);
+                    }
+                }
+                Stmt::Assign {
+                    name,
+                    fields,
+                    op,
+                    value,
+                    ..
+                } => {
+                    let Some(binding) = self.lookup(name) else {
+                        let _ = self.lower_expr(value);
+                        continue;
+                    };
+                    if fields.is_empty() {
+                        if let IrTy::Ref {
+                            is_mut: true,
+                            inner,
+                        } = &binding.ty
+                        {
+                            let inner_ty = inner.as_ref().clone();
+                            if *op == AssignOp::Assign {
+                                self.emit_local_get(binding.local_idx);
+                                let vty = self.lower_expr_expected(value, Some(&inner_ty));
+                                if self.mod_ctx.is_composite(&inner_ty) {
+                                    let src_tmp = self.alloc_local(ValType::I32);
+                                    self.emit_local_set(src_tmp);
+                                    let dst_tmp = self.alloc_local(ValType::I32);
+                                    self.emit_local_set(dst_tmp);
+                                    let (sz, _) = self.mod_ctx.layout_of(&inner_ty);
+                                    self.emit_memcpy(dst_tmp, src_tmp, sz);
+                                } else {
+                                    self.emit_coerce(&vty, &inner_ty);
+                                    self.emit_store(&inner_ty, 0);
+                                }
+                            } else {
+                                self.emit_local_get(binding.local_idx);
+                                self.emit_local_get(binding.local_idx);
+                                self.emit_load(&inner_ty, 0);
+                                let vty = self.lower_expr(value);
+                                let rty = self.emit_assign_binop(*op, &inner_ty, &vty);
+                                self.emit_coerce(&rty, &inner_ty);
+                                self.emit_store(&inner_ty, 0);
+                            }
+                        } else if self.mod_ctx.is_composite(&binding.ty) {
+                            let vty = self.lower_expr_expected(value, Some(&binding.ty));
+                            let _ = vty;
+                            let src_tmp = self.alloc_local(ValType::I32);
+                            self.emit_local_set(src_tmp);
+                            let (sz, _) = self.mod_ctx.layout_of(&binding.ty);
+                            self.emit_memcpy(binding.local_idx, src_tmp, sz);
+                        } else if *op == AssignOp::Assign {
+                            let vty = self.lower_expr_expected(value, Some(&binding.ty));
+                            self.emit_coerce(&vty, &binding.ty);
+                            self.emit_local_set(binding.local_idx);
+                        } else {
+                            self.emit_local_get(binding.local_idx);
+                            let vty = self.lower_expr(value);
+                            let rty = self.emit_assign_binop(*op, &binding.ty, &vty);
+                            self.emit_coerce(&rty, &binding.ty);
+                            self.emit_local_set(binding.local_idx);
+                        }
+                    } else {
+                        let (base_ty, field_off, field_ty) =
+                            self.resolve_field_path(&binding.ty, fields);
+                        let _ = base_ty;
+                        if *op == AssignOp::Assign {
+                            if self.mod_ctx.is_composite(&field_ty) {
+                                let vty = self.lower_expr_expected(value, Some(&field_ty));
+                                let _ = vty;
+                                let src_tmp = self.alloc_local(ValType::I32);
+                                self.emit_local_set(src_tmp);
+                                let dst_tmp = self.alloc_local(ValType::I32);
+                                self.emit_local_get(binding.local_idx);
+                                if field_off > 0 {
+                                    self.emit_i32_const(field_off as i32);
+                                    self.code.push(0x6A);
+                                }
+                                self.emit_local_set(dst_tmp);
+                                let (sz, _) = self.mod_ctx.layout_of(&field_ty);
+                                self.emit_memcpy(dst_tmp, src_tmp, sz);
+                            } else {
+                                self.emit_local_get(binding.local_idx);
+                                let vty = self.lower_expr_expected(value, Some(&field_ty));
+                                self.emit_coerce(&vty, &field_ty);
+                                self.emit_store(&field_ty, field_off);
+                            }
+                        } else {
+                            self.emit_local_get(binding.local_idx);
+                            self.emit_local_get(binding.local_idx);
+                            self.emit_load(&field_ty, field_off);
+                            let vty = self.lower_expr(value);
+                            let rty = self.emit_assign_binop(*op, &field_ty, &vty);
+                            self.emit_coerce(&rty, &field_ty);
+                            self.emit_store(&field_ty, field_off);
+                        }
+                    }
+                }
+                Stmt::IndexAssign {
+                    name,
+                    index,
+                    op,
+                    value,
+                    ..
+                } => {
+                    let (base_name, field_path) = if let Some((b, f)) = name.split_once('.') {
+                        (b, f.split('.').map(str::to_owned).collect::<Vec<_>>())
+                    } else {
+                        (name.as_str(), Vec::new())
+                    };
+                    let Some(binding) = self.lookup(base_name) else {
+                        let _ = self.lower_expr(index);
+                        let _ = self.lower_expr(value);
+                        continue;
+                    };
+                    let (_, field_off, arr_ty) = if field_path.is_empty() {
+                        (binding.ty.clone(), 0u32, unwrap_ref_ty(&binding.ty))
+                    } else {
+                        self.resolve_field_path(&binding.ty, &field_path)
+                    };
+                    let (elem_ty, arr_len) = match arr_ty {
+                        IrTy::Array(inner, alen) => (*inner, alen),
+                        _ => (IrTy::U8, 0),
+                    };
+                    let idx_ty = self.lower_expr(index);
+                    self.emit_widen_to_i64(&idx_ty);
+                    let idx_l = self.alloc_local(ValType::I64);
+                    self.emit_local_set(idx_l);
+                    self.emit_bounds_check(idx_l, arr_len);
+
+                    let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                    let addr_l = self.alloc_local(ValType::I32);
+                    self.emit_local_get(binding.local_idx);
+                    if field_off > 0 {
+                        self.emit_i32_const(field_off as i32);
+                        self.code.push(0x6A);
+                    }
+                    self.emit_local_get(idx_l);
+                    self.code.push(0xA7); // i32.wrap_i64
+                    if elem_sz != 1 {
+                        self.emit_i32_const(elem_sz as i32);
+                        self.code.push(0x6C); // i32.mul
+                    }
+                    self.code.push(0x6A); // i32.add
+                    self.emit_local_set(addr_l);
+
+                    if *op == AssignOp::Assign {
+                        if self.mod_ctx.is_composite(&elem_ty) {
+                            let _ = self.lower_expr_expected(value, Some(&elem_ty));
+                            let src_l = self.alloc_local(ValType::I32);
+                            self.emit_local_set(src_l);
+                            self.emit_memcpy(addr_l, src_l, elem_sz);
+                        } else {
+                            self.emit_local_get(addr_l);
+                            let vty = self.lower_expr_expected(value, Some(&elem_ty));
+                            self.emit_coerce(&vty, &elem_ty);
+                            self.emit_store(&elem_ty, 0);
+                        }
+                    } else {
+                        self.emit_local_get(addr_l);
+                        self.emit_local_get(addr_l);
+                        self.emit_load(&elem_ty, 0);
+                        let vty = self.lower_expr(value);
+                        let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
+                        self.emit_coerce(&rty, &elem_ty);
+                        self.emit_store(&elem_ty, 0);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    // block $break { loop $cont { if (!cond) br $break; body; br $cont; } }
+                    self.code.push(0x02); // block void
+                    self.code.push(0x40);
+                    self.code.push(0x03); // loop void
+                    self.code.push(0x40);
+                    let outer_depth = self.label_depth;
+                    self.label_depth += 2;
+                    self.loop_stack.push(LoopFrame {
+                        break_depth: outer_depth,
+                        continue_depth: outer_depth + 1,
+                    });
+                    let cty = self.lower_expr(cond);
+                    self.emit_coerce(&cty, &IrTy::Bool);
+                    self.code.push(0x45); // i32.eqz
+                    self.emit_br_if(1); // break outer block
+                    self.scopes.push(BTreeMap::new());
+                    let _ = self.lower_stmts(body, false, None);
+                    self.scopes.pop();
+                    self.emit_br(0); // continue loop
+                    self.loop_stack.pop();
+                    self.label_depth -= 2;
+                    self.code.push(0x0B); // end loop
+                    self.code.push(0x0B); // end block
+                }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                    ..
+                } => {
+                    let sty = self.lower_expr(start);
+                    let start_l = self.alloc_local(ValType::I64);
+                    self.emit_widen_to_i64(&sty);
+                    self.emit_local_set(start_l);
+                    let ety = self.lower_expr(end);
+                    let end_l = self.alloc_local(ValType::I64);
+                    self.emit_widen_to_i64(&ety);
+                    self.emit_local_set(end_l);
+                    let is_signed = is_signed_int_ty(&sty) || is_signed_int_ty(&ety);
+                    let iter_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                    self.scopes.push(BTreeMap::new());
+                    self.bind_local(var, start_l, iter_ty.clone());
+                    self.code.push(0x02); // block void
+                    self.code.push(0x40);
+                    self.code.push(0x03); // loop void
+                    self.code.push(0x40);
+                    let outer_depth = self.label_depth;
+                    self.label_depth += 2;
+                    self.loop_stack.push(LoopFrame {
+                        break_depth: outer_depth,
+                        continue_depth: outer_depth + 1,
+                    });
+                    self.emit_local_get(start_l);
+                    self.emit_local_get(end_l);
+                    self.code.push(if is_signed { 0x57 } else { 0x5A }); // i64.ge_s / i64.ge_u
+                    self.emit_br_if(1);
+                    self.scopes.push(BTreeMap::new());
+                    let _ = self.lower_stmts(body, false, None);
+                    self.scopes.pop();
+                    self.emit_local_get(start_l);
+                    self.emit_i64_const(1);
+                    self.code.push(0x7C); // i64.add
+                    self.emit_local_set(start_l);
+                    self.emit_br(0);
+                    self.loop_stack.pop();
+                    self.label_depth -= 2;
+                    self.code.push(0x0B); // end loop
+                    self.code.push(0x0B); // end block
+                    self.scopes.pop();
+                }
+                Stmt::Return { value, .. } => {
+                    if let Some(e) = value {
+                        let exp = self.ret_ty.clone();
+                        let vty = self.lower_expr_expected(e, Some(&exp));
+                        self.emit_return_from_stack(&vty);
+                    } else {
+                        let ret_t = self.ret_ty.clone();
+                        self.emit_zero_value(&ret_t);
+                        self.emit_return_from_stack(&ret_t);
+                    }
+                }
+                Stmt::Break(_) => {
+                    if let Some(lf) = self.loop_stack.last().copied() {
+                        let rel = self.label_depth - 1 - lf.break_depth;
+                        self.emit_br(rel);
+                    }
+                }
+                Stmt::Continue(_) => {
+                    if let Some(lf) = self.loop_stack.last().copied() {
+                        let rel = self.label_depth - 1 - lf.continue_depth;
+                        self.emit_br(rel);
+                    }
+                }
+                Stmt::Expr(e) => {
+                    let want = is_tail && need_value;
+                    let exp = if want { expected_ty } else { None };
+                    let vty = self.lower_expr_expected(e, exp);
+                    if want {
+                        last_ty = Some(vty);
+                    } else if !matches!(vty, IrTy::Unit) {
+                        self.code.push(0x1A); // drop
+                    }
+                }
+            }
+        }
+        last_ty
+    }
+
+    fn emit_br_if(&mut self, depth: u32) {
+        self.code.push(0x0D);
+        write_uleb128(&mut self.code, u64::from(depth));
+    }
+
+    fn emit_assign_binop(&mut self, op: AssignOp, lhs_ty: &IrTy, rhs_ty: &IrTy) -> IrTy {
+        let bin = match op {
+            AssignOp::Add => BinOp::Add,
+            AssignOp::Sub => BinOp::Sub,
+            AssignOp::Mul => BinOp::Mul,
+            AssignOp::Div => BinOp::Div,
+            AssignOp::Rem => BinOp::Rem,
+            AssignOp::BitAnd => BinOp::BitAnd,
+            AssignOp::BitOr => BinOp::BitOr,
+            AssignOp::BitXor => BinOp::BitXor,
+            AssignOp::Shl => BinOp::Shl,
+            AssignOp::Shr => BinOp::Shr,
+            AssignOp::Assign => return rhs_ty.clone(),
+        };
+        self.emit_binop_values(bin, lhs_ty, rhs_ty)
+    }
+
+    fn emit_binop_values(&mut self, op: BinOp, lhs_ty: &IrTy, rhs_ty: &IrTy) -> IrTy {
+        // Both operands are currently on the WASM operand stack (lhs below rhs).
+        let rhs_vt = self.mod_ctx.val_type(rhs_ty).unwrap_or(ValType::I64);
+        let rhs_l = self.alloc_local(rhs_vt);
+        self.emit_local_set(rhs_l);
+        let lhs_vt = self.mod_ctx.val_type(lhs_ty).unwrap_or(ValType::I64);
+        let lhs_l = self.alloc_local(lhs_vt);
+        self.emit_local_set(lhs_l);
+
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                if !matches!(op, BinOp::Rem) && (is_float_ty(lhs_ty) || is_float_ty(rhs_ty)) {
+                    let out_ty = if matches!(lhs_ty, IrTy::F64) || matches!(rhs_ty, IrTy::F64) {
+                        IrTy::F64
+                    } else {
+                        IrTy::F32
+                    };
+                    self.emit_local_get(lhs_l);
+                    self.emit_coerce(lhs_ty, &out_ty);
+                    self.emit_local_get(rhs_l);
+                    self.emit_coerce(rhs_ty, &out_ty);
+                    let opc = match (out_ty == IrTy::F64, op) {
+                        (true, BinOp::Add) => 0xA0,
+                        (true, BinOp::Sub) => 0xA1,
+                        (true, BinOp::Mul) => 0xA2,
+                        (true, BinOp::Div) => 0xA3,
+                        (false, BinOp::Add) => 0x92,
+                        (false, BinOp::Sub) => 0x93,
+                        (false, BinOp::Mul) => 0x94,
+                        _ => 0x95,
+                    };
+                    self.code.push(opc);
+                    out_ty
+                } else if is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty) {
+                    let l64 = self.alloc_local(ValType::I64);
+                    self.emit_local_get(lhs_l);
+                    self.emit_widen_to_i64(lhs_ty);
+                    self.emit_local_set(l64);
+                    let r64 = self.alloc_local(ValType::I64);
+                    self.emit_local_get(rhs_l);
+                    self.emit_widen_to_i64(rhs_ty);
+                    self.emit_local_set(r64);
+                    if matches!(op, BinOp::Div | BinOp::Rem) {
+                        // Trap on b == 0 || (a == INT64_MIN && b == -1) matching C11 sn_div_i64/sn_rem_i64.
+                        self.emit_local_get(r64);
+                        self.code.push(0x50); // i64.eqz
+                        self.emit_local_get(l64);
+                        self.emit_i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.emit_local_get(r64);
+                        self.emit_i64_const(-1);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x71); // i32.and
+                        self.code.push(0x72); // i32.or
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        self.code.push(0x00); // unreachable
+                        self.code.push(0x0B); // end
+                    }
+                    self.emit_local_get(l64);
+                    self.emit_local_get(r64);
+                    self.code.push(match op {
+                        BinOp::Add => 0x7C,
+                        BinOp::Sub => 0x7D,
+                        BinOp::Mul => 0x7E,
+                        BinOp::Div => 0x7F, // i64.div_s
+                        _ => 0x81,          // i64.rem_s
+                    });
+                    IrTy::I64
+                } else {
+                    self.emit_local_get(lhs_l);
+                    self.emit_widen_to_i64(lhs_ty);
+                    self.emit_local_get(rhs_l);
+                    self.emit_widen_to_i64(rhs_ty);
+                    self.code.push(match op {
+                        BinOp::Add => 0x7C,
+                        BinOp::Sub => 0x7D,
+                        BinOp::Mul => 0x7E,
+                        BinOp::Div => 0x80, // i64.div_u (traps on 0)
+                        _ => 0x82,          // i64.rem_u (traps on 0)
+                    });
+                    IrTy::U64
+                }
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                self.emit_local_get(lhs_l);
+                self.emit_widen_to_i64(lhs_ty);
+                self.emit_local_get(rhs_l);
+                self.emit_widen_to_i64(rhs_ty);
+                self.code.push(match op {
+                    BinOp::BitAnd => 0x83,
+                    BinOp::BitOr => 0x84,
+                    _ => 0x85,
+                });
+                IrTy::U64
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let r64 = self.alloc_local(ValType::I64);
+                self.emit_local_get(rhs_l);
+                self.emit_widen_to_i64(rhs_ty);
+                self.emit_local_set(r64);
+                // Trap on shift count >= 64 matching C11 sn_shl_u64/sn_shr_u64.
+                self.emit_local_get(r64);
+                self.emit_i64_const(64);
+                self.code.push(0x5A); // i64.ge_u
+                self.code.push(0x04); // if void
+                self.code.push(0x40);
+                self.code.push(0x00); // unreachable
+                self.code.push(0x0B); // end
+                self.emit_local_get(lhs_l);
+                self.emit_widen_to_i64(lhs_ty);
+                self.emit_local_get(r64);
+                self.code
+                    .push(if matches!(op, BinOp::Shl) { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
+                IrTy::U64
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                if is_float_ty(lhs_ty) || is_float_ty(rhs_ty) {
+                    self.emit_local_get(lhs_l);
+                    self.emit_coerce(lhs_ty, &IrTy::F64);
+                    self.emit_local_get(rhs_l);
+                    self.emit_coerce(rhs_ty, &IrTy::F64);
+                    self.code.push(match op {
+                        BinOp::Eq => 0x61,
+                        BinOp::Ne => 0x62,
+                        BinOp::Lt => 0x63,
+                        BinOp::Gt => 0x64,
+                        BinOp::Le => 0x65,
+                        _ => 0x66,
+                    });
+                } else if is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty) {
+                    self.emit_local_get(lhs_l);
+                    self.emit_widen_to_i64(lhs_ty);
+                    self.emit_local_get(rhs_l);
+                    self.emit_widen_to_i64(rhs_ty);
+                    self.code.push(match op {
+                        BinOp::Eq => 0x51,
+                        BinOp::Ne => 0x52,
+                        BinOp::Lt => 0x53,
+                        BinOp::Gt => 0x55,
+                        BinOp::Le => 0x57,
+                        _ => 0x59,
+                    });
+                } else {
+                    self.emit_local_get(lhs_l);
+                    self.emit_widen_to_i64(lhs_ty);
+                    self.emit_local_get(rhs_l);
+                    self.emit_widen_to_i64(rhs_ty);
+                    self.code.push(match op {
+                        BinOp::Eq => 0x51,
+                        BinOp::Ne => 0x52,
+                        BinOp::Lt => 0x54,
+                        BinOp::Gt => 0x56,
+                        BinOp::Le => 0x58,
+                        _ => 0x5A,
+                    });
+                }
+                IrTy::Bool
+            }
+            BinOp::And | BinOp::Or => IrTy::Bool,
+        }
+    }
+
+    fn resolve_field_path(&self, base_ty: &IrTy, fields: &[String]) -> (IrTy, u32, IrTy) {
+        let mut cur_ty = unwrap_ref_ty(base_ty);
+        let mut off = 0u32;
+        for f in fields {
+            match cur_ty {
+                IrTy::Named(ref sn) => {
+                    if let Some(st) = self.mod_ctx.structs.get(sn.as_str())
+                        && let Some(fd) = st.fields.iter().find(|fd| fd.name == *f)
+                    {
+                        off = off.saturating_add(u32::try_from(fd.offset).unwrap_or(0));
+                        cur_ty = fd.ty.clone();
+                        continue;
+                    }
+                }
+                IrTy::Option(_) if f == "is_some" => {
+                    cur_ty = IrTy::Bool;
+                    continue;
+                }
+                IrTy::Result(_, _) if f == "is_ok" => {
+                    cur_ty = IrTy::Bool;
+                    continue;
+                }
+                _ => {}
+            }
+            break;
+        }
+        (unwrap_ref_ty(base_ty), off, cur_ty)
+    }
+
+    fn lower_expr(&mut self, expr: &Expr) -> IrTy {
+        self.lower_expr_expected(expr, None)
+    }
+
+    fn lower_expr_expected(&mut self, expr: &Expr, expected_ty: Option<&IrTy>) -> IrTy {
+        match expr {
+            Expr::Int(n, _) => {
+                if let Some(exp) = expected_ty
+                    && self.mod_ctx.val_type(exp) == Some(ValType::I32)
+                    && !self.mod_ctx.is_composite(exp)
+                {
+                    self.emit_i32_const((*n as u32) as i32);
+                    exp.clone()
+                } else {
+                    self.emit_i64_const(*n as i64);
+                    IrTy::U64
+                }
+            }
+            Expr::Bool(b, _) => {
+                self.emit_i32_const(if *b { 1 } else { 0 });
+                IrTy::Bool
+            }
+            Expr::Str(s, _) => {
+                let (off, len) = self.mod_ctx.intern_str(s);
+                let addr = self.alloc_stack_addr(&IrTy::Str);
+                self.emit_local_get(addr);
+                self.emit_i32_const(0);
+                self.code.push(0x36);
+                write_uleb128(&mut self.code, 0);
+                write_uleb128(&mut self.code, 0);
+                self.emit_local_get(addr);
+                self.emit_i32_const(off as i32);
+                self.code.push(0x36);
+                write_uleb128(&mut self.code, 0);
+                write_uleb128(&mut self.code, 4);
+                self.emit_local_get(addr);
+                self.emit_i32_const(len as i32);
+                self.code.push(0x36);
+                write_uleb128(&mut self.code, 0);
+                write_uleb128(&mut self.code, 8);
+                self.emit_local_get(addr);
+                self.emit_i32_const(0);
+                self.code.push(0x36);
+                write_uleb128(&mut self.code, 0);
+                write_uleb128(&mut self.code, 12);
+                self.emit_local_get(addr);
+                IrTy::Str
+            }
+            Expr::Ident(name, _) => {
+                if name == "None" {
+                    let opt_ty = expected_ty
+                        .filter(|e| matches!(e, IrTy::Option(_)))
+                        .cloned()
+                        .unwrap_or_else(|| IrTy::Option(Box::new(IrTy::U64)));
+                    let addr = self.alloc_stack_addr(&opt_ty);
+                    let (sz, _) = self.mod_ctx.layout_of(&opt_ty);
+                    self.emit_memzero(addr, sz);
+                    self.emit_local_get(addr);
+                    return opt_ty;
+                }
+                if let Some(b) = self.lookup(name) {
+                    if let IrTy::Ref { inner, .. } = &b.ty {
+                        let inner_ty = inner.as_ref().clone();
+                        if matches!(expected_ty, Some(IrTy::Ref { .. })) {
+                            self.emit_local_get(b.local_idx);
+                            return b.ty;
+                        }
+                        if self.mod_ctx.is_composite(&inner_ty) {
+                            self.emit_local_get(b.local_idx);
+                        } else {
+                            self.emit_local_get(b.local_idx);
+                            self.emit_load(&inner_ty, 0);
+                        }
+                        return inner_ty;
+                    }
+                    self.emit_local_get(b.local_idx);
+                    return b.ty;
+                }
+                if let Some(c) = self.mod_ctx.consts.get(name.as_str()).copied() {
+                    let c_ty = c.ty.clone();
+                    let val_expr = c.value.clone();
+                    let got = self.lower_expr_expected(&val_expr, Some(&c_ty));
+                    self.emit_coerce(&got, &c_ty);
+                    return c_ty;
+                }
+                if let Some((en, tag)) = self.mod_ctx.tagged_variants.get(name.as_str()).copied() {
+                    let en_ty = IrTy::Named(en.name.clone());
+                    let addr = self.alloc_stack_addr(&en_ty);
+                    self.emit_memzero(addr, en.size);
+                    self.emit_local_get(addr);
+                    self.emit_i32_const(tag as i32);
+                    self.code.push(0x36); // i32.store tag
+                    write_uleb128(&mut self.code, 0);
+                    write_uleb128(&mut self.code, 0);
+                    self.emit_local_get(addr);
+                    return en_ty;
+                }
+                if let Some(&tag) = self.mod_ctx.unit_variant_tags.get(name.as_str()) {
+                    self.emit_i32_const(tag as i32);
+                    return IrTy::U32;
+                }
+                self.emit_i64_const(0);
+                IrTy::U64
+            }
+            Expr::Bin { op, lhs, rhs, .. } => match op {
+                BinOp::And => {
+                    let lty = self.lower_expr(lhs);
+                    self.emit_coerce(&lty, &IrTy::Bool);
+                    self.code.push(0x04); // if i32
+                    self.code.push(ValType::I32.byte());
+                    self.label_depth += 1;
+                    let rty = self.lower_expr(rhs);
+                    self.emit_coerce(&rty, &IrTy::Bool);
+                    self.code.push(0x05); // else
+                    self.emit_i32_const(0);
+                    self.code.push(0x0B); // end
+                    self.label_depth -= 1;
+                    IrTy::Bool
+                }
+                BinOp::Or => {
+                    let lty = self.lower_expr(lhs);
+                    self.emit_coerce(&lty, &IrTy::Bool);
+                    self.code.push(0x04); // if i32
+                    self.code.push(ValType::I32.byte());
+                    self.label_depth += 1;
+                    self.emit_i32_const(1);
+                    self.code.push(0x05); // else
+                    let rty = self.lower_expr(rhs);
+                    self.emit_coerce(&rty, &IrTy::Bool);
+                    self.code.push(0x0B); // end
+                    self.label_depth -= 1;
+                    IrTy::Bool
+                }
+                _ => {
+                    let lty = self.lower_expr(lhs);
+                    let rty = self.lower_expr(rhs);
+                    self.emit_binop_values(*op, &lty, &rty)
+                }
+            },
+            Expr::Unary { op, expr, .. } => match op {
+                UnOp::Not => {
+                    let ty = self.lower_expr(expr);
+                    if self.mod_ctx.val_type(&ty) == Some(ValType::I64) {
+                        self.code.push(0x50); // i64.eqz
+                    } else {
+                        self.code.push(0x45); // i32.eqz
+                    }
+                    IrTy::Bool
+                }
+                UnOp::BitNot => {
+                    let ty = self.lower_expr(expr);
+                    self.emit_widen_to_i64(&ty);
+                    self.emit_i64_const(-1);
+                    self.code.push(0x85); // i64.xor
+                    IrTy::U64
+                }
+                UnOp::Neg => {
+                    let ty = self.lower_expr(expr);
+                    if matches!(ty, IrTy::F64) {
+                        self.code.push(0x9A); // f64.neg
+                        IrTy::F64
+                    } else if matches!(ty, IrTy::F32) {
+                        self.code.push(0x8C); // f32.neg
+                        IrTy::F32
+                    } else {
+                        let tmp = self.alloc_local(ValType::I64);
+                        self.emit_widen_to_i64(&ty);
+                        self.emit_local_set(tmp);
+                        self.emit_i64_const(0);
+                        self.emit_local_get(tmp);
+                        self.code.push(0x7D); // i64.sub
+                        IrTy::I64
+                    }
+                }
+            },
+            Expr::Borrow { is_mut, target, .. } => {
+                if let Expr::Ident(vname, _) = target.as_ref()
+                    && let Some(b) = self.lookup(vname)
+                    && (self.mod_ctx.is_composite(&b.ty) || matches!(b.ty, IrTy::Ref { .. }))
+                {
+                    self.emit_local_get(b.local_idx);
+                    return IrTy::Ref {
+                        is_mut: *is_mut,
+                        inner: Box::new(unwrap_ref_ty(&b.ty)),
+                    };
+                }
+                let ty = self.lower_expr(target);
+                let addr = self.alloc_stack_addr(&ty);
+                if self.mod_ctx.is_composite(&ty) {
+                    let src_l = self.alloc_local(ValType::I32);
+                    self.emit_local_set(src_l);
+                    let (sz, _) = self.mod_ctx.layout_of(&ty);
+                    self.emit_memcpy(addr, src_l, sz);
+                } else {
+                    let vt = self.mod_ctx.val_type(&ty).unwrap_or(ValType::I64);
+                    let tmp = self.alloc_local(vt);
+                    self.emit_local_set(tmp);
+                    self.emit_local_get(addr);
+                    self.emit_local_get(tmp);
+                    self.emit_store(&ty, 0);
+                }
+                self.emit_local_get(addr);
+                IrTy::Ref {
+                    is_mut: *is_mut,
+                    inner: Box::new(ty),
+                }
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let st_ty = IrTy::Named(name.clone());
+                let Some(st) = self.mod_ctx.structs.get(name.as_str()).copied() else {
+                    for (_, fv) in fields {
+                        let t = self.lower_expr(fv);
+                        if !matches!(t, IrTy::Unit) {
+                            self.code.push(0x1A);
+                        }
+                    }
+                    self.emit_i32_const(0);
+                    return st_ty;
+                };
+                let addr = self.alloc_stack_addr(&st_ty);
+                self.emit_memzero(addr, st.size);
+                for (fname, fval) in fields {
+                    if let Some(fd) = st.fields.iter().find(|d| d.name == *fname) {
+                        let fty = fd.ty.clone();
+                        let foff = u32::try_from(fd.offset).unwrap_or(0);
+                        if self.mod_ctx.is_composite(&fty) {
+                            let _ = self.lower_expr_expected(fval, Some(&fty));
+                            let src_l = self.alloc_local(ValType::I32);
+                            self.emit_local_set(src_l);
+                            let dst_l = self.alloc_local(ValType::I32);
+                            self.emit_local_get(addr);
+                            if foff > 0 {
+                                self.emit_i32_const(foff as i32);
+                                self.code.push(0x6A);
+                            }
+                            self.emit_local_set(dst_l);
+                            let (sz, _) = self.mod_ctx.layout_of(&fty);
+                            self.emit_memcpy(dst_l, src_l, sz);
+                        } else {
+                            self.emit_local_get(addr);
+                            let vty = self.lower_expr_expected(fval, Some(&fty));
+                            self.emit_coerce(&vty, &fty);
+                            self.emit_store(&fty, foff);
+                        }
+                    }
+                }
+                self.emit_local_get(addr);
+                st_ty
+            }
+            Expr::ArrayLit(elems, _) => {
+                let elem_ty = match expected_ty {
+                    Some(IrTy::Array(inner, _)) => inner.as_ref().clone(),
+                    _ => elems.first().map_or(IrTy::U64, |e| self.infer_expr_ty(e)),
+                };
+                let arr_ty = IrTy::Array(Box::new(elem_ty.clone()), elems.len());
+                let (arr_sz, _) = self.mod_ctx.layout_of(&arr_ty);
+                let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                let addr = self.alloc_stack_addr(&arr_ty);
+                self.emit_memzero(addr, arr_sz);
+                for (i, e) in elems.iter().enumerate() {
+                    let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                    if self.mod_ctx.is_composite(&elem_ty) {
+                        let _ = self.lower_expr_expected(e, Some(&elem_ty));
+                        let src_l = self.alloc_local(ValType::I32);
+                        self.emit_local_set(src_l);
+                        let dst_l = self.alloc_local(ValType::I32);
+                        self.emit_local_get(addr);
+                        if off > 0 {
+                            self.emit_i32_const(off as i32);
+                            self.code.push(0x6A);
+                        }
+                        self.emit_local_set(dst_l);
+                        self.emit_memcpy(dst_l, src_l, elem_sz);
+                    } else {
+                        self.emit_local_get(addr);
+                        let vty = self.lower_expr_expected(e, Some(&elem_ty));
+                        self.emit_coerce(&vty, &elem_ty);
+                        self.emit_store(&elem_ty, off);
+                    }
+                }
+                self.emit_local_get(addr);
+                arr_ty
+            }
+            Expr::ArrayRepeat { value, len, .. } => {
+                let elem_ty = match expected_ty {
+                    Some(IrTy::Array(inner, _)) => inner.as_ref().clone(),
+                    _ => self.infer_expr_ty(value),
+                };
+                let arr_ty = IrTy::Array(Box::new(elem_ty.clone()), *len);
+                let (arr_sz, _) = self.mod_ctx.layout_of(&arr_ty);
+                let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                let addr = self.alloc_stack_addr(&arr_ty);
+                self.emit_memzero(addr, arr_sz);
+                let vty = self.lower_expr_expected(value, Some(&elem_ty));
+                if self.mod_ctx.is_composite(&elem_ty) {
+                    let src_l = self.alloc_local(ValType::I32);
+                    self.emit_local_set(src_l);
+                    for i in 0..*len {
+                        let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                        let dst_l = self.alloc_local(ValType::I32);
+                        self.emit_local_get(addr);
+                        if off > 0 {
+                            self.emit_i32_const(off as i32);
+                            self.code.push(0x6A);
+                        }
+                        self.emit_local_set(dst_l);
+                        self.emit_memcpy(dst_l, src_l, elem_sz);
+                    }
+                } else {
+                    self.emit_coerce(&vty, &elem_ty);
+                    let vt = self.mod_ctx.val_type(&elem_ty).unwrap_or(ValType::I64);
+                    let val_l = self.alloc_local(vt);
+                    self.emit_local_set(val_l);
+                    for i in 0..*len {
+                        let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                        self.emit_local_get(addr);
+                        self.emit_local_get(val_l);
+                        self.emit_store(&elem_ty, off);
+                    }
+                }
+                self.emit_local_get(addr);
+                arr_ty
+            }
+            Expr::Field { target, name, .. } => {
+                let tgt_ty = self.lower_expr(target);
+                let mut base_ty = tgt_ty;
+                while let IrTy::Ref { inner, .. } = base_ty {
+                    base_ty = *inner;
+                }
+                match base_ty {
+                    IrTy::Named(sn) => {
+                        if let Some(st) = self.mod_ctx.structs.get(sn.as_str())
+                            && let Some(fd) = st.fields.iter().find(|d| d.name == *name)
+                        {
+                            let foff = u32::try_from(fd.offset).unwrap_or(0);
+                            let fty = fd.ty.clone();
+                            self.emit_load(&fty, foff);
+                            return fty;
+                        }
+                        self.emit_load(&IrTy::U64, 0);
+                        IrTy::U64
+                    }
+                    IrTy::Option(_) if name == "is_some" => {
+                        self.emit_load(&IrTy::Bool, 0);
+                        IrTy::Bool
+                    }
+                    IrTy::Result(_, _) if name == "is_ok" => {
+                        self.emit_load(&IrTy::Bool, 0);
+                        IrTy::Bool
+                    }
+                    _ => {
+                        self.code.push(0x1A);
+                        self.emit_i64_const(0);
+                        IrTy::U64
+                    }
+                }
+            }
+            Expr::Index { target, index, .. } => {
+                let tgt_ty = self.lower_expr(target);
+                let base_ty = unwrap_ref_ty(&tgt_ty);
+                let (elem_ty, arr_len) = match base_ty {
+                    IrTy::Array(inner, alen) => (*inner, alen),
+                    _ => (IrTy::U8, 0),
+                };
+                let ptr_l = self.alloc_local(ValType::I32);
+                self.emit_local_set(ptr_l);
+                let idx_ty = self.lower_expr(index);
+                self.emit_widen_to_i64(&idx_ty);
+                let idx_l = self.alloc_local(ValType::I64);
+                self.emit_local_set(idx_l);
+                self.emit_bounds_check(idx_l, arr_len);
+                let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                self.emit_local_get(ptr_l);
+                self.emit_local_get(idx_l);
+                self.code.push(0xA7); // i32.wrap_i64
+                if elem_sz != 1 {
+                    self.emit_i32_const(elem_sz as i32);
+                    self.code.push(0x6C); // i32.mul
+                }
+                self.code.push(0x6A); // i32.add
+                self.emit_load(&elem_ty, 0);
+                elem_ty
+            }
+            Expr::Call { callee, args, .. } => self.lower_call(callee, args, expected_ty),
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let rty = self.lower_expr(receiver);
+                match (rty, method.as_str()) {
+                    (IrTy::Handle(_), "index") => {
+                        self.code.push(0xA7); // i32.wrap_i64
+                        IrTy::U32
+                    }
+                    (IrTy::Handle(_), "generation") => {
+                        self.emit_i64_const(32);
+                        self.code.push(0x88); // i64.shr_u
+                        self.code.push(0xA7); // i32.wrap_i64
+                        IrTy::U32
+                    }
+                    (IrTy::Handle(_), "is_valid") => {
+                        self.emit_i64_const(32);
+                        self.code.push(0x88); // i64.shr_u
+                        self.emit_i64_const(0);
+                        self.code.push(0x52); // i64.ne
+                        IrTy::Bool
+                    }
+                    (IrTy::Array(_, len), "len") => {
+                        self.code.push(0x1A); // drop ptr
+                        self.emit_i64_const(len as i64);
+                        IrTy::U64
+                    }
+                    _ => {
+                        self.code.push(0x1A);
+                        for a in args {
+                            let t = self.lower_expr(a);
+                            if !matches!(t, IrTy::Unit) {
+                                self.code.push(0x1A);
+                            }
+                        }
+                        self.emit_i64_const(0);
+                        IrTy::U64
+                    }
+                }
+            }
+            Expr::Try(inner, _) => {
+                let ity = self.lower_expr(inner);
+                match ity {
+                    IrTy::Option(ok_ty) => {
+                        let ptr_l = self.alloc_local(ValType::I32);
+                        self.emit_local_set(ptr_l);
+                        self.emit_local_get(ptr_l);
+                        self.emit_load(&IrTy::Bool, 0);
+                        self.code.push(0x45); // i32.eqz
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        self.label_depth += 1;
+                        if matches!(self.ret_ty, IrTy::Option(_)) {
+                            let ret_t = self.ret_ty.clone();
+                            let err_addr = self.alloc_stack_addr(&ret_t);
+                            let (sz, _) = self.mod_ctx.layout_of(&ret_t);
+                            self.emit_memzero(err_addr, sz);
+                            self.emit_local_get(err_addr);
+                            self.emit_return_from_stack(&ret_t);
+                        } else {
+                            self.code.push(0x00); // unreachable
+                        }
+                        self.code.push(0x0B); // end
+                        self.label_depth -= 1;
+                        if matches!(ok_ty.as_ref(), IrTy::Unit) {
+                            IrTy::Unit
+                        } else {
+                            let (_, align) = self.mod_ctx.layout_of(&ok_ty);
+                            let voff = u32::try_from(align_up(1, align)).unwrap_or(1);
+                            self.emit_local_get(ptr_l);
+                            self.emit_load(&ok_ty, voff);
+                            (*ok_ty).clone()
+                        }
+                    }
+                    IrTy::Result(ok_ty, err_ty) => {
+                        let ptr_l = self.alloc_local(ValType::I32);
+                        self.emit_local_set(ptr_l);
+                        let (_, oal) = self.mod_ctx.layout_of(&ok_ty);
+                        let (_, eal) = self.mod_ctx.layout_of(&err_ty);
+                        let u_align = oal.max(eal).max(1);
+                        let data_off = u32::try_from(align_up(1, u_align)).unwrap_or(1);
+                        self.emit_local_get(ptr_l);
+                        self.emit_load(&IrTy::Bool, 0);
+                        self.code.push(0x45); // i32.eqz
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        self.label_depth += 1;
+                        if let IrTy::Result(_, ret_err) = self.ret_ty.clone() {
+                            let ret_t = self.ret_ty.clone();
+                            let err_addr = self.alloc_stack_addr(&ret_t);
+                            let (sz, _) = self.mod_ctx.layout_of(&ret_t);
+                            self.emit_memzero(err_addr, sz);
+                            if !matches!(err_ty.as_ref(), IrTy::Unit)
+                                && !matches!(ret_err.as_ref(), IrTy::Unit)
+                            {
+                                let (_, roal) = match &ret_t {
+                                    IrTy::Result(ro, _) => self.mod_ctx.layout_of(ro),
+                                    _ => (0, 1),
+                                };
+                                let (_, real) = self.mod_ctx.layout_of(&ret_err);
+                                let r_off =
+                                    u32::try_from(align_up(1, roal.max(real).max(1))).unwrap_or(1);
+                                self.emit_local_get(err_addr);
+                                self.emit_local_get(ptr_l);
+                                self.emit_load(&err_ty, data_off);
+                                self.emit_coerce(&err_ty, &ret_err);
+                                self.emit_store(&ret_err, r_off);
+                            }
+                            self.emit_local_get(err_addr);
+                            self.emit_return_from_stack(&ret_t);
+                        } else {
+                            self.code.push(0x00); // unreachable
+                        }
+                        self.code.push(0x0B); // end
+                        self.label_depth -= 1;
+                        if matches!(ok_ty.as_ref(), IrTy::Unit) {
+                            IrTy::Unit
+                        } else {
+                            self.emit_local_get(ptr_l);
+                            self.emit_load(&ok_ty, data_off);
+                            (*ok_ty).clone()
+                        }
+                    }
+                    other => {
+                        self.errors.push(Diagnostic {
+                            code: "WASM_BAD_TRY".to_owned(),
+                            file: self.file_path.to_owned(),
+                            span: Span::single(1, 1),
+                            fn_name: self.fn_name.to_owned(),
+                            message: format!(
+                                "Cannot apply '?' to type {other:?} in wasm32 backend."
+                            ),
+                            fix_kind: FixKind::Mechanical,
+                            delta: String::new(),
+                        });
+                        IrTy::U64
+                    }
+                }
+            }
+            Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let res_ty = expected_ty
+                    .filter(|e| !matches!(e, IrTy::Unit))
+                    .cloned()
+                    .unwrap_or_else(|| self.infer_expr_ty(expr));
+                let has_val = !matches!(res_ty, IrTy::Unit) && !else_body.is_empty();
+                let res_vt = if has_val {
+                    self.mod_ctx.val_type(&res_ty)
+                } else {
+                    None
+                };
+                let cty = self.lower_expr(cond);
+                self.emit_coerce(&cty, &IrTy::Bool);
+                self.code.push(0x04); // if
+                self.code.push(res_vt.map_or(0x40, ValType::byte));
+                self.label_depth += 1;
+                self.scopes.push(BTreeMap::new());
+                let t_got = self.lower_stmts(
+                    then_body,
+                    has_val,
+                    if has_val { Some(&res_ty) } else { None },
+                );
+                self.scopes.pop();
+                if has_val {
+                    if let Some(got) = t_got {
+                        self.emit_coerce(&got, &res_ty);
+                    } else {
+                        self.emit_zero_value(&res_ty);
+                    }
+                }
+                if !else_body.is_empty() {
+                    self.code.push(0x05); // else
+                    self.scopes.push(BTreeMap::new());
+                    let e_got = self.lower_stmts(
+                        else_body,
+                        has_val,
+                        if has_val { Some(&res_ty) } else { None },
+                    );
+                    self.scopes.pop();
+                    if has_val {
+                        if let Some(got) = e_got {
+                            self.emit_coerce(&got, &res_ty);
+                        } else {
+                            self.emit_zero_value(&res_ty);
+                        }
+                    }
+                }
+                self.code.push(0x0B); // end
+                self.label_depth -= 1;
+                if has_val { res_ty } else { IrTy::Unit }
+            }
+            Expr::Loop { body, .. } => {
+                self.code.push(0x02); // block void
+                self.code.push(0x40);
+                self.code.push(0x03); // loop void
+                self.code.push(0x40);
+                let outer_depth = self.label_depth;
+                self.label_depth += 2;
+                self.loop_stack.push(LoopFrame {
+                    break_depth: outer_depth,
+                    continue_depth: outer_depth + 1,
+                });
+                self.scopes.push(BTreeMap::new());
+                let _ = self.lower_stmts(body, false, None);
+                self.scopes.pop();
+                self.emit_br(0);
+                self.loop_stack.pop();
+                self.label_depth -= 2;
+                self.code.push(0x0B);
+                self.code.push(0x0B);
+                IrTy::Unit
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                let s_ty = self.lower_expr(scrutinee);
+                let res_ty = expected_ty
+                    .filter(|e| !matches!(e, IrTy::Unit))
+                    .cloned()
+                    .unwrap_or_else(|| self.infer_expr_ty(expr));
+                let has_val = !matches!(res_ty, IrTy::Unit);
+                let res_l = if has_val {
+                    let vt = self.mod_ctx.val_type(&res_ty).unwrap_or(ValType::I64);
+                    let l = self.alloc_local(vt);
+                    self.emit_zero_value(&res_ty);
+                    self.emit_local_set(l);
+                    Some(l)
+                } else {
+                    None
+                };
+
+                // Keep scrutinee in a local.
+                let s_vt = self.mod_ctx.val_type(&s_ty).unwrap_or(ValType::I32);
+                let s_l = self.alloc_local(s_vt);
+                self.emit_local_set(s_l);
+
+                // Extract tag local (i64) for uniform matching.
+                let tag_l = self.alloc_local(ValType::I64);
+                match &s_ty {
+                    IrTy::Option(_) | IrTy::Result(_, _) => {
+                        self.emit_local_get(s_l);
+                        self.emit_load(&IrTy::Bool, 0);
+                        self.code.push(0xAD); // i64.extend_i32_u
+                    }
+                    IrTy::Named(en_name)
+                        if self.mod_ctx.tagged_enums.contains_key(en_name.as_str()) =>
+                    {
+                        self.emit_local_get(s_l);
+                        self.emit_load(&IrTy::U32, 0);
+                        self.code.push(0xAD); // i64.extend_i32_u
+                    }
+                    _ => {
+                        self.emit_local_get(s_l);
+                        self.emit_widen_to_i64(&s_ty);
+                    }
+                }
+                self.emit_local_set(tag_l);
+
+                // Emit chained if/else-if over arms inside one exit block.
+                self.code.push(0x02); // block void ($done)
+                self.code.push(0x40);
+                let done_depth = self.label_depth;
+                self.label_depth += 1;
+
+                for arm in arms {
+                    let is_wild = arm.pat == "_";
+                    if !is_wild {
+                        let pat_val = match &s_ty {
+                            IrTy::Option(_) if arm.pat == "Some" => Some(1i64),
+                            IrTy::Option(_) if arm.pat == "None" => Some(0i64),
+                            IrTy::Result(_, _) if arm.pat == "Ok" => Some(1i64),
+                            IrTy::Result(_, _) if arm.pat == "Err" => Some(0i64),
+                            IrTy::Named(en_name) => self
+                                .mod_ctx
+                                .enums
+                                .get(en_name.as_str())
+                                .and_then(|en| en.variants.iter().position(|v| v.name == arm.pat))
+                                .map(|i| i as i64),
+                            _ if arm.pat == "true" => Some(1i64),
+                            _ if arm.pat == "false" => Some(0i64),
+                            _ => arm.pat.parse::<i64>().ok(),
+                        };
+                        let Some(pv) = pat_val else {
+                            continue;
+                        };
+                        self.emit_local_get(tag_l);
+                        self.emit_i64_const(pv);
+                        self.code.push(0x51); // i64.eq
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        self.label_depth += 1;
+                    }
+                    self.scopes.push(BTreeMap::new());
+                    if let Some(bname) = &arm.binding {
+                        match &s_ty {
+                            IrTy::Option(inner)
+                                if arm.pat == "Some" && !matches!(inner.as_ref(), IrTy::Unit) =>
+                            {
+                                let (_, al) = self.mod_ctx.layout_of(inner);
+                                let off = u32::try_from(align_up(1, al)).unwrap_or(1);
+                                self.emit_local_get(s_l);
+                                self.emit_load(inner, off);
+                                let vt = self.mod_ctx.val_type(inner).unwrap_or(ValType::I64);
+                                let bl = self.alloc_local(vt);
+                                self.emit_local_set(bl);
+                                self.bind_local(bname, bl, inner.as_ref().clone());
+                            }
+                            IrTy::Result(ok, err) if matches!(arm.pat.as_str(), "Ok" | "Err") => {
+                                let fty = if arm.pat == "Ok" {
+                                    ok.as_ref()
+                                } else {
+                                    err.as_ref()
+                                };
+                                if !matches!(fty, IrTy::Unit) {
+                                    let (_, oal) = self.mod_ctx.layout_of(ok);
+                                    let (_, eal) = self.mod_ctx.layout_of(err);
+                                    let off = u32::try_from(align_up(1, oal.max(eal).max(1)))
+                                        .unwrap_or(1);
+                                    self.emit_local_get(s_l);
+                                    self.emit_load(fty, off);
+                                    let vt = self.mod_ctx.val_type(fty).unwrap_or(ValType::I64);
+                                    let bl = self.alloc_local(vt);
+                                    self.emit_local_set(bl);
+                                    self.bind_local(bname, bl, fty.clone());
+                                }
+                            }
+                            IrTy::Named(en_name) => {
+                                if let Some(en) =
+                                    self.mod_ctx.tagged_enums.get(en_name.as_str()).copied()
+                                    && let Some(var) =
+                                        en.variants.iter().find(|v| v.name == arm.pat)
+                                    && let Some(pty) = var.payload.clone()
+                                    && !matches!(pty, IrTy::Unit)
+                                {
+                                    let off = u32::try_from(en.data_offset).unwrap_or(4);
+                                    self.emit_local_get(s_l);
+                                    self.emit_load(&pty, off);
+                                    let vt = self.mod_ctx.val_type(&pty).unwrap_or(ValType::I64);
+                                    let bl = self.alloc_local(vt);
+                                    self.emit_local_set(bl);
+                                    self.bind_local(bname, bl, pty);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let aty = self
+                        .lower_expr_expected(&arm.expr, if has_val { Some(&res_ty) } else { None });
+                    self.scopes.pop();
+                    if let Some(rl) = res_l {
+                        if !matches!(aty, IrTy::Unit) {
+                            self.emit_coerce(&aty, &res_ty);
+                            self.emit_local_set(rl);
+                        }
+                    } else if !matches!(aty, IrTy::Unit) {
+                        self.code.push(0x1A);
+                    }
+                    let rel = self.label_depth - 1 - done_depth;
+                    self.emit_br(rel);
+                    if !is_wild {
+                        self.code.push(0x0B); // end if
+                        self.label_depth -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                self.code.push(0x0B); // end block
+                self.label_depth -= 1;
+                if let Some(rl) = res_l {
+                    self.emit_local_get(rl);
+                    res_ty
+                } else {
+                    IrTy::Unit
+                }
+            }
+        }
+    }
+
+    fn lower_call(&mut self, callee: &str, args: &[Expr], expected_ty: Option<&IrTy>) -> IrTy {
+        if (callee == "handle_new" || callee == "Handle::new") && args.len() == 2 {
+            let it = self.lower_expr(&args[0]);
+            self.emit_coerce(&it, &IrTy::U32);
+            self.code.push(0xAD); // i64.extend_i32_u
+            let idx_l = self.alloc_local(ValType::I64);
+            self.emit_local_set(idx_l);
+            let gt = self.lower_expr(&args[1]);
+            self.emit_coerce(&gt, &IrTy::U32);
+            self.code.push(0xAD); // i64.extend_i32_u
+            self.emit_i64_const(32);
+            self.code.push(0x86); // i64.shl
+            self.emit_local_get(idx_l);
+            self.code.push(0x84); // i64.or
+            return match expected_ty {
+                Some(IrTy::Handle(inner)) => IrTy::Handle(inner.clone()),
+                _ => IrTy::Handle(Box::new(IrTy::U64)),
+            };
+        }
+        if callee == "ct_eq" && args.len() == 2 {
+            let t0 = self.lower_expr(&args[0]);
+            self.emit_widen_to_i64(&t0);
+            let l0 = self.alloc_local(ValType::I64);
+            self.emit_local_set(l0);
+            let t1 = self.lower_expr(&args[1]);
+            self.emit_widen_to_i64(&t1);
+            let l1 = self.alloc_local(ValType::I64);
+            self.emit_local_set(l1);
+            self.emit_local_get(l0);
+            self.emit_local_get(l1);
+            if let Some(&idx) = self.mod_ctx.fn_indices.get("srx_sn_ct_eq") {
+                self.emit_call(idx);
+            } else {
+                self.code.push(0x51); // i64.eq fallback unreachable in practice
+            }
+            return IrTy::Bool;
+        }
+        if callee == "Some" && args.len() == 1 {
+            let inner_exp = match expected_ty {
+                Some(IrTy::Option(t)) => Some(t.as_ref().clone()),
+                _ => None,
+            };
+            let vty = self.lower_expr_expected(&args[0], inner_exp.as_ref());
+            let opt_inner = inner_exp.unwrap_or_else(|| vty.clone());
+            let opt_ty = IrTy::Option(Box::new(opt_inner.clone()));
+            let (sz, _) = self.mod_ctx.layout_of(&opt_ty);
+            let addr = self.alloc_stack_addr(&opt_ty);
+            if !matches!(opt_inner, IrTy::Unit) {
+                let (_, al) = self.mod_ctx.layout_of(&opt_inner);
+                let voff = u32::try_from(align_up(1, al)).unwrap_or(1);
+                if self.mod_ctx.is_composite(&opt_inner) {
+                    let src_l = self.alloc_local(ValType::I32);
+                    self.emit_local_set(src_l);
+                    self.emit_memzero(addr, sz);
+                    let dst_l = self.alloc_local(ValType::I32);
+                    self.emit_local_get(addr);
+                    self.emit_i32_const(voff as i32);
+                    self.code.push(0x6A);
+                    self.emit_local_set(dst_l);
+                    let (isz, _) = self.mod_ctx.layout_of(&opt_inner);
+                    self.emit_memcpy(dst_l, src_l, isz);
+                } else {
+                    self.emit_coerce(&vty, &opt_inner);
+                    let vt = self.mod_ctx.val_type(&opt_inner).unwrap_or(ValType::I64);
+                    let val_l = self.alloc_local(vt);
+                    self.emit_local_set(val_l);
+                    self.emit_memzero(addr, sz);
+                    self.emit_local_get(addr);
+                    self.emit_local_get(val_l);
+                    self.emit_store(&opt_inner, voff);
+                }
+            } else {
+                self.emit_memzero(addr, sz);
+            }
+            self.emit_local_get(addr);
+            self.emit_i32_const(1);
+            self.emit_store(&IrTy::Bool, 0);
+            self.emit_local_get(addr);
+            return opt_ty;
+        }
+        if (callee == "Ok" || callee == "Err") && args.len() == 1 {
+            let is_ok = callee == "Ok";
+            let (ok_ty, err_ty) = match expected_ty {
+                Some(IrTy::Result(ok, err)) => (ok.as_ref().clone(), err.as_ref().clone()),
+                _ if is_ok => (self.infer_expr_ty(&args[0]), IrTy::U32),
+                _ => (IrTy::U64, self.infer_expr_ty(&args[0])),
+            };
+            let res_ty = IrTy::Result(Box::new(ok_ty.clone()), Box::new(err_ty.clone()));
+            let payload_ty = if is_ok { &ok_ty } else { &err_ty };
+            let (sz, _) = self.mod_ctx.layout_of(&res_ty);
+            let (_, oal) = self.mod_ctx.layout_of(&ok_ty);
+            let (_, eal) = self.mod_ctx.layout_of(&err_ty);
+            let voff = u32::try_from(align_up(1, oal.max(eal).max(1))).unwrap_or(1);
+            let addr = self.alloc_stack_addr(&res_ty);
+            let vty = self.lower_expr_expected(&args[0], Some(payload_ty));
+            if !matches!(payload_ty, IrTy::Unit) {
+                if self.mod_ctx.is_composite(payload_ty) {
+                    let src_l = self.alloc_local(ValType::I32);
+                    self.emit_local_set(src_l);
+                    self.emit_memzero(addr, sz);
+                    let dst_l = self.alloc_local(ValType::I32);
+                    self.emit_local_get(addr);
+                    self.emit_i32_const(voff as i32);
+                    self.code.push(0x6A);
+                    self.emit_local_set(dst_l);
+                    let (psz, _) = self.mod_ctx.layout_of(payload_ty);
+                    self.emit_memcpy(dst_l, src_l, psz);
+                } else {
+                    self.emit_coerce(&vty, payload_ty);
+                    let vt = self.mod_ctx.val_type(payload_ty).unwrap_or(ValType::I64);
+                    let val_l = self.alloc_local(vt);
+                    self.emit_local_set(val_l);
+                    self.emit_memzero(addr, sz);
+                    self.emit_local_get(addr);
+                    self.emit_local_get(val_l);
+                    self.emit_store(payload_ty, voff);
+                }
+            } else {
+                self.emit_memzero(addr, sz);
+            }
+            self.emit_local_get(addr);
+            self.emit_i32_const(if is_ok { 1 } else { 0 });
+            self.emit_store(&IrTy::Bool, 0);
+            self.emit_local_get(addr);
+            return res_ty;
+        }
+        if let Some((en, tag)) = self.mod_ctx.tagged_variants.get(callee).copied() {
+            let en_ty = IrTy::Named(en.name.clone());
+            let addr = self.alloc_stack_addr(&en_ty);
+            let pty_opt = en
+                .variants
+                .get(tag as usize)
+                .and_then(|v| v.payload.clone());
+            let doff = u32::try_from(en.data_offset).unwrap_or(4);
+            let esz = en.size;
+            if let Some(pty) = pty_opt
+                && !matches!(pty, IrTy::Unit)
+                && let Some(a0) = args.first()
+            {
+                let vty = self.lower_expr_expected(a0, Some(&pty));
+                if self.mod_ctx.is_composite(&pty) {
+                    let src_l = self.alloc_local(ValType::I32);
+                    self.emit_local_set(src_l);
+                    self.emit_memzero(addr, esz);
+                    let dst_l = self.alloc_local(ValType::I32);
+                    self.emit_local_get(addr);
+                    self.emit_i32_const(doff as i32);
+                    self.code.push(0x6A);
+                    self.emit_local_set(dst_l);
+                    let (psz, _) = self.mod_ctx.layout_of(&pty);
+                    self.emit_memcpy(dst_l, src_l, psz);
+                } else {
+                    self.emit_coerce(&vty, &pty);
+                    let vt = self.mod_ctx.val_type(&pty).unwrap_or(ValType::I64);
+                    let val_l = self.alloc_local(vt);
+                    self.emit_local_set(val_l);
+                    self.emit_memzero(addr, esz);
+                    self.emit_local_get(addr);
+                    self.emit_local_get(val_l);
+                    self.emit_store(&pty, doff);
+                }
+            } else {
+                self.emit_memzero(addr, esz);
+            }
+            self.emit_local_get(addr);
+            self.emit_i32_const(tag as i32);
+            self.emit_store(&IrTy::U32, 0);
+            self.emit_local_get(addr);
+            return en_ty;
+        }
+
+        let (param_tys, ret_ty) = if let Some(ex) = self.mod_ctx.externs.get(callee) {
+            (
+                ex.params.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                ex.ret_ty.clone(),
+            )
+        } else if let Some(f) = self.mod_ctx.functions.get(callee) {
+            (
+                f.params
+                    .iter()
+                    .map(|(_, t, _)| t.clone())
+                    .collect::<Vec<_>>(),
+                f.ret_ty.clone(),
+            )
+        } else {
+            self.errors.push(Diagnostic {
+                code: "WASM_UNKNOWN_CALLEE".to_owned(),
+                file: self.file_path.to_owned(),
+                span: Span::single(1, 1),
+                fn_name: self.fn_name.to_owned(),
+                message: format!("Unknown callee '{callee}' in wasm32 backend."),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            });
+            return IrTy::U64;
+        };
+
+        let sret_addr = if self.mod_ctx.fn_sret.contains(callee) {
+            let addr = self.alloc_stack_addr(&ret_ty);
+            self.emit_local_get(addr);
+            Some(addr)
+        } else {
+            None
+        };
+        for (i, a) in args.iter().enumerate() {
+            let pt = param_tys.get(i);
+            let got = self.lower_expr_expected(a, pt);
+            if let Some(target_t) = pt {
+                if matches!(target_t, IrTy::Unit) {
+                    if !matches!(got, IrTy::Unit) {
+                        self.code.push(0x1A);
+                    }
+                } else {
+                    self.emit_coerce(&got, target_t);
+                }
+            }
+        }
+        if let Some(&fn_idx) = self.mod_ctx.fn_indices.get(callee) {
+            self.emit_call(fn_idx);
+        }
+        if let Some(addr) = sret_addr {
+            self.emit_local_get(addr);
+        }
+        ret_ty
+    }
+}
+
+fn unwrap_ref_ty(ty: &IrTy) -> IrTy {
+    let mut cur = ty.clone();
+    while let IrTy::Ref { inner, .. } = cur {
+        cur = *inner;
+    }
+    cur
+}
+
+fn is_signed_int_ty(ty: &IrTy) -> bool {
+    matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
+}
+
+fn is_float_ty(ty: &IrTy) -> bool {
+    matches!(ty, IrTy::F32 | IrTy::F64)
+}
+
+fn unify_tys(a: IrTy, b: IrTy) -> IrTy {
+    if matches!(a, IrTy::Unit) { b } else { a }
+}
+
+fn lower_function<'a>(
+    f: &'a FnIr,
+    mod_ctx: &mut ModuleCtx<'a>,
+    file_path: &'a str,
+    errs: &mut Vec<Diagnostic>,
+) -> Vec<u8> {
+    let mut next_local = 0u32;
+    let mut scopes = vec![BTreeMap::new()];
+    let sret_local = if mod_ctx.is_composite(&f.ret_ty) {
+        let l = next_local;
+        next_local += 1;
+        Some(l)
+    } else {
+        None
+    };
+    for (pname, pty, _) in &f.params {
+        if mod_ctx.val_type(pty).is_some() {
+            let l = next_local;
+            next_local += 1;
+            scopes[0].insert(
+                pname.clone(),
+                LocalBinding {
+                    local_idx: l,
+                    ty: pty.clone(),
+                },
+            );
+        }
+    }
+
+    let ensures: Vec<&ContractIr> = if mod_ctx.contract_mode == ContractMode::Trap {
+        f.contracts
+            .iter()
+            .filter(|c| matches!(c.kind, ContractKind::Ensures))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut em = FnEmitter {
+        mod_ctx,
+        file_path,
+        fn_name: &f.name,
+        ret_ty: f.ret_ty.clone(),
+        sret_local,
+        sp_local: None,
+        orig_sp_local: None,
+        frame_size: 0,
+        next_local,
+        extra_locals: Vec::new(),
+        scopes,
+        label_depth: 0,
+        loop_stack: Vec::new(),
+        ensures,
+        code: Vec::new(),
+        errors: Vec::new(),
+    };
+
+    // Emit requires checks at function entry (host-only --contracts=trap).
+    let orig_sp_local = em.alloc_local(ValType::I32);
+    em.orig_sp_local = Some(orig_sp_local);
+    em.emit_requires_checks(&f.contracts);
+
+    let ends_with_return = matches!(f.body.last(), Some(Stmt::Return { .. }));
+    let need_val = !matches!(f.ret_ty, IrTy::Unit);
+    let exp = if need_val {
+        Some(f.ret_ty.clone())
+    } else {
+        None
+    };
+    let tail = em.lower_stmts(&f.body, need_val, exp.as_ref());
+    if !ends_with_return {
+        if need_val {
+            let got = if let Some(t) = tail {
+                t
+            } else {
+                let rt = f.ret_ty.clone();
+                em.emit_zero_value(&rt);
+                rt
+            };
+            em.emit_return_from_stack(&got);
+        } else {
+            em.emit_ensures_checks(None);
+            em.emit_epilogue_restore_sp();
+        }
+    }
+    if need_val && ends_with_return {
+        // Satisfy WASM validator fallthrough typing after explicit return.
+        em.code.push(0x00); // unreachable
+    }
+
+    let aligned_frame = align_up(usize::try_from(em.frame_size).unwrap_or(0), 16) as i32;
+    let mut body = Vec::new();
+    // Run-length encode extra locals.
+    let mut local_runs: Vec<(u32, ValType)> = Vec::new();
+    for vt in &em.extra_locals {
+        if let Some((cnt, last_vt)) = local_runs.last_mut()
+            && *last_vt == *vt
+        {
+            *cnt += 1;
+            continue;
+        }
+        local_runs.push((1, *vt));
+    }
+    write_uleb128(&mut body, u64::try_from(local_runs.len()).unwrap_or(0));
+    for (cnt, vt) in local_runs {
+        write_uleb128(&mut body, u64::from(cnt));
+        body.push(vt.byte());
+    }
+
+    // Save original SP unconditionally so early returns from any path restore cleanly.
+    if let Some(orig) = em.orig_sp_local {
+        body.push(0x23); // global.get 0
+        write_uleb128(&mut body, 0);
+        body.push(0x21); // local.set orig
+        write_uleb128(&mut body, u64::from(orig));
+    }
+    // Shadow stack prologue if this function allocated any linear-memory slots.
+    if let Some(sp) = em.sp_local {
+        body.push(0x23); // global.get 0
+        write_uleb128(&mut body, 0);
+        body.push(0x41); // i32.const aligned_frame
+        write_sleb128_i32(&mut body, aligned_frame);
+        body.push(0x6B); // i32.sub
+        body.push(0x21); // local.set sp
+        write_uleb128(&mut body, u64::from(sp));
+        body.push(0x20); // local.get sp
+        write_uleb128(&mut body, u64::from(sp));
+        body.push(0x24); // global.set 0
+        write_uleb128(&mut body, 0);
+    }
+
+    body.extend_from_slice(&em.code);
+    body.push(0x0B); // end function
+
+    errs.extend(em.errors);
+    body
+}

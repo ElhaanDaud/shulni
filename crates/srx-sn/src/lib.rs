@@ -15,6 +15,7 @@ pub mod ir;
 pub mod mono;
 pub mod pkg;
 pub mod sha256;
+pub mod wasm;
 
 /// Shared compilation configuration for single-file and package pipelines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

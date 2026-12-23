@@ -26,7 +26,7 @@ pub use crypto::{
 pub use lease::{BufLease, LeaseError, LeaseState, SlabPool};
 pub use math::{
     SRX_ABI_VERSION, TrapKind, trap_add_i64, trap_add_u64, trap_div_i64, trap_div_u64,
-    trap_mul_i64, trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_sub_i64, trap_sub_u64,
-    wrap_add_u64, wrap_mul_u64, wrap_sub_u64,
+    trap_mul_i64, trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_shl_u64, trap_shr_u64,
+    trap_sub_i64, trap_sub_u64, wrap_add_u64, wrap_mul_u64, wrap_sub_u64,
 };
 pub use slice::{ArenaSlice, FrameArena, SliceError};

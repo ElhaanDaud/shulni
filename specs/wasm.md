@@ -2,18 +2,26 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Planned (`Shulni v0.3.0` — see `SN-DEF-006`)
+* **Status:** Active (`Backend Tier 2` Implemented)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Specs Index](./README.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [SN-P10 Seams](../principles/seams.md) | [RFC Blood Matrix](../design/rfc-blood-matrix.md)
 
-This specification defines `sn-emit-wasm` (`Backend Tier 2`), scheduled for **Shulni `v0.3.0`** ahead of `Sharbh v0.4.0` (`srx-wasm`) and aligned with `Prangri v0.3.0` (`pn-web`).
+This specification defines `sn-emit-wasm` (`Backend Tier 2`, `crates/srx-sn/src/wasm.rs`), closed ahead of `Sharbh v0.4.0` (`srx-wasm`) and `Prangri v0.3.0` (`pn-web`).
 
 ## 1. Target Requirements
 
-* **Linear-memory `wasm32` / `WASI 0.3` Component Model:** Emit deterministic pure WASM modules without requiring `WasmGC` so standard `wasmtime` hosts execute guests directly.
+* **Linear-memory `wasm32` / `WASI 0.3` Component Model:** Emit deterministic pure MVP WASM modules without `WasmGC` so standard hosts run guests directly.
 * **`pn-web` bundle budget:** Keep compiled `pn-web` gzip output `<= 2.0 MiB` (`<= 1.5 MiB` target) with zero `wgpu` or `naga` dependency.
-* **Effect mapping:** Map `! {Io, Timer, Task, Entropy}` strictly onto declared `WIT` capability imports; deny undeclared host imports at link time.
-* **Timing boundary:** `wasmtime` guest `fuel` does **not** hide host wall-clock timing; host crypto calls (`PqcKem`, `PqcSign`) execute in constant-time external archives outside the guest.
+* **Effect mapping:** Map declared `extern fn` effects strictly onto `WIT` capability imports; reject undeclared host imports at link time.
+  * `Io` -> `wasi:io/streams@0.3.0`
+  * `Timer` -> `wasi:clocks/monotonic-clock@0.3.0`
+  * `Task` -> `wasi:cli/environment@0.3.0`
+  * `Entropy` -> `wasi:random/random@0.3.0`
+  * `PqcKem` -> `srx:pqc-kem/ops@0.3.0`
+  * `PqcSign` -> `srx:pqc-sign/ops@0.3.0`
+  * `BlockFfi` -> `srx:block-ffi/host@0.3.0`
+* **Timing boundary:** Guest `fuel` does **not** hide host wall-clock timing; `@crypto_leaf` functions fail with `WASM_NO_CRYPTO`, and `PqcKem`/`PqcSign` run in external constant-time archives.
+* **CLI:** Run `srx-sn emit-wasm --out-dir <dir> [--contracts erase|trap] <path...>` or `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] <sn.toml>`.
 
 ## 2. Host-Tier DoS Presets and Guest Isolation (`Q3`)
 
@@ -28,10 +36,6 @@ Finalize exact numeric defaults during `v0.3.0` profiling on real `pn-web` and B
 
 ## 3. Differential Equivalence Gate (`G10`)
 
-* Run `>= 10,000` differential fuzz programs covering the shared pure `sn-base` subset across `Backend Tier 1` (ISO C11) and `Backend Tier 2` (`wasm32`/`WASI 0.3`).
-* Require byte-identical return values and matching deterministic trap kinds aligned with `crates/sn-base/src/math.rs`: `TrapKind::AddOverflow`, `TrapKind::SubUnderflow`, `TrapKind::MulOverflow`, `TrapKind::DivByZero`, `TrapKind::DivOverflow`, `TrapKind::ShiftRange`, and `TrapKind::Bounds`.
+* `crates/srx-sn/tests/wasm_g10.rs` runs `10,000` differential programs across `Backend Tier 1` (ISO C11) and `Backend Tier 2` (`wasm32` in V8).
+* Return values are bit-identical (`0` disagreements) with deterministic traps aligned with `crates/sn-base/src/math.rs`: `TrapKind::AddOverflow`, `TrapKind::SubUnderflow`, `TrapKind::MulOverflow`, `TrapKind::DivByZero`, `TrapKind::DivOverflow`, `TrapKind::ShiftRange` (`>= 64`), and `TrapKind::Bounds`.
 * Test `anomalyco/blood` interoperability via host-mediated `WIT` fixtures only.
-
-## 4. Interim Bridge Before `v0.3.0`
-
-* Before `sn-emit-wasm` ships, compile strict `Backend Tier 1` C11 with `clang --target=wasm32-wasip2` when early WebAssembly validation is needed.

@@ -137,3 +137,19 @@ pub const fn wrap_sub_u64(a: u64, b: u64) -> u64 {
 pub const fn wrap_mul_u64(a: u64, b: u64) -> u64 {
     a.wrapping_mul(b)
 }
+
+/// Checked `u64` left shift returning [`TrapKind::ShiftRange`] when `b >= 64`.
+pub const fn trap_shl_u64(a: u64, b: u64) -> Result<u64, TrapKind> {
+    if b >= 64 {
+        return Err(TrapKind::ShiftRange);
+    }
+    Ok(a << b)
+}
+
+/// Checked `u64` logical right shift returning [`TrapKind::ShiftRange`] when `b >= 64`.
+pub const fn trap_shr_u64(a: u64, b: u64) -> Result<u64, TrapKind> {
+    if b >= 64 {
+        return Err(TrapKind::ShiftRange);
+    }
+    Ok(a >> b)
+}

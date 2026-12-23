@@ -16,9 +16,10 @@ use sn_base::{
     XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES,
     XWING_SS_X_BYTES, ct_eq_bytes, encode_compsig_m_prime, encode_xwing_combiner_input,
     suite_metadata, trap_add_i64, trap_add_u64, trap_div_i64, trap_div_u64, trap_mul_i64,
-    trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_sub_i64, trap_sub_u64, validate_compsig_oid,
-    validate_sign_suite, validate_suite_for_profile, validate_x25519_mlkem768_shares,
-    validate_xwing_label, wrap_add_u64, wrap_mul_u64, wrap_sub_u64,
+    trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_shl_u64, trap_shr_u64, trap_sub_i64,
+    trap_sub_u64, validate_compsig_oid, validate_sign_suite, validate_suite_for_profile,
+    validate_x25519_mlkem768_shares, validate_xwing_label, wrap_add_u64, wrap_mul_u64,
+    wrap_sub_u64,
 };
 
 #[test]
@@ -128,6 +129,11 @@ fn checked_math_traps_on_overflow_underflow_and_div_errors() {
     assert_eq!(wrap_add_u64(u64::MAX, 1), 0);
     assert_eq!(wrap_sub_u64(0, 1), u64::MAX);
     assert_eq!(wrap_mul_u64(u64::MAX, 2), u64::MAX - 1);
+
+    assert_eq!(trap_shl_u64(1, 3), Ok(8));
+    assert_eq!(trap_shl_u64(1, 64), Err(TrapKind::ShiftRange));
+    assert_eq!(trap_shr_u64(16, 2), Ok(4));
+    assert_eq!(trap_shr_u64(16, 64), Err(TrapKind::ShiftRange));
     assert_eq!(TrapKind::ShiftRange.to_string(), "shift width out of range");
     assert_eq!(TrapKind::Bounds.to_string(), "index out of bounds");
 }
