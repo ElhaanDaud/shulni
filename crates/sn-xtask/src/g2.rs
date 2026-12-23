@@ -122,8 +122,11 @@ struct ArmSummary {
     arm: String,
     tasks: usize,
     trials: usize,
+    compiler_graded: bool,
     verifier_pass_1_rate: f64,
+    verifier_pass_repair_rate: f64,
     compiler_pass_1_rate: Option<f64>,
+    compiler_pass_repair_rate: Option<f64>,
     pass_1_rate: f64,
     pass_1_ci_low: f64,
     pass_1_ci_high: f64,
@@ -377,6 +380,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Err("No tasks matched --tasks filter.".to_owned());
     }
 
+    let rustc_bin = find_in_path("rustc");
+    let blood_bin = find_in_path("blood");
     let tmp_dir = make_temp_dir("g2-run")?;
     let mut trials = Vec::with_capacity(cfg.arms.len() * selected.len() * cfg.seeds);
     let wall_start = Instant::now();
@@ -394,6 +399,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     &endpoint,
                     &cfg.model,
                     &srx_sn,
+                    rustc_bin.as_deref(),
+                    blood_bin.as_deref(),
                     &tmp_dir,
                     arm,
                     task,
@@ -658,6 +665,117 @@ fn extract_code_block(reply: &str) -> String {
     best.unwrap_or(reply.trim()).to_owned()
 }
 
+fn find_in_path(tool: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    let ext = std::env::consts::EXE_SUFFIX;
+    for dir in std::env::split_paths(&path_var) {
+        let cand = dir.join(format!("{tool}{ext}"));
+        if cand.is_file() {
+            return Some(cand);
+        }
+        if !ext.is_empty() {
+            let bare = dir.join(tool);
+            if bare.is_file() {
+                return Some(bare);
+            }
+        }
+    }
+    None
+}
+
+fn check_rust_compiler(
+    rustc: &Path,
+    tmp_dir: &Path,
+    task: &TaskSpec,
+    seed: u64,
+    code: &str,
+    constrained: bool,
+) -> (bool, String) {
+    let file = tmp_dir.join(format!("{}_{seed}.rs", task.id));
+    let rmeta = tmp_dir.join(format!("{}_{seed}.rmeta", task.id));
+    if let Err(e) = fs::write(&file, code) {
+        return (false, format!("write failed: {e}"));
+    }
+    let mut cmd = Command::new(rustc);
+    cmd.args([
+        "--edition",
+        "2024",
+        "--crate-type",
+        "lib",
+        "--emit=metadata",
+        "-A",
+        "dead_code",
+        "-A",
+        "unused_variables",
+        "-A",
+        "unused_imports",
+        "-A",
+        "unused_mut",
+    ]);
+    if constrained {
+        cmd.args(["-F", "unsafe_code"]);
+    }
+    cmd.arg("-o").arg(&rmeta).arg(&file);
+    let out = match cmd.output() {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(&file);
+            return (false, format!("spawn rustc failed: {e}"));
+        }
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let _ = fs::remove_file(&file);
+    let _ = fs::remove_file(&rmeta);
+    if task.verifier == "sn_inv_01_reject" {
+        let ok = !out.status.success();
+        let detail = if ok {
+            "rustc rejected violating snippet as expected".to_owned()
+        } else {
+            "expected rustc rejection for sn_inv_01_reject, but check passed".to_owned()
+        };
+        (ok, detail)
+    } else if out.status.success() {
+        (true, "rustc check passed".to_owned())
+    } else {
+        (false, stderr)
+    }
+}
+
+fn check_blood_compiler(
+    blood: &Path,
+    tmp_dir: &Path,
+    task: &TaskSpec,
+    seed: u64,
+    code: &str,
+) -> (bool, String) {
+    let file = tmp_dir.join(format!("{}_{seed}.blood", task.id));
+    if let Err(e) = fs::write(&file, code) {
+        return (false, format!("write failed: {e}"));
+    }
+    let out = match Command::new(blood).args(["check"]).arg(&file).output() {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = fs::remove_file(&file);
+            return (false, format!("spawn blood failed: {e}"));
+        }
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let _ = fs::remove_file(&file);
+    if task.verifier == "sn_inv_01_reject" {
+        let ok = !out.status.success();
+        let detail = if ok {
+            "blood check rejected violating snippet as expected".to_owned()
+        } else {
+            "expected blood rejection for sn_inv_01_reject, but check passed".to_owned()
+        };
+        (ok, detail)
+    } else if out.status.success() {
+        (true, "blood check passed".to_owned())
+    } else {
+        (false, stderr)
+    }
+}
+
 fn check_sn_compiler(
     srx_sn: &Path,
     tmp_dir: &Path,
@@ -697,6 +815,8 @@ fn run_single_trial(
     endpoint: &Endpoint,
     model: &str,
     srx_sn: &Path,
+    rustc_bin: Option<&Path>,
+    blood_bin: Option<&Path>,
     tmp_dir: &Path,
     arm: Arm,
     task: &TaskSpec,
@@ -743,11 +863,38 @@ fn run_single_trial(
 
         let code = extract_code_block(&reply);
         let (v_ok, v_msg) = verify_output(&task.verifier, &code);
-        let (c_opt, c_msg) = if arm.is_shulni() && !is_c11_or_yaml_verifier(&task.verifier) {
-            let (c_ok, cm) = check_sn_compiler(srx_sn, tmp_dir, task, seed, &code);
-            (Some(c_ok), cm)
-        } else {
+        let (c_opt, c_msg) = if is_c11_or_yaml_verifier(&task.verifier) {
             (None, String::new())
+        } else {
+            match arm {
+                Arm::ShulniMinimal | Arm::ShulniWithGuidePull => {
+                    let (c_ok, cm) = check_sn_compiler(srx_sn, tmp_dir, task, seed, &code);
+                    (Some(c_ok), cm)
+                }
+                Arm::RawRust | Arm::ConstrainedRust => {
+                    if let Some(rustc) = rustc_bin {
+                        let (c_ok, cm) = check_rust_compiler(
+                            rustc,
+                            tmp_dir,
+                            task,
+                            seed,
+                            &code,
+                            arm == Arm::ConstrainedRust,
+                        );
+                        (Some(c_ok), cm)
+                    } else {
+                        (None, String::new())
+                    }
+                }
+                Arm::BloodWithGuide => {
+                    if let Some(blood) = blood_bin {
+                        let (c_ok, cm) = check_blood_compiler(blood, tmp_dir, task, seed, &code);
+                        (Some(c_ok), cm)
+                    } else {
+                        (None, String::new())
+                    }
+                }
+            }
         };
         let combined = v_ok && c_opt.unwrap_or(true);
         verifier_pass_cur = v_ok;
@@ -842,8 +989,11 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
             arm: arm.as_str().to_owned(),
             tasks: 0,
             trials: 0,
+            compiler_graded: false,
             verifier_pass_1_rate: 0.0,
+            verifier_pass_repair_rate: 0.0,
             compiler_pass_1_rate: None,
+            compiler_pass_repair_rate: None,
             pass_1_rate: 0.0,
             pass_1_ci_low: 0.0,
             pass_1_ci_high: 0.0,
@@ -863,8 +1013,11 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
     let mut by_task_1: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut by_task_r: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut v1_hits = 0usize;
+    let mut vr_hits = 0usize;
     let mut c1_hits = 0usize;
     let mut c1_total = 0usize;
+    let mut cr_hits = 0usize;
+    let mut cr_total = 0usize;
     let mut p1_hits = 0usize;
     let mut pr_hits = 0usize;
     let mut pqc_hits_1 = 0usize;
@@ -879,10 +1032,19 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
         if t.verifier_pass_1 {
             v1_hits += 1;
         }
+        if t.verifier_pass_repair {
+            vr_hits += 1;
+        }
         if let Some(c) = t.compiler_pass_1 {
             c1_total += 1;
             if c {
                 c1_hits += 1;
+            }
+        }
+        if let Some(c) = t.compiler_pass_repair {
+            cr_total += 1;
+            if c {
+                cr_hits += 1;
             }
         }
         if t.pass_1 {
@@ -933,9 +1095,16 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
         arm: arm.as_str().to_owned(),
         tasks: by_task_1.len(),
         trials: total,
+        compiler_graded: c1_total > 0,
         verifier_pass_1_rate: v1_hits as f64 / total as f64,
+        verifier_pass_repair_rate: vr_hits as f64 / total as f64,
         compiler_pass_1_rate: if c1_total > 0 {
             Some(c1_hits as f64 / c1_total as f64)
+        } else {
+            None
+        },
+        compiler_pass_repair_rate: if cr_total > 0 {
+            Some(cr_hits as f64 / cr_total as f64)
         } else {
             None
         },
@@ -963,14 +1132,24 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
     }
 }
 
-fn compute_revision_delta(summaries: &[ArmSummary]) -> Option<(f64, bool)> {
+fn compute_revision_delta(summaries: &[ArmSummary]) -> Option<(f64, bool, bool)> {
     let blood = summaries.iter().find(|s| s.arm == "blood_with_guide")?;
     let shulni = summaries
         .iter()
         .find(|s| s.arm == "shulni_with_guide_pull")?;
-    let delta_pp = (blood.pass_repair_rate - shulni.pass_repair_rate) * 100.0;
-    let non_overlapping = blood.pass_repair_ci_low > shulni.pass_repair_ci_high;
-    Some((delta_pp, delta_pp >= REVISION_TRIGGER_PP && non_overlapping))
+    let symmetric = blood.compiler_graded == shulni.compiler_graded;
+    if symmetric {
+        let delta_pp = (blood.pass_repair_rate - shulni.pass_repair_rate) * 100.0;
+        let non_overlapping = blood.pass_repair_ci_low > shulni.pass_repair_ci_high;
+        Some((
+            delta_pp,
+            true,
+            delta_pp >= REVISION_TRIGGER_PP && non_overlapping,
+        ))
+    } else {
+        let delta_pp = (blood.verifier_pass_repair_rate - shulni.verifier_pass_repair_rate) * 100.0;
+        Some((delta_pp, false, false))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1421,7 +1600,7 @@ fn render_receipt_json(
     bpe: &[BpeItem],
     summaries: &[ArmSummary],
     trials: &[TrialRecord],
-    delta_pp: Option<(f64, bool)>,
+    delta_pp: Option<(f64, bool, bool)>,
     wall_ms: u64,
 ) -> String {
     let mut out = String::new();
@@ -1455,14 +1634,21 @@ fn render_receipt_json(
             Some(v) => format!("{v:.4}"),
             None => "null".to_owned(),
         };
+        let cr = match s.compiler_pass_repair_rate {
+            Some(v) => format!("{v:.4}"),
+            None => "null".to_owned(),
+        };
         let _ = write!(
             out,
-            "{{\"arm\":\"{}\",\"tasks\":{},\"trials\":{},\"verifier_pass_1\":{:.4},\"compiler_pass_1\":{},\"pass_1\":{:.4},\"pass_1_ci\":[{:.4},{:.4}],\"pass_repair\":{:.4},\"pass_repair_ci\":[{:.4},{:.4}],\"pqc_pass_1\":{:.4},\"pqc_pass_repair\":{:.4},\"pqc_trials\":{},\"max_prompt_tokens\":{},\"avg_prompt_tokens_turn1\":{:.1},\"over_budget_turns\":{},\"total_elapsed_ms\":{}}}",
+            "{{\"arm\":\"{}\",\"tasks\":{},\"trials\":{},\"compiler_graded\":{},\"verifier_pass_1\":{:.4},\"verifier_pass_repair\":{:.4},\"compiler_pass_1\":{},\"compiler_pass_repair\":{},\"pass_1\":{:.4},\"pass_1_ci\":[{:.4},{:.4}],\"pass_repair\":{:.4},\"pass_repair_ci\":[{:.4},{:.4}],\"pqc_pass_1\":{:.4},\"pqc_pass_repair\":{:.4},\"pqc_trials\":{},\"max_prompt_tokens\":{},\"avg_prompt_tokens_turn1\":{:.1},\"over_budget_turns\":{},\"total_elapsed_ms\":{}}}",
             s.arm,
             s.tasks,
             s.trials,
+            s.compiler_graded,
             s.verifier_pass_1_rate,
+            s.verifier_pass_repair_rate,
             c1,
+            cr,
             s.pass_1_rate,
             s.pass_1_ci_low,
             s.pass_1_ci_high,
@@ -1479,10 +1665,10 @@ fn render_receipt_json(
         );
     }
     out.push_str("],\"revision_trigger\":");
-    if let Some((dpp, triggered)) = delta_pp {
+    if let Some((dpp, symmetric, triggered)) = delta_pp {
         let _ = write!(
             out,
-            "{{\"blood_minus_shulni_pp\":{dpp:.2},\"threshold_pp\":{REVISION_TRIGGER_PP:.1},\"triggered\":{triggered}}}"
+            "{{\"blood_minus_shulni_pp\":{dpp:.2},\"symmetric_compiler\":{symmetric},\"threshold_pp\":{REVISION_TRIGGER_PP:.1},\"triggered\":{triggered}}}"
         );
     } else {
         out.push_str("null");
@@ -1684,6 +1870,83 @@ mod tests {
             "{\"models\":[{\"name\":\"nemotron:latest\"}]}",
             "qwen2.5-coder:7b"
         ));
+
+        // Symmetric vs asymmetric revision trigger gating.
+        let base_s = ArmSummary {
+            arm: "shulni_with_guide_pull".to_owned(),
+            tasks: 30,
+            trials: 90,
+            compiler_graded: true,
+            verifier_pass_1_rate: 0.80,
+            verifier_pass_repair_rate: 0.82,
+            compiler_pass_1_rate: Some(0.20),
+            compiler_pass_repair_rate: Some(0.25),
+            pass_1_rate: 0.20,
+            pass_1_ci_low: 0.10,
+            pass_1_ci_high: 0.30,
+            pass_repair_rate: 0.25,
+            pass_repair_ci_low: 0.15,
+            pass_repair_ci_high: 0.35,
+            pqc_pass_1_rate: 0.40,
+            pqc_pass_repair_rate: 0.60,
+            pqc_trials: 15,
+            max_prompt_tokens: 1400,
+            avg_prompt_tokens_turn1: 1100.0,
+            over_budget_turns: 0,
+            total_elapsed_ms: 1000,
+        };
+        let blood_asym = ArmSummary {
+            arm: "blood_with_guide".to_owned(),
+            compiler_graded: false,
+            verifier_pass_repair_rate: 0.66,
+            pass_repair_rate: 0.66,
+            pass_repair_ci_low: 0.50,
+            pass_repair_ci_high: 0.82,
+            ..base_s.clone()
+        };
+        let (d_asym, sym_asym, trig_asym) = compute_revision_delta(&[base_s.clone(), blood_asym])
+            .ok_or_else(|| "missing asymmetric delta".to_owned())?;
+        assert!(!sym_asym && !trig_asym && d_asym < 0.0);
+
+        let blood_sym = ArmSummary {
+            arm: "blood_with_guide".to_owned(),
+            compiler_graded: true,
+            pass_repair_rate: 0.66,
+            pass_repair_ci_low: 0.50,
+            pass_repair_ci_high: 0.82,
+            ..base_s.clone()
+        };
+        let (d_sym, sym_sym, trig_sym) = compute_revision_delta(&[base_s, blood_sym])
+            .ok_or_else(|| "missing symmetric delta".to_owned())?;
+        assert!(sym_sym && trig_sym && d_sym >= 10.0);
+
+        if let Some(rustc) = find_in_path("rustc") {
+            let td = make_temp_dir("g2-rustc-test")?;
+            let task = TaskSpec {
+                id: "T-03".to_owned(),
+                category: "data_layout".to_owned(),
+                title: "unit".to_owned(),
+                target_loc: 5,
+                prompt_budget_tokens: 100,
+                verifier: "unit_roundtrip".to_owned(),
+            };
+            assert!(
+                check_rust_compiler(
+                    &rustc,
+                    &td,
+                    &task,
+                    1,
+                    "pub fn ok(x: u32) -> u32 { x }",
+                    true
+                )
+                .0
+            );
+            assert!(!check_rust_compiler(&rustc, &td, &task, 2, "pub fn bad( { }", true).0);
+            assert!(
+                !check_rust_compiler(&rustc, &td, &task, 3, "pub fn u() { unsafe {} }", true).0
+            );
+            let _ = fs::remove_dir_all(&td);
+        }
         Ok(())
     }
 }

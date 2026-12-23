@@ -70,8 +70,26 @@ Pull-only `guide:crypto` increased Shulni `pqc_opacity` `pass@repair` from `13.3
 * **Revision trigger caveat (`+40.00 pp` raw delta):** The raw harness flag fired because `srx-sn check` graded Shulni arms while `rustc` and `blood` compilers did not run on the other arms. Do not treat this asymmetric delta as a Blood compiler win.
 * **Top Shulni `7B` compile failures (unconstrained, no `llguidance` mask):** `64` `[SYN_EFFECT]`, `38` `[SYN_IDENT]`, `29` `[SYN_EXPECTED]`, `2` `[CONTRACT_IMPURE]`, `1` `[SYN_FORBIDDEN_KW]`, `1` `[SN_IR_01]`, and `1` `[CONTRACT_UNSUPPORTED_EXPR]`.
 
-## 6. Follow-Up Actions
+## 6. Run 2: Symmetric `rustc` + `srx-sn` Grading and `guide.rs` Syntax Fix
+
+Replacing the single `syntax:` line in `STDLIB_INDEX_PREFIX` with explicit `pure_fn`, `effect_fn`, `effect_rule`, and `types_rule` lines resolved the main ambiguity. `cargo xtask g2` also added symmetric `rustc --edition 2024 --crate-type lib -F unsafe_code` grading on `constrained_rust` and symmetric revision-trigger gating.
+
+* **Updated exact BPE budget:** `stdlib-index = 954 / 2,000` (`47.7%`); zero turns exceeded `4,000` prompt tokens (`max = 1,505`).
+* **Wall time:** `2,128,176 ms` (`35.5 min`) across `270` trials (`30` tasks, `3` seeds, `1` repair turn, base commit `e318727`).
+
+| Arm (Compiler) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `constrained_rust` (`rustc`) | `90` | `61.11%` | `64.10%` / `56.41%` | `43.33%` `[26.67%, 60.00%]` | `51.11%` `[34.44%, 66.67%]` | `20.00%` / `26.67%` |
+| `shulni_minimal` (`srx-sn`) | `90` | `80.00%` | `25.64%` / `35.90%` | `25.56%` `[12.22%, 40.00%]` | `37.78%` `[22.22%, 54.44%]` | `26.67%` / `40.00%` |
+| `shulni_with_guide_pull` (`srx-sn`) | `90` | `80.00%` | `24.36%` / `34.62%` | `24.44%` `[10.00%, 40.00%]` | `36.67%` `[21.11%, 53.33%]` | `6.67%` / `33.33%` |
+
+* **`[SYN_EFFECT]` drop:** `[SYN_EFFECT]` fell from `64` in Run 1 to `12` in Run 2 (`-81.3%`).
+* **Shulni `compiler_pass_1` lift:** `shulni_minimal` rose from `2.56%` to `25.64%` (`10.0x`), and `pass@repair` rose from `8.89%` to `37.78%` (`4.2x`).
+* **Symmetric `pqc_opacity` result:** Both Shulni arms (`40.00%` and `33.33%` `pass@repair`) beat `constrained_rust` (`26.67%`) under real compiler checks.
+* **Run 2 top diagnostic codes:** Shulni: `36` `[SYN_EXPECTED]`, `34` `[SYN_IDENT]`, `24` `[SYN_ITEM]`, `12` `[SYN_EFFECT]`, `11` `[IR_UNKNOWN_TYPE]`, `7` `[CONTRACT_IMPURE]`. Rust (`rustc`): `8` `[E0433]`, `4` `[E0425]`, `4` `[E0277]`, `3` `[E0432]`, `3` `[E0384]`.
+
+## 7. Follow-Up Actions
 
 * Run `qwen2.5-coder:14b` when downloaded.
-* Add real `rustc` and pinned `blood` compiler grading for symmetric `G2` comparisons.
-* Re-run `shulni_with_guide_pull` with `llguidance` EBNF masking to measure `[SYN_EFFECT]` and `[SYN_IDENT]` elimination.
+* Install pinned `anomalyco/blood` to enable symmetric `blood check` grading on `blood_with_guide`.
+* Re-run `shulni_with_guide_pull` with `llguidance` EBNF masking to eliminate remaining `[SYN_EXPECTED]`, `[SYN_IDENT]`, and `[SYN_ITEM]` errors.
