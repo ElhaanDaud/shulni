@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 pub mod c11;
 pub mod cas;
+pub mod depot;
 pub mod dwarf;
 pub mod fault;
 pub mod frontend;
