@@ -15,7 +15,7 @@ This document defines an evidence-gated adopt-or-diverge design between **Shulni
 
 * **Phase 0 (`v0.1.0` defect closure):** Close verified `v0.0.1` defects in `crates/srx-sn` (including package commands in `pkg.rs`). Track these as standalone `plan/tasks/` items independent of Blood policy debates.
 * **Phase 1 (`G0` / `G2` evaluation):** Run a 2-week `G0` hardware check separately from a supplemental `G2` local-LLM benchmark (`crates/srx-sn/bench/blood/`). Leave `.srx/gates.yaml` and `crates/srx-sn/bench/llm/tasks.yaml` unchanged.
-* **Phase 2 (`v0.2.0` gated adoption):** Add pull-only guide cards and explicit zero-heap inline value types only when Phase 1 data supports them.
+* **Phase 2 (`v0.2.0` tooling and value types):** Schedule generic-only `InlineStr<N>` and `InlineBuf<T, N>` in `v0.2.0` (`t-v02-sn-stdlib`) after integer const generics land. Gate pull-only guide cards and optional `srx-sn gen` on Phase 1 data.
 * **Phase 3 (`v0.3.0` `wasm32` / `WIT` boundary):** Defer executable WebAssembly (`wasm32`) interoperability with `anomalyco/blood` to `v0.3.0` alongside `sn-emit-wasm` (`Backend Tier 2`).
 
 ### Disambiguation and Key Terms
@@ -47,7 +47,7 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 
 1. **Unchecked convergence breaks invariants:** Copying Blood small-string optimization (`SSO`) `23 B` heap-fallback strings breaks `SN-MEM-03` (`RP2350` zero heap). Open `needs`/`fails` services break `G11`/`G12` static safety. Compile-time `@derive` macros violate `SN-AF-004`, and a content-addressed source database violates `SN-AF-011`. Redefining `Str` breaks `16 B` `srx_slice_t` (`G16`).
 2. **Unchecked divergence skips evaluation:** Rejecting every Blood mechanism leaves offline guide cards, incremental caching, and inline value layouts untested. Shulni remains at `v0.0.1` with unmeasured comparisons ([DEFERRED.md](../DEFERRED.md) `SN-DEF-007`).
-3. **Live `v0.0.1` defects distort benchmarks:** Direct source inspection found defects absent from [DEFERRED.md](../DEFERRED.md). `cas-patch` ignores `--cache-dir` and validates files against themselves. `apply_batch_patch` breaks multi-file batches and overwrites full files. `ir.rs` includes `Span` line numbers in `body_hash`, hashes callee names only in `dep_env_hash`, drops `requires`/`ensures`, and skips `Secret<T>` checks on `MethodCall`, `ConstDecl`, and `ExternDecl`. Package check commands (`pkg-check`, `pkg-emit-c11`) share the `@fn:{i}` diagnostic handle bug and lack `--profile rp2350`. Probes ignore loop bounds (`rounds`, `limit`), and `tasks.yaml` lacks executable verifiers.
+3. **Live `v0.0.1` defects distort benchmarks:** Direct source inspection found defects absent from [DEFERRED.md](../DEFERRED.md). Lease validation ignores the configured cache directory, multi-file batch patching overwrites full files, and IR hashes mix line numbers with callee names only. Parsed contracts drop silently, secret and lock checks miss cases, and package commands bypass target-profile gates. Probes ignore loop arguments, and `tasks.yaml` lacks executable verifiers.
 4. **Protected ledgers have frozen counts and schemas:** `.srx/gates.yaml` (`18 + 7` gates), `.srx/c11-toolchains.yaml` (`6` targets), `crates/srx-sn/bench/llm/tasks.yaml` (`30` tasks), and `brand/themes/shulni.toml` (flat TOML theme used across Shulni tools) cannot change counts or schemas.
 
 ---
@@ -79,7 +79,7 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 
 ### Resolved Decisions
 
-* **Q1 (`requires` / `ensures` Phase 0 behavior):** Type-check predicates, reject effects and `Secret<T>` reads, include clauses in `sig_hash` and `body_hash`, and lower pure clauses to deterministic `sn_trap()` checks via one `__sn_ret` epilogue. Defer `O(AST)` interval checks to `v0.2.0+`.
+* **Q1 (`requires` / `ensures` Phase 0 behavior):** Type-check predicates, reject effects and `Secret<T>` reads, include clauses in `body_hash`, `sig_text`, and `dep_env_hash`, and lower pure clauses to deterministic `sn_trap()` checks on `sn_ret`. Defer `O(AST)` interval checks to `v0.2.0+`.
 * **Q2 (`InlineStr` / `InlineBuf` capacity rule):** Use generic-only `InlineStr<N>` and `InlineBuf<T, N>` in `v0.2.0` `.sn`-native `sn-base` with no default SSO alias. Leave `16 B` `srx_slice_t` unchanged for `ModuleSeam` (`G16`).
 * **Q3 (`wasmtime` DoS cap strategy for `v0.3.0`):** Add host-tier presets (`sbc-tight` for `512 MiB` single-board computers (`SBCs`), `desktop-cli` for desktop/CLI guests) and required knobs (`fuel`, `epoch_interruption`, `StoreLimits`, per-call and cumulative `cabi_realloc`, per-instance PQC handle tables) to [specs/wasm.md](../specs/wasm.md). Finalize numeric defaults during `v0.3.0` profiling on real `pn-web` and Blood guests.
 
@@ -151,14 +151,14 @@ Phase 0 fixes verified defects across both single-file and package pipelines (`p
 
 | Area | Verified Gap | Owner | Architectural Contract |
 | :--- | :--- | :--- | :--- |
-| **`edit-CAS` leases** | CLI ignores `--cache-dir`, content-keyed filenames break stale lookup, temp-path collision, non-atomic rollback, no `flock` | `cas.rs`, `main.rs` | Key leases by canonical `path_hash` under `target/sn-cache/leases/` with advisory lock (`flock`). Merge same-file spans in descending offset order (reject overlaps). Report real `@fn:k` handles in both `check` and `pkg-check`. |
+| **`edit-CAS` leases** | CLI ignores `--cache-dir`, content-keyed filenames break stale lookup, temp-path collision, non-atomic rollback, no file lock | `cas.rs`, `main.rs` | Key leases by canonical `path_hash` under `target/sn-cache/leases/` with `std::fs::File::lock()`. Merge same-file spans in descending offset order (reject overlaps). Report real `@fn:k` handles in both `check` and `pkg-check`. |
 | **Diagnostics scrubbing** | `format_diagnostic_jsonl` skips `K-INV-12`; prefix list wipes whole messages | `cas.rs`, `c11.rs`, `inspect.rs` | Apply span-level redaction (not full-message wipe) on JSONL diagnostics. Document fixed-prefix limits explicitly. |
 | **Derived IR cache** | `Span` pollutes `body_hash`; `dep_env_hash` hashes names only; `.yaml`-only cap leaks files | `ir.rs`, `cas.rs` | Strip `Span` before hashing; hash transitive callee and type layouts. Measure `10k LOC` warm time first; if persistence is needed, store `scc_summaries` in separate `target/sn-cache/ir/` counted in the `50 MiB` cap (including stale `.tmp.*`). |
 | **Target profiles & `pkg.rs`** | No `--profile rp2350`; package commands bypass profile gates | `ir.rs`, `pkg.rs`, `main.rs` | Route single-file and package commands through one `CompileConfig` mirroring `sn-base::TargetProfile`. Reject `! {Alloc}` (`SN-MEM-03`) and `Aes256GcmSivHostOnly` (`G17.4`) on `RP2350`; include `sn.lock` digest in package cache keys. |
-| **Contracts (`Q1`)** | Parsed `requires`/`ensures` drop silently | `ir.rs`, `c11.rs`, `cas.rs` | Type-check pure, non-secret predicates, include in hashes, mark contract weakening `requires_human_approval: true`, and trap via one `__sn_ret` epilogue. |
+| **Contracts (`Q1`)** | Parsed `requires`/`ensures` drop silently | `ir.rs`, `c11.rs`, `cas.rs` | Type-check pure, non-secret predicates, include in hashes, set `requires_human_approval: true` on any contract hash change, and trap via existing `sn_ret`. |
 | **Opacity & dispatch** | Incomplete `Secret<T>` taint; substring lock checks; denylist C11 scan | `ir.rs`, `c11.rs` | Track `Secret<T>` and lock guards recursively by type. Invert `G17.3` crypto exclusion to an IR/object-symbol (`nm`) allowlist, keeping the 4-token scan as defense-in-depth. |
 | **Lowering & SRAM** | Silent `U64`/`"0u"` fallbacks; single-core flat SRAM sum; pure recursion allowed | `c11.rs`, `inspect.rs` | Reject unknown types, misplaced `?`, and mismatched error payloads at compile time. Reject unannotated pure recursion on `RP2350`. Mark `budget` advisory behind post-link `core0` + `core1` + `SpscRing` + `.data`/`.bss` + dual ISR + `24 KiB` `CryptoArena` sums. |
-| **Guide & tokenizer** | Duplicated crypto block; missing `sn-base`/`sn-sys` exports; heuristic tokens | `guide.rs`, `bench/blood/` | Compose `CRYPTO_INDEX_YAML` from one source; add a pure-`std` pub-export parity test covering `sn-base` and `sn-sys` (documenting `aead`/`vault` exclusion rule for Stage 1 C11). Run exact `qwen2.5-coder` BPE counting out-of-process in the Phase 1 harness. |
+| **Guide & tokenizer** | Duplicated crypto block; missing `sn-base`/`sn-sys` exports; heuristic tokens | `guide.rs`, `bench/blood/` | Compose `CRYPTO_INDEX_YAML` from one source; add a pure-`std` pub-export parity test covering `sn-base` and `sn-sys` (excluding `aead`, `vault`, and `x25519` from `Backend Tier 1` C11). Run exact `qwen2.5-coder` BPE counting out-of-process in the Phase 1 harness. |
 
 ### Phase 1 (`G0` / `G2`) Supplemental Benchmark Architecture
 
@@ -171,8 +171,8 @@ Keep `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), and `crates
   * *`Check Tier 0` (`G1`):* Time a `10k LOC` fixture (`p99 <= 100 ms`, zero SMT). Verify Merkle invalidation and exit `2` on stale `@fn:k`.
   * *CI fallback:* Exit `0` with an `unmeasured` notice when Blood, ARM64, or `RP2350` hardware is absent. Log exact SHAs, compiler flags, SoC/OS metadata, and toolchain digests.
 * **`G2` supplemental local-LLM evaluation (`crates/srx-sn/bench/blood/eval.yaml`):**
-  * Implement executable runners for `tasks.yaml` verifier labels first. Reference `T-01`–`T-30` by ID (zero duplication) and add only delta tasks plus Blood arm bindings. Map legacy `tasks.yaml` key `shulini_minimal` explicitly.
-  * Defer `T-12` (contracts), `T-15` (CLI `edit-CAS`), and `T-26`–`T-30` (`.sn` stdlib) explicitly if executed before `t-v02-sn-stdlib`.
+  * Implement executable runners for all `20` `tasks.yaml` verifier labels first. Reference `T-01`–`T-30` by ID (zero duplication) and add delta tasks, novel-API recall controls, and Blood arm bindings. Map legacy `tasks.yaml` key `shulini_minimal` explicitly.
+  * Defer `T-12` (contracts), `T-15` (CLI `edit-CAS`), `T-29`, and `T-30` (`SpscRing`) if executed before `t-v02-sn-stdlib`. (`T-26`–`T-28` stay pure span/format/LUT logic.)
   * Budget local GPU wall-clock hours explicitly before launching (`30`–`50` tasks × `N >= 3` seeds × `2` models × `5` arms; cluster-bootstrap 95% confidence intervals over tasks, not seeds). Run a pre-registered syntax/grammar/tokenizer validity screen before full seeds.
   * Compare `raw_rust`, `constrained_rust`, `shulni_minimal` (`shulini_minimal`), `shulni_with_guide_pull`, and `blood_with_guide` under equal real-BPE limits (`<= 2,000` push index, `<= 4,000` per turn, `<= 3` repair turns). Report `T-21`–`T-25` (`pqc_opacity`) separately.
   * *Revision trigger:* Open a scoped RFC for one mechanism only if `blood_with_guide` beats **`shulni_with_guide_pull`** (not guide-less `shulni_minimal`) by `>= 10` percentage points (non-overlapping task-clustered 95% confidence interval).
@@ -248,7 +248,7 @@ flowchart LR
 
 * **Pros:** `CONTRACT_UNCHECKED` adds zero runtime branches on `RP2350`; a constant solver clears literal checks statically.
 * **Cons:** `CONTRACT_UNCHECKED` breaks `T-12` (`contract_parse_check`); a Phase 0 constant solver expands compiler scope before `G0`/`G2`.
-* **Reason for Rejection:** Pure, non-secret `requires`/`ensures` lowered through one `__sn_ret` epilogue trap closes silent dropping with minimal code (Q1).
+* **Reason for Rejection:** Pure, non-secret `requires`/`ensures` lowered through existing `sn_ret` traps close silent dropping with minimal code (Q1).
 
 ### Alternative H: Default `ShortStr = InlineStr<23>` or `InlineStr<31>` Alias
 
@@ -273,7 +273,7 @@ flowchart LR
 | **Zero-dependency `srx-sn` breach by BPE tokenizer** | Violates `specs/sn.md` §1 pure-`std` rule | Keep a conservative heuristic inside `srx-sn`; run exact `qwen2.5-coder` BPE counting out-of-process inside `crates/srx-sn/bench/blood/`. |
 | **`InlineStr<N>` / `InlineBuf<T, N>` monomorphization bloat** | Exceeds `256 KiB` `RP2350` SRAM or Flash | Add an `RP2350` max-`N` lint and verify post-link ELF/`.su`/`.stack_sizes` totals across both cores. |
 | **`llguidance` grammar asymmetry and timeout skew** | Biases `G2` latency and `pass@1` comparisons | Log mask compile/step latency (`p95 <= 50 ms`) and timeout counts across all arms separately. |
-| **Multi-file `edit-CAS` crash mid-rollback** | Leaves torn workspace after `SIGKILL` or disk-full | Serialize with `flock`, merge same-file spans in memory once, write per-file temporary file + `rename`, and maintain a backup/crash-recovery journal. |
+| **Multi-file `edit-CAS` crash mid-rollback** | Leaves torn workspace after `SIGKILL` or disk-full | Serialize with `std::fs::File::lock()`, merge same-file spans in memory, stage sibling temporary files before `rename`, roll back on non-fatal I/O errors, and recover from `SIGKILL` with `git checkout`. |
 | **Global `u64` PQC handles or guest flooding** | Cross-guest handle probing or constant-time DoS | Mandate per-instance opaque handle tables, Cedar authorization checks, and PQC call rate limits in [specs/wasm.md](../specs/wasm.md). |
 | **Cache eviction bypass (`.yaml`-only scan)** | Exceeds `50 MiB` `target/sn-cache/` cap | Count all files under `target/sn-cache/leases/` and `target/sn-cache/ir/` including stale `.tmp.*` files. |
 
@@ -283,7 +283,7 @@ flowchart LR
 
 * **Security and Privacy (`SN-INV-01`, `K-INV-12`, `G17.3`, `G17.6`):** Reject `Secret<T>` inside `requires`/`ensures`, `InlineStr<N>`, `InlineBuf<T, N>`, `ConstDecl`, untagged `ExternDecl`, and `MethodCall`. Redact secret spans in JSONL diagnostics. Enforce crypto exclusion via IR/object-symbol (`nm`) allowlists. Keep plaintext `Secret<T>` bytes out of `wasm32` guests.
 * **Performance and Budgets (`G1`, `G5`, `G15`):** `Check Tier 0` warm check on `10k LOC` `p99 <= 100 ms` (zero SMT). `RP2350` post-link SRAM `<= 256 KiB` (zero heap). Derived cache `<= 50 MiB` total. `STDLIB_INDEX_YAML <= 2,000` tokens (including `CRYPTO_INDEX_YAML <= 260` tokens), pull cards `<= 400` tokens each, turn prompt `<= 4,000` tokens cumulative per turn.
-* **Rollout and Rollback:** Cache schema bumps (`1 -> 2`) treat older entries as safe misses (Git `.sn` stays authoritative). Missing Blood/hardware triggers exit `0` with `unmeasured`. Phase 2 additions revert without changing `SRX_ABI_VERSION = 1u`.
+* **Rollout and Rollback:** `target/sn-cache/ir/` misses or old schemas rebuild silently. `target/sn-cache/leases/` misses, evicted epochs (`N = 8`), or `schema_version != 2` entries fail closed with exit `2` in `cas-patch` (only `cas-index` rebuilds). Missing Blood or hardware triggers exit `0` with `unmeasured`. Phase 2 additions revert without changing `SRX_ABI_VERSION = 1u`.
 
 ---
 
@@ -314,7 +314,7 @@ flowchart LR
 
 ## Detailed Implementation Plan
 
-Protected files left **unmodified**: `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `crates/srx-sn/bench/llm/tasks.yaml` (`30`), and `brand/themes/shulni.toml`. Note: `t-v01-yield-hoisting` (`SN-DEF-003`) and `t-v02-modules` (`crates/srx-sn/src/pkg.rs`) are already `status = "done"` on `HEAD`.
+Do not modify `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `crates/srx-sn/bench/llm/tasks.yaml` (`30`), or `brand/themes/shulni.toml`. At commit `69daa31`, `t-v01-yield-hoisting` (`SN-DEF-003`) and `t-v02-modules` (`crates/srx-sn/src/pkg.rs`) have `status = "done"`.
 
 ### Target Files to Create/Modify
 
@@ -322,113 +322,142 @@ Protected files left **unmodified**: `.srx/gates.yaml` (`18 + 7`), `.srx/c11-too
 
 * **Type / Scope:** Pure Rust `std` `edit-CAS` lease store and JSONL encoder.
 * **Proposed Changes:**
-  * Increment `Sidecar.schema_version` from `1` to `2` with safe miss/rebuild on older versions.
-  * Split `target/sn-cache/leases/` (mutable sidecars keyed by `(prompt_epoch, sha256(path))` storing `hash_alg: "sha256"` and `file_hash` inside) from optional `target/sn-cache/ir/` (immutable content-addressed `scc_summaries`). Retain the last `N` prompt epochs.
-  * Add advisory locking (`flock`) around `apply_batch_patch`, accept a per-file map of `Sidecar` records, reject overlapping spans in one file, sort same-file splice ops in descending byte-offset order, merge in memory once, write unique temp path (`sn.tmp.<pid>.<op_idx>`) + `rename`, and add crash-recovery journal notes.
-  * Count all files under `target/sn-cache/` (including `ir/` entries and stale `.tmp.*`) inside `enforce_cache_cap` (`50 MiB`).
-  * Apply span-level `K-INV-12` secret redaction inside `format_diagnostic_jsonl` and accept the failing function's actual `@fn:k` handle.
+  * Increment `Sidecar.schema_version` from `1` to `2`. Add `hash_alg: "sha256"` and `parse_sidecar_yaml`.
+  * Split `target/sn-cache/leases/<epoch>_<path_hash16>.yaml` (retaining `N = 8` epochs) from optional `target/sn-cache/ir/<scc_hash>.cache`.
+  * Rebuild `ir/` entries silently on miss or old schema. Fail closed with exit `2` in `cas-patch` on missing, evicted, or `v1` leases (only `cas-index` rebuilds).
+  * Serialize `apply_batch_patch` with `std::fs::File::lock()` (stable since Rust `1.89`, zero `unsafe`) on `<cache_dir>/.lock`. Return exit `3` on lock failure.
+  * Update `apply_batch_patch(sidecars: &BTreeMap<PathBuf, Sidecar>, ops: &[PatchOp]) -> Result<(), CasError>`. Add `CasError::OverlapSpan` and `CasError::LockFailed`.
+  * Add `start_byte` and `end_byte` to `FunctionLease` and `PatchOp`. Reject overlapping spans in one file.
+  * Sort same-file splice operations in descending byte-offset order and merge in memory. Stage sibling temporary files (`<dir>/.<name>.tmp.<pid>.<op_idx>`) before `rename`. Roll back on non-fatal I/O errors and document `SIGKILL` recovery with `git checkout`.
+  * Scan `target/sn-cache/` recursively in `enforce_cache_cap` (`50 MiB`). Evict `ir/` before `leases/`. Skip `.lock` and `.tmp.*` files younger than `60 s`.
+  * Reuse `inspect::scrub_secret_text` for span-level `K-INV-12` redaction (`"[REDACTED:K-INV-12]"` to next whitespace, quote, or newline) across `msg` and `delta`. Keep `format_diagnostic_jsonl`'s existing `handle: &str` parameter.
 
-#### 2. `crates/srx-sn/src/main.rs` and `crates/srx-sn/src/pkg.rs` (Modify — Phases 0 & 2)
+#### 2. `crates/srx-sn/src/lib.rs`, `main.rs`, and `pkg.rs` (Modify — Phases 0 & 2)
 
-* **Type / Scope:** Pure Rust `std` CLI dispatcher and shipped multi-file package pipeline.
+* **Type / Scope:** Pure Rust `std` crate entry, CLI dispatcher, and multi-file package pipeline.
 * **Proposed Changes:**
-  * Load persisted leases from `--cache-dir` in `cmd_cas_patch` (exit `2` on stale 5-tuple) instead of rebuilding from live disk files.
-  * Pass actual `@fn:k` handles to `format_diagnostic_jsonl` in both `cmd_check` and `cmd_pkg_check`.
-  * Route `check`, `emit-c11`, `cas-index`, `cas-patch`, `pkg-check`, `pkg-emit-c11`, and `budget` through one shared `CompileConfig` accepting `--profile host|rp2350` (default `host`). Include `sn.lock` digest in package cache keys.
-  * (Phase 2, gated on `G2`) Add `srx-sn guide <topic>` returning one `<= 400`-token card from `guide.rs`.
+  * Define `CompileConfig { target_profile: TargetProfile, cache_dir: Option<PathBuf>, enable_ir_cache: bool }` in `lib.rs`.
+  * Add non-breaking `*_with_config` wrappers on `check_source`, `lower_and_check`, `check_package`, and `emit_c11`. Leave `pkg-lock`, `graph`, and `fix-plan` profile-independent.
+  * Load persisted leases from `--cache-dir` in `cmd_cas_patch`. Exit `2` on stale 5-tuples. Add `--expect-body-hash`, `--expect-sig-hash`, `--expect-file-hash`, and `--batch-manifest <json>` flags for `K <= 4` batches.
+  * Reject unknown `--*` flags in `cmd_check`, `cmd_emit_c11`, and `cmd_cas_index`.
+  * Return partial handle tables on `Err` so `cmd_check` and `cmd_pkg_check` pass `@fn:k` (fallback `"@file"` from `inspect.rs:344-355`).
+  * Route `check`, `emit-c11`, `cas-index`, `cas-patch`, `pkg-check`, `pkg-emit-c11`, and `budget` through `CompileConfig`. Accept `--profile host|rp2350` (default `host`, mapping `rp2350` to `TargetProfile::McuRp2350`). Use `"none"` for `sn.lock` digest when absent without `--locked`.
+  * (Phase 2, gated on `G2`) Add `srx-sn guide <topic>` returning one `<= 400`-token YAML card. Valid topics: `base`, `slice`, `lease`, `math`, `crypto`, `sys`, `entropy`, `reactor`, `spsc`. Exit `3` on unknown topics.
 
-#### 3. `crates/srx-sn/src/ir.rs` (Modify — Phase 0)
+#### 3. `crates/srx-sn/src/frontend.rs` and `crates/srx-sn/src/ir.rs` (Modify — Phase 0)
 
-* **Type / Scope:** Pure Rust `std` typed SSA IR and static checker.
+* **Type / Scope:** Pure Rust `std` frontend AST, typed SSA IR, and static checker.
 * **Proposed Changes:**
-  * Strip `Span` fields before hashing `body_hash`; clarify in spec that comment edits preserve `body_hash` while invalidating whole-file `file_hash` leases.
-  * Hash transitive callee `sig_hash`, `inferred_effects`, `frame_bytes`, and referenced `struct`/`enum`/`const`/`extern` layout hashes in `dep_env_hash`; include `is_pub`, `is_crypto_leaf`, param names, `contracts`, and `inferred_effects` in `sig_text`.
-  * Mirror `sn-base::TargetProfile` (`Host`, `Rp2350`) with a parity test; reject `! {Alloc}` (`SN-MEM-03`), `Aes256GcmSivHostOnly` (`G17.4`), and unannotated pure recursion on `Rp2350`.
-  * Add `contracts: Vec<ContractIr>` to `FnIr`, validate pure/non-secret predicates, mark contract weakening `requires_human_approval: true` in `edit-CAS`, and include contracts in hashes (Q1).
-  * Replace incomplete `expr_is_secret`, `MethodCall`, `ConstDecl`, and `ExternDecl` skips with recursive type-indexed `Secret<T>` taint tracking. Replace substring lock matching with type-level guard tracking inside `check_nested_stmts`.
-  * Add basic expression, assignment, call-arity, return, and match-exhaustiveness checks so invalid inputs fail in `ir.rs`.
+  * Add `start_byte: usize` and `end_byte: usize` to `frontend::Span`, `span: Span` to `frontend::Contract`, and `Stmt::Break`/`Stmt::Continue` AST variants.
+  * Strip `Span` fields in a canonical serializer for `body_hash` (replacing `Debug`). Document in `specs/sn.md` that comment edits preserve `body_hash` but invalidate `file_hash` leases.
+  * Compute transitive `dep_env_hash` and `sig_hash` in Pass 3 (reverse topological SCC order) using deterministic cycle hashing for pure SCCs. Include `is_pub`, `is_crypto_leaf`, parameter names, `contracts`, and `inferred_effects` in `sig_text`.
+  * Mirror `sn-base::TargetProfile` (`Host`, `McuRp2350`). On `McuRp2350`, reject `! {Alloc}` (`SN_MEM_03`, `CapabilityChange`), `Aes256GcmSivHostOnly` (`PQC_PROFILE`, `PqcUnsafe`), and all pure recursive SCCs (`MCU_REC`, `Mechanical`).
+  * Add `ContractIr { kind: ContractKind, expr: Expr, span: Span }` to `FnIr`. Reserve `result` for `ensures` return binding and reject parameter shadowing. Include contracts in `body_hash`, `sig_text`, and `dep_env_hash`. Set `requires_human_approval: true` on any contract hash change (decidable rule, Q1).
+  * Add a built-in `LockGuard` type tracked per lexical scope, including inside `check_nested_stmts`. Add an `allow_secret` attribute for `ExternDecl`.
+  * Replace `expr_is_secret`, `ConstDecl`, and `ExternDecl` skips with recursive type-indexed `Secret<T>` taint tracking. Replace `MethodCall`'s 7-method denylist with an explicit pure allowlist.
+  * Add bidirectional integer-literal typing (preserving `let x: U32 = 1`) with expression, assignment, call-arity, return, and match-exhaustiveness checks so invalid inputs fail in `ir.rs`.
 
 #### 4. `crates/srx-sn/src/c11.rs` (Modify — Phase 0)
 
 * **Type / Scope:** Pure Rust `std` strict ISO C11 emitter (`Backend Tier 1`).
 * **Proposed Changes:**
-  * Emit `requires` checks at entry and `ensures` checks once through one `__sn_ret` epilogue binding (Q1).
-  * Remove silent `IrTy::U64`/`"0u"` fallbacks, reject misplaced `?`, and reject mismatched error payloads instead of zero-initializing via `coerce_value`.
-  * Invert `G17.3` crypto exclusion to an IR/object-symbol (`nm`) allowlist of declared non-crypto ABI helpers, retaining the 4-token text scan as defense-in-depth. Guard freestanding `<string.h>` usage for `RP2350`.
+  * Emit `requires` checks at entry. Check `ensures` once on existing `sn_ret` (`c11.rs:885-909`) before returning in yielding loops and non-yielding epilogues (skip binding on `Unit`, Q1).
+  * Remove implicit `IrTy::U64` and `"0u"` fallbacks. Return `Result` errors for unsupported `MethodCall`, misplaced `?`, and mismatched payloads. Fix zero-init mismatches in `emit_return_coerced` (`c11.rs:1582-1597`), not `coerce_value`.
+  * Note `c11.rs:94` currently checks only `f.is_crypto_leaf`. Add an IR/AST symbol check plus a secondary 4-token scan (`subtle`, `zeroize`, `HostOsSlab`, `McuStaticVault`). Run `nm` allowlisting (12 static helpers plus `extern srx_sn_ct_eq`) inside `conformance.rs` using `C11Toolchain`.
+  * Guard `#include <string.h>` under `!defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0`. Emit a freestanding `static void sn_memcpy(...)` helper for `sn_u64_to_i64` and `sn_pun_u64`.
 
 #### 5. `crates/srx-sn/src/inspect.rs` (Modify — Phase 0)
 
 * **Type / Scope:** Pure Rust `std` graph, budget, and fix-plan reporter.
 * **Proposed Changes:**
-  * Update `compute_corpus_budget` to sum `core0` + `core1` peak call graphs + shared `SpscRing` + static `.data`/`.bss` + dual ISR reserves + `24 KiB` `CryptoArena` against `<= 256 KiB` SRAM, marking output advisory behind post-link ELF/`.su`/`.stack_sizes` sums.
-  * Add `scc_summaries` hit/miss counters when disk IR caching is enabled.
+  * Reuse `MCU_CRYPTO_ARENA_MAX_BYTES` (`24 KiB`, `crates/sn-base/src/crypto.rs:27`). Accept `core0`/`core1` entrypoints, `dual_isr_bytes` (`4096 B` default), `SpscRing`, and static `.data`/`.bss` sizes in `compute_corpus_budget`.
+  * Emit `"advisory": true` in `render_budget_json`. Note `G5` passes only on post-link ELF, `.su`, and `.stack_sizes` sums `<= 256 KiB`.
+  * Add `scc_summaries` hit and miss counters on `ModuleIr` for disk IR caching.
 
 #### 6. `crates/srx-sn/src/guide.rs` (Modify — Phases 0 & 2)
 
 * **Type / Scope:** Pure Rust `std` stdlib index and `llguidance` EBNF exporter.
 * **Proposed Changes:**
-  * Compose `CRYPTO_INDEX_YAML` from one source array (removing the duplicate block inside `STDLIB_INDEX_YAML`).
-  * Synchronize `sn-base` and `sn-sys` exports (`I8`, `I16`, `Str`, `Option<T>`, `Result<T, E>`, `trap_*_i64`, `SRX_ABI_VERSION`, `TrapKind`, `digest`, `sha3`) and document why `aead` and `vault` (`McuStaticVault`) remain excluded from Stage 1 C11 (`ADR-0001`).
-  * Rename `pure` effect group to `non_yielding` and align `break_stmt`/`continue_stmt` with `frontend.rs`.
-  * Keep a conservative upper-bound token estimator inside pure-`std` `srx-sn`; keep exact `qwen2.5-coder` BPE counting out-of-process in `crates/srx-sn/bench/blood/`.
+  * Build `CRYPTO_INDEX_YAML` from one `&'static [&'static str]` slice. Remove the duplicate block from `STDLIB_INDEX_YAML`.
+  * Synchronize `sn-base` and `sn-sys` `pub use` items (`I8`, `I16`, `Str`, `Option<T>`, `Result<T, E>`, `trap_*_i64`, `SRX_ABI_VERSION`, `TrapKind`, `crypto`, `lease`, `slice`, `digest`, `sha3`, `reactor`, `entropy`).
+  * Document why `Backend Tier 1` ISO C11 excludes `aead`, `vault` (`McuStaticVault`), and `x25519` (`ADR-0001`). Fix stale `"Stage 1 C11"` text at `guide.rs:24,38,55`.
+  * Rename the `pure` effect group to `non_yielding`. Keep `break_stmt` and `continue_stmt` aligned with new `Stmt::Break`/`Stmt::Continue` AST nodes.
+  * Keep an over-estimating token heuristic inside pure-`std` `srx-sn` (`<= 2,000` index, `<= 260` crypto). Run exact `qwen2.5-coder` BPE counting in `crates/srx-sn/bench/blood/tokenize_bpe.py`.
 
-#### 7. `crates/srx-sn/probes/blood/main.sn` and `baseline.c` (Modify — Phase 1)
+#### 7. `crates/srx-sn/probes/blood/main.sn`, `baseline.c`, and `bench_driver.c` (Modify/Create — Phase 1)
 
-* **Type / Scope:** `G0` ARM64 effect-overhead probe and existing ISO C11 baseline (`100,000` rounds across 3 handlers).
+* **Type / Scope:** `G0` ARM64 effect-overhead probe, ISO C11 baseline (`100,000` rounds across 3 handlers), and benchmark driver.
 * **Proposed Changes:**
-  * Replace the dead `rounds` stub in `main.sn` with a looping workload matching `srx_blood_baseline_run`.
-  * Add `#ifdef SRX_BLOOD_BENCH` warm timing (`>= 10,000` iterations, `p50`/`p95`/`p99` and cycles) without altering default checksum assertions.
+  * Replace the unused `rounds` stub in `main.sn` with a `match (i % 3)` loop matching `baseline.c` wrapping math. Place `timer_tick()` and `io_emit()` outside the hot loop.
+  * Create `crates/srx-sn/probes/blood/bench_driver.c` implementing `io_emit`, `timer_tick`, and `timespec_get` warm timing (`>= 10,000` iterations, `p50`/`p95`/`p99`). Guard optional ARM64 cycle reads outside `-pedantic-errors`.
+  * Add matching `#ifdef SRX_BLOOD_BENCH` timing to `baseline.c` without changing default checksum assertions.
 
-#### 8. `crates/srx-sn/probes/rp2350/main.sn` and `spsc_harness.c` (Modify — Phase 1)
+#### 8. `crates/srx-sn/probes/rp2350/main.sn`, `spsc_harness.c`, and `check_sram.py` (Modify/Create — Phase 1)
 
 * **Type / Scope:** `G5` `RP2350` dual-core SRAM and `SPSC` probe.
 * **Proposed Changes:**
-  * Loop `core1_drain` up to `limit` items instead of popping once.
-  * Add `-fstack-usage` and linker-map accounting scripts summing both cores, `SpscRing`, `.data`/`.bss`, dual ISR reserves, and `24 KiB` `CryptoArena` `<= 256 KiB` with zero `malloc`/`free`/`sbrk` in `nm`.
+  * Loop `core1_drain` up to `limit` items, return drained count (`U32`), and stop early on empty pop.
+  * Create `crates/srx-sn/probes/rp2350/check_sram.py` summing `core0`, `core1`, `SpscRing`, `.data`/`.bss`, `4096 B` dual ISR reserve, and `24 KiB` `CryptoArena`. Verify `<= 256 KiB` and zero `malloc`, `free`, or `sbrk` symbols in `nm`. Exit `0` with `unmeasured` when `arm-none-eabi-gcc` is absent.
 
-#### 9. `crates/srx-sn/bench/blood/` (`README.md`, `main.blood`, `eval.yaml`, `verify.py`, `tokenize_bpe.py`, `fixtures/`) (Create — Phase 1)
+#### 9. `crates/srx-sn/bench/blood/` (`README.md`, `main.blood`, `eval.yaml`, `verify.py`, `tokenize_bpe.py`, `gen_fixtures.py`) (Create — Phase 1)
 
-* **Type / Scope:** Supplemental `G0`/`G2` harness outside protected `tasks.yaml` and `.srx/gates.yaml`.
+* **Type / Scope:** Supplemental `G0`/`G2` harness outside protected `tasks.yaml` and `.srx/gates.yaml` (gated on resolving Q4).
 * **Proposed Changes:**
-  * `README.md`: Pin `anomalyco/blood` commit SHA + `MIT` receipt (Q4), hardware/SoC metadata, GPU-hour cap, and clean exit `0` (`unmeasured`) skip rule.
-  * `main.blood`: Equivalent workload to `probes/blood/main.sn` timed at `-O3` (`--lto=thin` logged separately).
-  * `eval.yaml`: Reference `tasks.yaml` IDs `T-01`–`T-30` read-only, define delta tasks + novel-API recall controls + explicit `shulini_minimal` mapping + Blood arm grammar bindings.
-  * `verify.py`: Executable verifier runners for `tasks.yaml` labels (`abi_size_offset`, `sn_ir_02_pass`, `sn_ir_03_pass`, `contract_parse_check`, `cas_stale_reject`, `spsc_lossless`, etc.).
-  * `tokenize_bpe.py`: Out-of-process exact `qwen2.5-coder` BPE token counter emitting checked budget receipts.
-  * `fixtures/`: Reproducible `10k LOC` (`G1`) and `100k LOC` (cache cap) synthetic `.sn` corpora.
+  * `README.md`: Pin the `anomalyco/blood` commit SHA, `MIT` receipt (Q4), hardware metadata, `<= 12` GPU-hour cap per model (`24 GB` local GPU), and exit `0` (`unmeasured`) skip rule.
+  * `main.blood`: Implement the `probes/blood/main.sn` workload at `-O3`. Log `--lto=thin` separately.
+  * `eval.yaml`: Reference `tasks.yaml` IDs `T-01`–`T-30` read-only (keeping literal key `shulini_minimal`). Define delta tasks, novel-API recall controls, and Blood grammar bindings.
+  * `verify.py`: Implement executable verifiers for all `20` `tasks.yaml` labels (`abi_size_offset`, `unit_roundtrip`, `unit_boundary`, `unit_overflow`, `effect_row_check`, `state_transition`, `sn_ir_02_pass`, `sn_ir_03_pass`, `no_panic_check`, `contract_parse_check`, `negative_input_check`, `cas_stale_reject`, `c11_static_assert`, `abi_version_check`, `yaml_schema_check`, `sn_inv_01_reject`, `sn_inv_01_pass`, `dirty_rect_merge`, `oq2_format_select`, `spsc_lossless`).
+  * `tokenize_bpe.py`: Run `tokenizers` against cached `Qwen/Qwen2.5-Coder-7B-Instruct` tokenizer JSON and emit pass/fail budget receipts.
+  * `gen_fixtures.py`: Deterministically generate seeded `10k LOC` (`G1`) and `100k LOC` (cache cap) synthetic `.sn` corpora.
 
 #### 10. `crates/srx-sn/tests/conformance.rs` (Modify — Phase 0)
 
 * **Type / Scope:** Rust integration and C11 sanitizer conformance suite.
 * **Proposed Changes:**
-  * Cover `cas-patch` stale-lease exit `2`, concurrent `flock`, multi-file and same-file splice ordering + overlap rejection, `enforce_cache_cap` counting `ir/` and `.tmp.*`, span-level `K-INV-12` redaction, span-free `body_hash`, transitive `dep_env_hash`, `pkg-check --profile rp2350`, `requires`/`ensures` `__sn_ret` traps + weakening approval flags, recursive `SN-INV-01`, type-level `G12` locks, `nm` crypto allowlist, `sn-base::TargetProfile` parity, and pure-`std` `guide.rs` export parity.
+  * Migrate `lock_held_across_yielding_call_rejected_sn_ir_03` (`conformance.rs:64-75`) to `LockGuard` and update `apply_batch_patch` callers (`conformance.rs:176,193`).
+  * Test `cas-patch` stale-lease exit `2`, `File::lock()` contention, splice ordering, overlap rejection, and recursive `enforce_cache_cap` for `ir/` and `.tmp.*`.
+  * Test span-level `K-INV-12` redaction, span-free `body_hash`, Pass 3 `dep_env_hash`, and `pkg-check --profile rp2350`.
+  * Test `requires`/`ensures` `sn_ret` traps, contract-change approval flags, recursive `SN-INV-01`, and lexical `G12` lock checks.
+  * Test per-OS `nm` crypto allowlisting, pure-`std` `sn-base::TargetProfile` source-parse parity, and pure-`std` `guide.rs` export parity.
 
-#### 11. `crates/sn-base/src/inline_str.sn` and `inline_buf.sn` (Create — Phase 2)
+#### 11. `crates/sn-base/sn.toml`, `inline_str.sn`, and `inline_buf.sn` (Create — Phase 2)
 
-* **Type / Scope:** `.sn`-native `sn-base` modules (`t-v02-sn-stdlib`).
+* **Type / Scope:** `.sn`-native `sn-base` package (`t-v02-sn-stdlib`; requires integer const generics in `frontend.rs`, `mono.rs`, `ir.rs`, `c11.rs`, `guide.rs`).
 * **Proposed Changes:**
-  * Implement generic-only `InlineStr<N>` and `InlineBuf<T, N>` (Q2) with zero heap fallback (`Result<_, CapacityError>`), `SN-MEM-04` `Secret<T>` rejection, and `RP2350` max-`N` lint. Leave `16 B` `srx_slice_t` unchanged.
+  * Create `crates/sn-base/sn.toml` package manifest.
+  * Define `CapacityError`, `InlineStr<N>` (`len: U32`, `[U8; N]`, UTF-8 invariant), and `InlineBuf<T, N>` (`len: U32`, `[T; N]`) with `new`, `push`, `as_slice`, `len`, `capacity` (Q2).
+  * Enforce `SN-MEM-04` (`Secret<T>` rejection) and an `RP2350` max-`N` lint (`> 256 B` warning, `> 4096 B` error). Leave `16 B` `srx_slice_t` unchanged.
 
-#### 12. `design/rfc-blood-matrix.md`, `plan/tasks/`, `specs/sn.md`, `specs/wasm.md`, and `crates/sn-base/src/math.rs` (Modify/Create — Separate Hygiene / Phase 3 PRs)
+#### 12. `plan/tasks/`, `design/rfc-blood-matrix.md`, `specs/sn.md`, `specs/wasm.md`, `crates/sn-base/src/math.rs`, and `crates/srx-sn/tests/wasm_blood_wit.rs` (Create/Modify — Separate Hygiene / Phase 3 PRs)
 
-* **Type / Scope:** Design promotion, task tracking, normative specs, and `TrapKind` alignment.
+* **Type / Scope:** Split task tracking, design promotion, normative specs, `TrapKind` alignment, and Phase 3 fixture.
 * **Proposed Changes:**
-  * `design/rfc-blood-matrix.md` (Modify): Promote `Status: Draft` → `Active` once Phase 0–1 sign-off finishes.
-  * `plan/tasks/t-v01-blood-baseline.md` (Create): Track standalone P0 Phase 0 fixes and Phase 1 `G0`/`G2` runs without changing protected counts.
-  * `specs/sn.md` (Modify — separate hygiene PR): Fix `Shulini` → `Shulni`, `Stage 1` → `Backend Tier 1`, `[workspace].exclude` → `[workspace].members`, `srx-xtask`/`srx-docgen` → `sn-xtask`, `file_blake3` → `hash_alg: "sha256"` + `file_hash`, `9`-verb vs. `10`-verb `PqcEngine`, and "sole Wave 0–3 backend" wording.
-  * `specs/wasm.md` and `crates/sn-base/src/math.rs` (Modify — Phase 3): Add `sbc-tight`/`desktop-cli` presets, cumulative `cabi_realloc` + chunked streaming rules, per-instance PQC `u64` handle tables + rate limits, and reconcile `TrapKind` (noting SemVer break due to absent `#[non_exhaustive]`).
+  * `plan/tasks/t-v01-compiler-hardening.md` (Create): Standalone Phase 0 P0 fixes (`epic = "e-v01-bootstrap"`, `depends_on = ["t-v01-yield-hoisting"]`, `ext.milestone = "v0.1.0"`, `ext.satisfies_gates = ["G1", "G9", "G15", "G17.6"]`).
+  * `plan/tasks/t-v01-blood-eval.md` (Create): Phase 1 `G0`/`G2` runs (`epic = "e-v01-bootstrap"`, `depends_on = ["t-v01-compiler-hardening"]`, `ext.milestone = "v0.1.0"`, `ext.satisfies_gates = ["G0", "G2", "G5"]`).
+  * `design/rfc-blood-matrix.md` (Modify): Promote `Status: Draft` to `Active` after Phase 0–1 sign-off finishes.
+  * `specs/sn.md` (Modify — hygiene PR): Replace `Shulini` with `Shulni`, `Stage 1` with `Backend Tier 1`, `[workspace].exclude` with `[workspace].members`, `srx-xtask`/`srx-docgen` with `sn-xtask`, and `file_blake3` with `hash_alg: "sha256"` + `file_hash`. Set `PqcEngine` to `10` verbs (`crypto.rs:513`), replace `"sole Wave 0–3 backend"` with `"Backend Tier 1 portable C11 emitter (Backend Tier 2 wasm32 ships in v0.3.0)"`, add missing §6 CLI subcommands, document `Sidecar` v2 and comment-edit rules, and note `.workspace = true`. Clean stale `Shulini`/`Stage 1` strings in `lib.rs:1,4`, `c11.rs:102,230`, `conformance.rs:104`, and `baseline.c:2`.
+  * `specs/wasm.md` (Modify — Phase 3): Add `sbc-tight` and `desktop-cli` presets, cumulative `cabi_realloc`, chunked streaming, per-instance PQC `u64` handle tables, and rate limits.
+  * `crates/sn-base/src/math.rs` (Modify — Phase 3): Pin canonical `TrapKind` (`AddOverflow`, `SubUnderflow`, `MulOverflow`, `DivByZero`, `DivOverflow`, `ShiftRange`, `Bounds` with `Display` strings `"shift width out of range"` and `"index out of bounds"` plus `#[non_exhaustive]`). Document SemVer break and rollback via pinned crate version.
+  * `crates/srx-sn/tests/wasm_blood_wit.rs` (Create — Phase 3): Host-mediated `WIT` fixture running Shulni and pinned Blood `wasm32` guests.
+
+### Buildable Checkpoint Order
+
+1. **Checkpoint 1 (`cas.rs` + `frontend.rs` `Span`):** `Sidecar` v2, `File::lock()`, byte-span splicing, recursive `enforce_cache_cap`, and `K-INV-12` scrub.
+2. **Checkpoint 2 (`lib.rs` + `main.rs` + `pkg.rs` + `ir.rs` + `c11.rs` + `inspect.rs`):** `CompileConfig` (rollback via `*_with_config` wrappers), Pass 3 Merkle hashes, `McuRp2350` checks, contracts, `LockGuard`, recursive `SN-INV-01`, freestanding `sn_memcpy`, and `advisory` SRAM budget.
+3. **Checkpoint 3 (`guide.rs` + `conformance.rs` + `probes/`):** Export parity, `nm` allowlist, probe loops, `bench_driver.c`, and `check_sram.py`.
+4. **Checkpoint 4 (`bench/blood/` + Phase 2/3 specs):** Q4-pinned `G0`/`G2` harness, Phase 2 const generics + `InlineStr`/`InlineBuf`, and Phase 3 `wasm32`/`TrapKind` (rollback `specs/wasm.md` preset flags independently).
 
 ### Verification Plan
 
 * **Formatting & Linting:** `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
-* **Unit & Conformance (Phase 0):** `cargo test --workspace` and `cargo test -p srx-sn --test conformance` (strict ISO C11 `-std=c11 -pedantic-errors -Werror` with UBSan/ASan/MSan/TSan matrix per `G9`).
+* **Unit & Conformance (Phase 0):** `cargo test --workspace` and `cargo test -p srx-sn --test conformance` under strict ISO C11 (`-std=c11 -pedantic-errors -Werror`, skipping MSan outside Linux Clang and MSan/TSan on MSVC per `OQ-1`).
 * **Repo & Site Checks:** `cargo xtask docs check --strict`, `cargo xtask plan check`, `cargo xtask agents check`, `cargo xtask gates check`, `cargo xtask site check`, and `cargo xtask hook pre-commit`.
 * **Phase 1 Benchmarks (`G0` / `G2`):**
-  * `srx-sn check --profile rp2350 crates/srx-sn/probes/rp2350/main.sn` and post-link ELF/`.su`/`.stack_sizes` sum `<= 256 KiB` (zero `malloc`/`free`/`sbrk` in `nm`).
-  * `probes/blood/baseline.c` versus lowered `probes/blood/main.sn` (`-std=c11 -O2`, `>= 10,000` iterations, `<= 10%` median overhead) plus pinned Blood `-O3` reference log.
-  * `10k LOC` warm `Check Tier 0` (`p99 <= 100 ms`, zero SMT, cache hit/miss counters).
-  * `crates/srx-sn/bench/blood/verify.py` + `tokenize_bpe.py` + `eval.yaml` run (`T-21`–`T-25` reported separately; task-clustered 95% confidence intervals).
-* **Phase 3 (`v0.3.0`):** `G10` differential fuzz (`>= 10,000` programs between `Backend Tier 1` and `Backend Tier 2`) plus host-mediated `WIT` interop fixture running Shulni and pinned Blood `wasm32` guests under `sbc-tight` and `desktop-cli` presets.
+  * Run `srx-sn check --profile rp2350 crates/srx-sn/probes/rp2350/main.sn` and `check_sram.py` (`<= 256 KiB` SRAM, zero `malloc`/`free`/`sbrk` in `nm`).
+  * Compare `probes/blood/baseline.c` to lowered `probes/blood/main.sn` via `bench_driver.c` (`-std=c11 -O2`, `>= 10,000` iterations, `<= 10%` median overhead). Log a pinned Blood `-O3` run.
+  * Measure `10k LOC` warm `Check Tier 0` (`10` warmup, `100` measured iterations, `p99 <= 100 ms`, zero SMT) with cache hit and miss counters.
+  * Run `verify.py` and `tokenize_bpe.py` against `eval.yaml`. Report `T-21`–`T-25` separately with task-clustered 95% confidence intervals.
+* **Phase 3 (`v0.3.0`):** Run `G10` differential fuzzing (`>= 10,000` programs across `Backend Tier 1` and `Backend Tier 2`) and `crates/srx-sn/tests/wasm_blood_wit.rs` under `sbc-tight` and `desktop-cli`.
 
 ---
 
