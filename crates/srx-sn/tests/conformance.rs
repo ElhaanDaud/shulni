@@ -6732,3 +6732,226 @@ int main(void) {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn render_fix_plan_json_delegates_requires_human_approval() {
+    use srx_sn::inspect::{RepairItem, render_fix_plan_json};
+
+    let make = |code: &str, fix_kind: FixKind| RepairItem {
+        code: code.to_owned(),
+        line: 1,
+        col: 1,
+        fn_name: "f".to_owned(),
+        handle: "@fn:0".to_owned(),
+        fix_kind,
+        action: "fix".to_owned(),
+        message: "msg".to_owned(),
+    };
+    let items = vec![
+        make("M1", FixKind::Mechanical),
+        make("S1", FixKind::StaleHandle),
+        make("S2", FixKind::SplitRequired),
+        make("C1", FixKind::ContractChange),
+        make("P1", FixKind::PqcUnsafe),
+    ];
+    let json = render_fix_plan_json("a.sn", &items);
+    assert!(json.contains("\"auto_fixable_count\":1"), "{json}");
+    assert!(json.contains("\"human_approval_count\":2"), "{json}");
+    assert!(
+        json.contains("\"code\":\"M1\"")
+            && json.contains("\"fix_kind\":\"mechanical\",\"action\":\"fix\",\"auto_fixable\":true,\"requires_human_approval\":false"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"fix_kind\":\"stale_handle\",\"action\":\"fix\",\"auto_fixable\":false,\"requires_human_approval\":false"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"fix_kind\":\"split_required\",\"action\":\"fix\",\"auto_fixable\":false,\"requires_human_approval\":false"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"fix_kind\":\"contract_change\",\"action\":\"fix\",\"auto_fixable\":false,\"requires_human_approval\":true"),
+        "{json}"
+    );
+    assert!(
+        json.contains("\"fix_kind\":\"pqc_unsafe\",\"action\":\"fix\",\"auto_fixable\":false,\"requires_human_approval\":true"),
+        "{json}"
+    );
+}
+
+#[test]
+fn width_accurate_shift_traps_c11_and_wasm() -> Result<(), String> {
+    let src = "\
+pub fn shl_u8(x: U8, n: U64) -> U8 ! {} { x << n }
+pub fn shl_u16(x: U16, n: U64) -> U16 ! {} { x << n }
+pub fn shl_u32(x: U32, n: U64) -> U32 ! {} { x << n }
+pub fn shr_u32(x: U32, n: U64) -> U32 ! {} { x >> n }
+pub fn shl_assign_u32(x: U32, n: U64) -> U32 ! {} {
+    let v: U32 = x
+    v <<= n
+    v
+}
+pub fn shl_const_u8_oob(x: U8) -> U8 ! {} { x << 8 }
+pub fn shl_const_u32_ok(x: U32) -> U32 ! {} { x << 31 }
+";
+    let module = check_source("shift_widths.sn", src).map_err(|e| format!("{e:?}"))?;
+    let c_art = emit_c11(&module, "shift_widths").map_err(|e| format!("{e:?}"))?;
+    let c = &c_art.c_source;
+    assert!(
+        c.contains("sn_shl_u64((uint64_t)(sn_v_x), (uint64_t)(sn_v_n), 8u)"),
+        "expected U8 width 8u:\n{c}"
+    );
+    assert!(
+        c.contains("sn_shl_u64((uint64_t)(sn_v_x), (uint64_t)(sn_v_n), 16u)"),
+        "expected U16 width 16u:\n{c}"
+    );
+    assert!(
+        c.contains("sn_shl_u64((uint64_t)(sn_v_x), (uint64_t)(sn_v_n), 32u)"),
+        "expected U32 width 32u:\n{c}"
+    );
+    assert!(
+        c.contains("sn_shr_u64((uint64_t)(sn_v_x), (uint64_t)(sn_v_n), 32u)"),
+        "expected U32 shr width 32u:\n{c}"
+    );
+    assert!(
+        c.contains("sn_shl_u64((uint64_t)(sn_v_v_0), (uint64_t)(sn_v_n), 32u)"),
+        "expected U32 <<= width 32u:\n{c}"
+    );
+    assert!(
+        c.contains("sn_shl_u64((uint64_t)(sn_v_x), (uint64_t)((uint64_t)8ull), 8u)"),
+        "expected U8 << 8 to bypass fast path and trap:\n{c}"
+    );
+    assert!(
+        c.contains("<< 31u"),
+        "expected U32 << 31 to keep direct fast path:\n{c}"
+    );
+
+    let wasm_art =
+        srx_sn::wasm::emit_wasm(&module, "shift_widths").map_err(|e| format!("{e:?}"))?;
+    assert!(!wasm_art.wasm_bytes.is_empty());
+
+    let dir = temp_dir("width_shift_traps");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&c_art, &out_dir, &abi_dir, "shift_widths")?;
+
+    let ok_driver = dir.join("ok.c");
+    fs::write(
+        &ok_driver,
+        "#include <stdint.h>\n\
+         #include \"shift_widths.h\"\n\
+         int main(void) {\n\
+             if (sn_shl_u8(1u, 7u) != 128u) return 1;\n\
+             if (sn_shl_u16(1u, 15u) != 32768u) return 2;\n\
+             if (sn_shl_u32(1u, 31u) != 2147483648u) return 3;\n\
+             if (sn_shr_u32(2147483648u, 31u) != 1u) return 4;\n\
+             if (sn_shl_assign_u32(1u, 31u) != 2147483648u) return 5;\n\
+             if (sn_shl_const_u32_ok(1u) != 2147483648u) return 6;\n\
+             return 0;\n\
+         }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let tc = C11Toolchain::detect();
+    let ok_bin = dir.join(format!("ok{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(&tc.bin);
+    cmd.current_dir(&dir);
+    if tc.is_msvc {
+        cmd.args([
+            "/nologo",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+            "/D_CRT_SECURE_NO_WARNINGS",
+        ]);
+        cmd.arg(format!("/I{}", abi_dir.display()));
+        cmd.arg(out_dir.join("shift_widths.c"));
+        cmd.arg(&ok_driver);
+        cmd.arg(format!("/Fe:{}", ok_bin.display()));
+    } else {
+        cmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ]);
+        tc.push_san_args(&mut cmd, SanMode::Ubsan);
+        cmd.arg("-I").arg(&abi_dir);
+        cmd.arg(out_dir.join("shift_widths.c"));
+        cmd.arg(&ok_driver);
+        cmd.arg("-o").arg(&ok_bin);
+    }
+    let build = cmd.output().map_err(|e| e.to_string())?;
+    assert!(
+        build.status.success(),
+        "C11 compile failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&ok_bin).output().map_err(|e| e.to_string())?;
+    assert!(
+        run.status.success(),
+        "valid narrow shifts failed: {:?}",
+        run.status
+    );
+
+    for (name, call) in [
+        ("u8_shl_8", "sn_shl_u8(1u, 8u)"),
+        ("u16_shl_16", "sn_shl_u16(1u, 16u)"),
+        ("u32_shl_32", "sn_shl_u32(1u, 32u)"),
+        ("u32_shr_32", "sn_shr_u32(1u, 32u)"),
+        ("u32_shl_assign_32", "sn_shl_assign_u32(1u, 32u)"),
+        ("u8_const_8", "sn_shl_const_u8_oob(1u)"),
+    ] {
+        let drv = dir.join(format!("{name}.c"));
+        fs::write(
+            &drv,
+            format!(
+                "#include <stdint.h>\n#include \"shift_widths.h\"\nint main(void) {{ return (int){call}; }}\n"
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        let bin = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let mut tcmd = Command::new(&tc.bin);
+        tcmd.current_dir(&dir);
+        if tc.is_msvc {
+            tcmd.args([
+                "/nologo",
+                "/std:c11",
+                "/W4",
+                "/WX",
+                "/permissive-",
+                "/fp:strict",
+                "/D_CRT_SECURE_NO_WARNINGS",
+            ]);
+            tcmd.arg(format!("/I{}", abi_dir.display()));
+            tcmd.arg(out_dir.join("shift_widths.c"));
+            tcmd.arg(&drv);
+            tcmd.arg(format!("/Fe:{}", bin.display()));
+        } else {
+            tcmd.args(["-std=c11", "-pedantic-errors", "-Werror"]);
+            tcmd.arg("-I").arg(&abi_dir);
+            tcmd.arg(out_dir.join("shift_widths.c"));
+            tcmd.arg(&drv);
+            tcmd.arg("-o").arg(&bin);
+        }
+        let tb = tcmd.output().map_err(|e| e.to_string())?;
+        assert!(
+            tb.status.success(),
+            "trap build failed for {name}:\n{}",
+            String::from_utf8_lossy(&tb.stderr)
+        );
+        let tr = Command::new(&bin).output().map_err(|e| e.to_string())?;
+        assert!(
+            !tr.status.success(),
+            "expected {call} to trap cleanly, got {:?}",
+            tr.status
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

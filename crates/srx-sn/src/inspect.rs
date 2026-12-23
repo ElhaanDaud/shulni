@@ -459,9 +459,10 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
     let mut auto_fixable_count = 0usize;
     let mut human_approval_count = 0usize;
     for item in items {
-        if matches!(item.fix_kind, FixKind::Mechanical) {
+        if item.fix_kind.auto_fixable() {
             auto_fixable_count += 1;
-        } else {
+        }
+        if item.fix_kind.requires_human_approval() {
             human_approval_count += 1;
         }
     }
@@ -481,8 +482,8 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
         if idx > 0 {
             out.push(',');
         }
-        let auto_fixable = matches!(item.fix_kind, FixKind::Mechanical);
-        let requires_human_approval = !auto_fixable;
+        let auto_fixable = item.fix_kind.auto_fixable();
+        let requires_human_approval = item.fix_kind.requires_human_approval();
         let safe_msg = scrub_secret_text(&item.message);
         let _ = write!(
             out,

@@ -113,6 +113,15 @@ pub struct C11Options {
     pub target_profile: crate::ir::TargetProfile,
 }
 
+fn shift_bit_width(ty: &IrTy) -> u64 {
+    match ty {
+        IrTy::U8 | IrTy::I8 => 8,
+        IrTy::U16 | IrTy::I16 => 16,
+        IrTy::U32 | IrTy::I32 => 32,
+        _ => 64,
+    }
+}
+
 /// ISO C11 §5.2.4.1 minimum translation limit for `switch` cases per statement.
 const C11_MAX_SWITCH_CASES: usize = 1023;
 
@@ -518,17 +527,23 @@ pub fn emit_c11_with_options(
         let _ = writeln!(c_src);
         let _ = writeln!(
             c_src,
-            "static uint64_t sn_shl_u64(uint64_t a, uint64_t b) {{"
+            "static uint64_t sn_shl_u64(uint64_t a, uint64_t b, uint32_t width) {{"
         );
-        let _ = writeln!(c_src, "    if (b >= 64u) {{ sn_trap(); return 0u; }}");
+        let _ = writeln!(
+            c_src,
+            "    if (b >= (uint64_t)width) {{ sn_trap(); return 0u; }}"
+        );
         let _ = writeln!(c_src, "    return (uint64_t)(a << (unsigned)b);");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
         let _ = writeln!(
             c_src,
-            "static uint64_t sn_shr_u64(uint64_t a, uint64_t b) {{"
+            "static uint64_t sn_shr_u64(uint64_t a, uint64_t b, uint32_t width) {{"
         );
-        let _ = writeln!(c_src, "    if (b >= 64u) {{ sn_trap(); return 0u; }}");
+        let _ = writeln!(
+            c_src,
+            "    if (b >= (uint64_t)width) {{ sn_trap(); return 0u; }}"
+        );
         let _ = writeln!(c_src, "    return (uint64_t)(a >> (unsigned)b);");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
@@ -2415,11 +2430,12 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         } else {
                             "sn_shr_u64"
                         };
+                        let width = shift_bit_width(target_ty);
                         let tmp = self.fresh_tmp();
                         self.writeln(
                             indent,
                             &format!(
-                                "uint64_t {tmp} = {helper}((uint64_t)({lhs_expr}), (uint64_t)({val_expr}));"
+                                "uint64_t {tmp} = {helper}((uint64_t)({lhs_expr}), (uint64_t)({val_expr}), {width}u);"
                             ),
                         );
                         (tmp, IrTy::U64)
@@ -2633,11 +2649,12 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     (tmp, IrTy::U64)
                 }
                 BinOp::Shl | BinOp::Shr => {
-                    let (lval, _) = self.lower_expr(lhs, indent);
+                    let (lval, lty) = self.lower_expr(lhs, indent);
                     let (rval, _) = self.lower_expr(rhs, indent);
+                    let width = shift_bit_width(&lty);
                     let tmp = self.fresh_tmp();
                     if let Expr::Int(k, _) = rhs.as_ref()
-                        && *k < 64
+                        && *k < width
                     {
                         let sym = op.as_str();
                         self.writeln(
@@ -2653,7 +2670,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         self.writeln(
                             indent,
                             &format!(
-                                "uint64_t {tmp} = {helper}((uint64_t)({lval}), (uint64_t)({rval}));"
+                                "uint64_t {tmp} = {helper}((uint64_t)({lval}), (uint64_t)({rval}), {width}u);"
                             ),
                         );
                     }

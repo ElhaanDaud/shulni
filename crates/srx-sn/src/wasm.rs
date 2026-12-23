@@ -2015,9 +2015,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_local_get(rhs_l);
                 self.emit_widen_to_i64(rhs_ty);
                 self.emit_local_set(r64);
-                // Trap on shift count >= 64 matching C11 sn_shl_u64/sn_shr_u64.
+                // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
                 self.emit_local_get(r64);
-                self.emit_i64_const(64);
+                self.emit_i64_const(shift_bit_width(lhs_ty));
                 self.code.push(0x5A); // i64.ge_u
                 self.code.push(0x04); // if void
                 self.code.push(0x40);
@@ -3142,6 +3142,15 @@ fn unwrap_ref_ty(ty: &IrTy) -> IrTy {
 
 fn is_signed_int_ty(ty: &IrTy) -> bool {
     matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
+}
+
+fn shift_bit_width(ty: &IrTy) -> i64 {
+    match ty {
+        IrTy::U8 | IrTy::I8 => 8,
+        IrTy::U16 | IrTy::I16 => 16,
+        IrTy::U32 | IrTy::I32 => 32,
+        _ => 64,
+    }
 }
 
 fn is_float_ty(ty: &IrTy) -> bool {
