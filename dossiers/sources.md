@@ -13,7 +13,7 @@ All `15` dossiers use live-verified `T1`–`T3` sources (`T0` unverified LLM mem
 | `zerolang` | `https://github.com/vercel-labs/zerolang` | `2026-12-22` | `Apache-2.0` | Live CLI concept comparison only. |
 | `blood` | `https://github.com/anomalyco/blood` | `2026-12-23` | `MIT` | Clean-room `G0` wave study (`anomalyco/blood`; distinct from `jkindrix/blood`). |
 | `moonbit` | `https://github.com/moonbitlang/moonbit-docs` | `2026-12-21` | `Apache-2.0` stdlib / Relaxed SSPL compiler | Compiler excluded from linking. |
-| `fire` | `https://github.com/justrach/firelang` | `2026-12-21` | `MIT` | Clean-room contract/package study. |
+| `fire` | `https://github.com/justrach/firelang` | `2026-12-23` | `MIT` | Clean-room contract, `Z3`/`Lean 4` replay, `firecode`, and package study (`v0.0.3.12`). |
 | `mojo` | `https://github.com/modular/modular` | `2026-12-22` | `Apache-2.0 WITH LLVM-exception` | Open-sourced Aug 2026 (`1.0`). |
 | `with` | `https://github.com/withlang-dev` | `2026-12-22` | `MIT` | Ownership & `c_import` comparison. |
 | `x07` | `https://github.com/x07lang/x07` | `2026-12-22` | `MIT OR Apache-2.0` | JSON AST patch comparison. |

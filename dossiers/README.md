@@ -16,7 +16,7 @@ This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary pe
 | [zerolang](./zerolang/README.md) | `vercel-labs/zerolang` | `Apache-2.0` | `Supersede` | Great JSON `fix --plan` UX; Shulni drops Node/TS and adds MCU + PQC. |
 | [blood](./blood/README.md) | `anomalyco/blood` | `MIT` | `Interop` / `Supersede` | `G0` wave study; Shulni drops `LLVM` & `@derive`, adds `RP2350` C11 + PQC. |
 | [moonbit](./moonbit/README.md) | `moonbitlang/*` | `Apache-2.0` / **Relaxed SSPL** | `Disqualified` (compiler) | Strong Wasm DX; Shulni stays `MIT`, zero-GC, and `WasmGC`-free. |
-| [fire](./fire/README.md) | `justrach/firelang` | `MIT` | `Supersede` | `SHA-256` pkgs & contracts; Shulni drops hard `Zig`/`Z3` runtime deps. |
+| [fire](./fire/README.md) | `justrach/firelang` | `MIT` | `Supersede` | `SHA-256` pkgs, `Z3`/`Lean 4` contracts & `firecode`; Shulni drops multi-runtime deps. |
 | [mojo](./mojo/README.md) | `modular/modular` | `Apache-2.0 + LLVM` | `Interop` | GPU/MLIR kernels (`1.0`); opposite hardware floor from SBC/MCU/ADE. |
 | [with](./with/README.md) | `withlang-dev/with` | `MIT` | `Supersede` | Self-hosted `MIT` + `c_import`; Shulni drops bundled LLVM & adds effects/PQC. |
 | [x07](./x07/README.md) | `x07lang/x07` | `MIT OR Apache-2.0` | `Supersede` | Structural patches; Shulni keeps plain-text `.sn` in Git via sidecar `edit-CAS`. |

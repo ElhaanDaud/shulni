@@ -17,7 +17,7 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `15` live-verified contem
 | **Zero** | Tiny native | Value + cap objects | Effect-visible | `check/fix --plan --json` | Static cap checks | None | `Apache-2.0` | `Supersede` |
 | **Blood** | `LLVM` + `wasm32` | Value + lexical own. | `needs`/`fails` caps | Def-addressed + `SKILL.md` | Refinement types | None | `MIT` | `Interop` / `Supersede` |
 | **MoonBit** | `WasmGC`, JS, native | Tracing GC | `!` error annot. | `SKILL.md` + token sampler | Inline snapshot tests | None | `Apache-2.0` / **SSPL** | `Disqualified` (comp.) |
-| **Fire** | Native (`Zig`) + `WASM` | Value/simple | Contracts | Digest `fire pkg` | External `Z3`/`Lean 4` | None | `MIT` | `Supersede` |
+| **Fire** | Native (`Zig`/sys) + `WASM` | Safe scalars/slices | Contracts | `firecode` (`ACP v2`) + `fire pkg` | `Z3` + opt `Lean 4` | None | `MIT` | `Supersede` |
 | **Mojo `1.0`** | CPU/GPU (MLIR) | Ownership + value | None | Python-like tokens | Compile-time typing | None | `Apache-2.0 + LLVM` | `Interop` |
 | **With** | Native (bundled LLVM) | Ownership | None | Generated agent guide | Ownership check | None | `MIT` | `Supersede` |
 | **X07** | Prototype native | Minimal | Explicit AST | RFC 6902 JSON AST patch | Schema check | None | `MIT OR Apache-2.0` | `Supersede` |
