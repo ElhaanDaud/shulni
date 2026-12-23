@@ -2,20 +2,22 @@
 
 use sn_base::{
     Aad, COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
-    CryptoSuite, LeaseError, PQC_ENVELOPE_HEADER_BYTES, Secret, TargetProfile,
+    CryptoSuite, DomainTag, LeaseError, PQC_ENVELOPE_HEADER_BYTES, Secret, TargetProfile,
     XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES,
     XWING_SS_M_BYTES, XWING_SS_X_BYTES,
 };
 use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind, ConditionedEntropy,
-    CoreReactor, ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode,
-    MAX_BYTES_PER_RESEED, McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest,
-    RingFull, SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
+    CoreReactor, ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES,
+    ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode, MAX_BYTES_PER_RESEED,
+    McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull,
+    SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
     STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, X25519_BASEPOINT,
-    chacha20_poly1305_open, chacha20_poly1305_seal, compsig_prehash_m_prime, hchacha20,
-    hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, poly1305_mac, sha3_256_digest,
-    sha3_512_digest, sha256_digest, sha512_digest, shake256_xof, x25519, x25519_basepoint,
-    x25519_checked, xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine,
+    chacha20_poly1305_open, chacha20_poly1305_seal, compsig_prehash_m_prime, ed25519_public_key,
+    ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand,
+    hkdf_sha256_extract, hmac_sha256, poly1305_mac, sha3_256_digest, sha3_512_digest,
+    sha256_digest, sha512_digest, shake256_xof, x25519, x25519_basepoint, x25519_checked,
+    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine,
 };
 
 #[test]
@@ -811,6 +813,249 @@ fn vault_xwing_kem_hkdf_to_xchacha_envelope_end_to_end() -> Result<(), CryptoErr
         Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
     assert_eq!(
         bob.x25519_dh(&stale_sk, &bob_pk).err(),
+        Some(CryptoError::InvalidHandle)
+    );
+    Ok(())
+}
+
+#[test]
+fn ed25519_matches_rfc8032_vectors_and_rejects_malleability() -> Result<(), CryptoError> {
+    let sha_abc = sha512_digest(b"abc");
+    let cases: [(&str, &[u8], &str, &str); 4] = [
+        (
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            b"",
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+             5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+        ),
+        (
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            &[0x72],
+            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+             085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+        ),
+        (
+            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+            &[0xaf, 0x82],
+            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac\
+             18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+        ),
+        (
+            "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+            &sha_abc,
+            "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+            "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58\
+             909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704",
+        ),
+    ];
+
+    for (seed_hex, msg, pk_hex, sig_hex) in cases {
+        let seed = hex_decode::<ED25519_SEED_BYTES>(seed_hex);
+        let expected_pk = hex_decode::<ED25519_PUBLIC_KEY_BYTES>(pk_hex);
+        let expected_sig = hex_decode::<ED25519_SIGNATURE_BYTES>(sig_hex);
+        assert_eq!(ed25519_public_key(&seed), expected_pk);
+        assert_eq!(ed25519_sign(&seed, msg), expected_sig);
+        ed25519_verify(&expected_pk, msg, &expected_sig)?;
+    }
+
+    // Tampered message, R, S, and wrong public key must fail closed.
+    let pk1 = hex_decode::<ED25519_PUBLIC_KEY_BYTES>(cases[0].2);
+    let pk2 = hex_decode::<ED25519_PUBLIC_KEY_BYTES>(cases[1].2);
+    let sig1 = hex_decode::<ED25519_SIGNATURE_BYTES>(cases[0].3);
+    assert_eq!(
+        ed25519_verify(&pk1, b"x", &sig1),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_r = sig1;
+    bad_r[0] ^= 0x01;
+    assert_eq!(
+        ed25519_verify(&pk1, b"", &bad_r),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_s = sig1;
+    bad_s[32] ^= 0x01;
+    assert_eq!(
+        ed25519_verify(&pk1, b"", &bad_s),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        ed25519_verify(&pk2, b"", &sig1),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Malleable signature (S + L) must be rejected.
+    let scalar_l: [u64; 4] = [
+        0x5812_631a_5cf5_d3ed,
+        0x14de_f9de_a2f7_9cd6,
+        0x0000_0000_0000_0000,
+        0x1000_0000_0000_0000,
+    ];
+    let mut malleable = sig1;
+    let mut carry = 0u128;
+    for (i, l_limb) in scalar_l.iter().enumerate() {
+        let off = 32 + i * 8;
+        let s_limb = u64::from_le_bytes([
+            malleable[off],
+            malleable[off + 1],
+            malleable[off + 2],
+            malleable[off + 3],
+            malleable[off + 4],
+            malleable[off + 5],
+            malleable[off + 6],
+            malleable[off + 7],
+        ]);
+        let sum = u128::from(s_limb) + u128::from(*l_limb) + carry;
+        malleable[off..off + 8].copy_from_slice(&(sum as u64).to_le_bytes());
+        carry = sum >> 64;
+    }
+    assert_eq!(
+        ed25519_verify(&pk1, b"", &malleable),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Non-canonical public key y = p must be rejected.
+    let mut non_canon_y = [0xFFu8; 32];
+    non_canon_y[0] = 0xED;
+    non_canon_y[31] = 0x7F;
+    assert_eq!(
+        ed25519_verify(&non_canon_y, b"", &sig1),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Non-canonical x = 0 with x_sign = 1 (y = 1 | 2^255) must be rejected.
+    let mut neg_zero_x = [0u8; 32];
+    neg_zero_x[0] = 0x01;
+    neg_zero_x[31] = 0x80;
+    assert_eq!(
+        ed25519_verify(&neg_zero_x, b"", &sig1),
+        Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}
+
+#[test]
+fn vault_ed25519_and_compsig_prehash_signing_end_to_end() -> Result<(), CryptoError> {
+    let mut vault = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+    for (i, slot) in samples.iter_mut().enumerate() {
+        *slot = (i as u8).wrapping_mul(31).wrapping_add(13);
+    }
+    vault.entropy_mut().feed_raw_slice(&samples)?;
+
+    let (vk, sk) = vault.generate_ed25519_keypair()?;
+    let msg = b"shulni-compsig-ed25519-payload";
+
+    // Plain Ed25519 vault signing round-trip.
+    let plain_sig = vault.sign_ed25519(&sk, msg)?;
+    ed25519_verify(&vk, msg, &plain_sig)?;
+
+    // Hybrid COMPSIG classical leg draws distinct conditioned randomizers.
+    let ctx = DomainTag::new("srx-compsig-v1")?;
+    let (r1, sig1) =
+        vault.sign_compsig_ed25519_leg(CryptoSuite::MlDsa65Ed25519Sha512, &sk, ctx, msg)?;
+    let (r2, sig2) =
+        vault.sign_compsig_ed25519_leg(CryptoSuite::MlDsa65Ed25519Sha512, &sk, ctx, msg)?;
+    assert_ne!(r1, r2);
+    assert_ne!(sig1, sig2);
+
+    vault.verify_compsig_ed25519_leg(
+        CryptoSuite::MlDsa65Ed25519Sha512,
+        &vk,
+        ctx,
+        &r1,
+        msg,
+        &sig1,
+    )?;
+    vault.verify_compsig_ed25519_leg(
+        CryptoSuite::MlDsa65Ed25519Sha512,
+        &vk,
+        ctx,
+        &r2,
+        msg,
+        &sig2,
+    )?;
+    ed25519_verify_compsig_leg(&vk, ctx, &r1, msg, &sig1)?;
+
+    // Wrong context, wrong randomizer, tampered message, and tampered signature fail closed.
+    let wrong_ctx = DomainTag::new("srx-compsig-v2")?;
+    assert_eq!(
+        vault.verify_compsig_ed25519_leg(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk,
+            wrong_ctx,
+            &r1,
+            msg,
+            &sig1
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        vault.verify_compsig_ed25519_leg(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk,
+            ctx,
+            &r2,
+            msg,
+            &sig1
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        vault.verify_compsig_ed25519_leg(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk,
+            ctx,
+            &r1,
+            b"tampered",
+            &sig1
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_sig = sig1;
+    bad_sig[63] ^= 0x01;
+    assert_eq!(
+        vault.verify_compsig_ed25519_leg(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk,
+            ctx,
+            &r1,
+            msg,
+            &bad_sig
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Suite enforcement: verify-only and wrong suites rejected.
+    assert_eq!(
+        vault
+            .sign_compsig_ed25519_leg(CryptoSuite::SlhDsaVerifyOnly, &sk, ctx, msg)
+            .err(),
+        Some(CryptoError::McuSuiteForbidden)
+    );
+    assert_eq!(
+        vault
+            .sign_compsig_ed25519_leg(CryptoSuite::XChaCha20Poly1305, &sk, ctx, msg)
+            .err(),
+        Some(CryptoError::DowngradeRejected)
+    );
+
+    // Revoking advances generation so stale SignKey handles fail closed.
+    let old_idx = sk.index();
+    let old_gen = sk.generation();
+    vault.revoke_sign_key(sk)?;
+    let stale_sk: Secret<_> =
+        Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
+    assert_eq!(
+        vault.sign_ed25519(&stale_sk, msg).err(),
+        Some(CryptoError::InvalidHandle)
+    );
+    assert_eq!(
+        vault
+            .sign_compsig_ed25519_leg(CryptoSuite::MlDsa65Ed25519Sha512, &stale_sk, ctx, msg)
+            .err(),
         Some(CryptoError::InvalidHandle)
     );
     Ok(())

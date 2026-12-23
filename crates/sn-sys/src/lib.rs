@@ -5,6 +5,7 @@
 
 pub mod aead;
 pub mod digest;
+pub mod ed25519;
 pub mod entropy;
 pub mod reactor;
 pub mod sha3;
@@ -21,6 +22,10 @@ pub use aead::{
 pub use digest::{
     HKDF_SHA256_MAX_OUTPUT_BYTES, SHA512_BLOCK_BYTES, SHA512_DIGEST_BYTES, Sha512,
     compsig_prehash_m_prime, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha512_digest,
+};
+pub use ed25519::{
+    ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,
+    ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg,
 };
 pub use entropy::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, ConditionedEntropy, DEFAULT_APT_CUTOFF,

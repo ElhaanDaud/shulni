@@ -6,14 +6,19 @@
 use core::hint::black_box;
 
 use sn_base::{
-    Aad, AeadKey, CryptoError, CryptoSuite, KemDecapKey, PQC_ENVELOPE_HEADER_BYTES,
-    PqcEnvelopeHeader, Secret, Seed32, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES,
-    XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, ct_eq_bytes,
+    Aad, AeadKey, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, CryptoSuite,
+    DomainTag, KemDecapKey, PQC_ENVELOPE_HEADER_BYTES, PqcEnvelopeHeader, Secret, Seed32,
+    SharedSecret, SignKey, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES,
+    XWING_CT_X_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, ct_eq_bytes, validate_sign_suite,
     validate_suite_for_profile,
 };
 
 use crate::aead::{xchacha20_poly1305_open_parts, xchacha20_poly1305_seal_parts};
-use crate::digest::{hkdf_sha256_expand, hkdf_sha256_extract};
+use crate::digest::{compsig_prehash_m_prime, hkdf_sha256_expand, hkdf_sha256_extract};
+use crate::ed25519::{
+    ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,
+    ed25519_sign, ed25519_verify_compsig_leg,
+};
 use crate::entropy::{ConditionedEntropy, SiliconStepping};
 use crate::sha3::xwing_combine;
 use crate::x25519::{X25519_KEY_BYTES, x25519_basepoint, x25519_checked};
@@ -27,6 +32,7 @@ enum SlotKind {
     Seed32,
     SharedSecret,
     KemDecapKey,
+    SignKey,
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +167,14 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         Ok(())
     }
 
+    fn check_compsig_suite(&self, suite: CryptoSuite) -> Result<(), CryptoError> {
+        validate_sign_suite(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::MlDsa65Ed25519Sha512) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        Ok(())
+    }
+
     /// Generates a fresh 32-byte AEAD key inside the vault.
     pub fn generate_aead_key(&mut self) -> Result<Secret<AeadKey>, CryptoError> {
         let mut raw = [0u8; SLOT_SECRET_BYTES];
@@ -185,6 +199,75 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         bytes: &[u8; SLOT_SECRET_BYTES],
     ) -> Result<Secret<SharedSecret>, CryptoError> {
         self.alloc_slot(SlotKind::SharedSecret, bytes)
+    }
+
+    /// Generates an `Ed25519` keypair storing the 32-byte seed inside the vault.
+    pub fn generate_ed25519_keypair(
+        &mut self,
+    ) -> Result<([u8; ED25519_PUBLIC_KEY_BYTES], Secret<SignKey>), CryptoError> {
+        let mut seed = [0u8; ED25519_SEED_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        let pk = ed25519_public_key(&seed);
+        let res = self.alloc_slot(SlotKind::SignKey, &seed);
+        zeroize_bytes(&mut seed);
+        res.map(|handle| (pk, handle))
+    }
+
+    /// Signs `msg` using the vault-stored `Ed25519` seed without exposing key bytes.
+    pub fn sign_ed25519(
+        &self,
+        sk: &Secret<SignKey>,
+        msg: &[u8],
+    ) -> Result<[u8; ED25519_SIGNATURE_BYTES], CryptoError> {
+        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::SignKey)?;
+        let sig = ed25519_sign(&seed, msg);
+        zeroize_bytes(&mut seed);
+        Ok(sig)
+    }
+
+    /// Signs the classical `Ed25519` leg of `ADR-0010` `COMPSIG-MLDSA65-Ed25519-SHA512`.
+    ///
+    /// Draws a fresh 32-byte randomizer `r` from conditioned entropy after validating `suite` and `sk`.
+    pub fn sign_compsig_ed25519_leg(
+        &mut self,
+        suite: CryptoSuite,
+        sk: &Secret<SignKey>,
+        ctx: DomainTag<'_>,
+        msg: &[u8],
+    ) -> Result<([u8; COMPSIG_RAND_BYTES], [u8; ED25519_SIGNATURE_BYTES]), CryptoError> {
+        self.check_compsig_suite(suite)?;
+        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::SignKey)?;
+        let mut r = [0u8; COMPSIG_RAND_BYTES];
+        let mut m_prime_buf = [0u8; COMPSIG_M_PRIME_FIXED_BYTES + 64];
+        let res = match self.entropy.fill_conditioned_bytes(&mut r) {
+            Ok(()) => {
+                match compsig_prehash_m_prime(msg, ctx.as_str().as_bytes(), &r, &mut m_prime_buf) {
+                    Ok(m_prime_len) => Ok((r, ed25519_sign(&seed, &m_prime_buf[..m_prime_len]))),
+                    Err(err) => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        };
+        zeroize_bytes(&mut seed);
+        zeroize_bytes(&mut m_prime_buf);
+        res
+    }
+
+    /// Verifies the classical `Ed25519` leg of `ADR-0010` `COMPSIG-MLDSA65-Ed25519-SHA512`.
+    pub fn verify_compsig_ed25519_leg(
+        &self,
+        suite: CryptoSuite,
+        vk: &[u8; ED25519_PUBLIC_KEY_BYTES],
+        ctx: DomainTag<'_>,
+        r: &[u8; COMPSIG_RAND_BYTES],
+        msg: &[u8],
+        sig: &[u8; ED25519_SIGNATURE_BYTES],
+    ) -> Result<(), CryptoError> {
+        validate_suite_for_profile(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::MlDsa65Ed25519Sha512) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        ed25519_verify_compsig_leg(vk, ctx, r, msg, sig)
     }
 
     /// Generates an `X25519` keypair storing the private scalar inside the vault.
@@ -503,5 +586,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
     /// Revokes and zeroizes a `KemDecapKey` handle, advancing the slot generation.
     pub fn revoke_kem_decap_key(&mut self, handle: Secret<KemDecapKey>) -> Result<(), CryptoError> {
         self.revoke_slot(handle.index(), handle.generation(), SlotKind::KemDecapKey)
+    }
+
+    /// Revokes and zeroizes a `SignKey` handle, advancing the slot generation.
+    pub fn revoke_sign_key(&mut self, handle: Secret<SignKey>) -> Result<(), CryptoError> {
+        self.revoke_slot(handle.index(), handle.generation(), SlotKind::SignKey)
     }
 }

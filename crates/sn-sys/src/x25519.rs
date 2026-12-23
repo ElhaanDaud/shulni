@@ -9,8 +9,8 @@ pub const X25519_BASEPOINT: [u8; X25519_KEY_BYTES] = [
 ];
 
 const MASK51: u64 = (1u64 << 51) - 1;
-const TWO_P0: u64 = (1u64 << 52) - 38;
-const TWO_P_LIMB: u64 = (1u64 << 52) - 2;
+const FOUR_P0: u64 = (1u64 << 53) - 76;
+const FOUR_P_LIMB: u64 = (1u64 << 53) - 4;
 const A24: u128 = 121_665;
 
 fn read_u64_le(bytes: &[u8; 32], off: usize) -> u64 {
@@ -26,7 +26,7 @@ fn read_u64_le(bytes: &[u8; 32], off: usize) -> u64 {
     ])
 }
 
-fn zeroize(buf: &mut [u8]) {
+pub(crate) fn zeroize(buf: &mut [u8]) {
     for b in buf.iter_mut() {
         *b = 0;
     }
@@ -35,13 +35,13 @@ fn zeroize(buf: &mut [u8]) {
 
 /// Field element mod `2^255 - 19` in 5×51-bit radix.
 #[derive(Clone, Copy)]
-struct Fe25519([u64; 5]);
+pub(crate) struct Fe25519([u64; 5]);
 
 impl Fe25519 {
-    const ZERO: Self = Self([0; 5]);
-    const ONE: Self = Self([1, 0, 0, 0, 0]);
+    pub(crate) const ZERO: Self = Self([0; 5]);
+    pub(crate) const ONE: Self = Self([1, 0, 0, 0, 0]);
 
-    fn from_bytes(bytes: &[u8; 32]) -> Self {
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Self {
         let l0 = read_u64_le(bytes, 0);
         let l1 = read_u64_le(bytes, 6);
         let l2 = read_u64_le(bytes, 12);
@@ -56,7 +56,7 @@ impl Fe25519 {
         ])
     }
 
-    fn reduce(&mut self) {
+    pub(crate) fn reduce(&mut self) {
         let t = &mut self.0;
         let mut c = t[0] >> 51;
         t[0] &= MASK51;
@@ -78,7 +78,7 @@ impl Fe25519 {
         t[1] += c;
     }
 
-    fn add(self, rhs: Self) -> Self {
+    pub(crate) fn add(self, rhs: Self) -> Self {
         Self([
             self.0[0] + rhs.0[0],
             self.0[1] + rhs.0[1],
@@ -88,17 +88,22 @@ impl Fe25519 {
         ])
     }
 
-    fn sub(self, rhs: Self) -> Self {
+    pub(crate) fn sub(self, rhs: Self) -> Self {
         Self([
-            (self.0[0] + TWO_P0) - rhs.0[0],
-            (self.0[1] + TWO_P_LIMB) - rhs.0[1],
-            (self.0[2] + TWO_P_LIMB) - rhs.0[2],
-            (self.0[3] + TWO_P_LIMB) - rhs.0[3],
-            (self.0[4] + TWO_P_LIMB) - rhs.0[4],
+            (self.0[0] + FOUR_P0) - rhs.0[0],
+            (self.0[1] + FOUR_P_LIMB) - rhs.0[1],
+            (self.0[2] + FOUR_P_LIMB) - rhs.0[2],
+            (self.0[3] + FOUR_P_LIMB) - rhs.0[3],
+            (self.0[4] + FOUR_P_LIMB) - rhs.0[4],
         ])
     }
 
-    fn mul(self, rhs: Self) -> Self {
+    pub(crate) fn neg(mut self) -> Self {
+        self.reduce();
+        Self::ZERO.sub(self)
+    }
+
+    pub(crate) fn mul(self, rhs: Self) -> Self {
         let a0 = u128::from(self.0[0]);
         let a1 = u128::from(self.0[1]);
         let a2 = u128::from(self.0[2]);
@@ -144,11 +149,11 @@ impl Fe25519 {
         Self([d0 as u64, d1 as u64, d2 as u64, d3 as u64, d4 as u64])
     }
 
-    fn square(self) -> Self {
+    pub(crate) fn square(self) -> Self {
         self.mul(self)
     }
 
-    fn pow2k(self, k: usize) -> Self {
+    pub(crate) fn pow2k(self, k: usize) -> Self {
         let mut out = self;
         for _ in 0..k {
             out = out.square();
@@ -185,8 +190,7 @@ impl Fe25519 {
         Self([d0 as u64, d1 as u64, d2 as u64, d3 as u64, d4 as u64])
     }
 
-    /// Multiplicative inverse via Fermat's little theorem `self^(2^255 - 21) mod p`.
-    fn invert(self) -> Self {
+    fn pow22501_and_11(self) -> (Self, Self) {
         let t0 = self.square();
         let t1 = t0.pow2k(2).mul(self);
         let t0 = t0.mul(t1);
@@ -199,10 +203,22 @@ impl Fe25519 {
         let t4 = t3.pow2k(50).mul(t3);
         let t4 = t4.pow2k(100).mul(t4);
         let t4 = t4.pow2k(50).mul(t3);
+        (t4, t0)
+    }
+
+    /// Multiplicative inverse via Fermat's little theorem `self^(2^255 - 21) mod p`.
+    pub(crate) fn invert(self) -> Self {
+        let (t4, t0) = self.pow22501_and_11();
         t4.pow2k(5).mul(t0)
     }
 
-    fn to_bytes(mut self) -> [u8; 32] {
+    /// Computes `self^((p - 5) / 8) = self^(2^252 - 3) mod p`.
+    pub(crate) fn pow22523(self) -> Self {
+        let (t4, _) = self.pow22501_and_11();
+        t4.pow2k(2).mul(self)
+    }
+
+    pub(crate) fn to_bytes(mut self) -> [u8; 32] {
         self.reduce();
         self.reduce();
 
@@ -237,6 +253,25 @@ impl Fe25519 {
         let w3 = (h3 >> 39) | (h4 << 12);
         out[24..32].copy_from_slice(&w3.to_le_bytes());
         out
+    }
+
+    pub(crate) fn is_negative(self) -> u8 {
+        self.to_bytes()[0] & 1
+    }
+
+    pub(crate) fn is_zero(self) -> bool {
+        ct_eq_bytes(&self.to_bytes(), &[0u8; 32])
+    }
+
+    pub(crate) fn ct_select(choice: u64, a: Self, b: Self) -> Self {
+        let mask = 0u64.wrapping_sub(choice);
+        Self([
+            a.0[0] ^ (mask & (a.0[0] ^ b.0[0])),
+            a.0[1] ^ (mask & (a.0[1] ^ b.0[1])),
+            a.0[2] ^ (mask & (a.0[2] ^ b.0[2])),
+            a.0[3] ^ (mask & (a.0[3] ^ b.0[3])),
+            a.0[4] ^ (mask & (a.0[4] ^ b.0[4])),
+        ])
     }
 }
 
