@@ -25,7 +25,8 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 * `tokenize_bpe.py`: Counts exact `Qwen/Qwen2.5-Coder-7B-Instruct` BPE tokens out-of-process with zero network access.
 * `gen_fixtures.py`: Generates deterministic seeded `.sn` corpora (`10k LOC` for `G1`, `100k LOC` for cache-cap tests).
 * `run_g0.py`: Runs `G0` ARM64 `-O2` parity timing and `G1` `10k LOC` check timing, and reports absent tools as `unmeasured`.
-* `RESULTS.md`: Records the live Apple M5 Max baseline receipt and threshold diagnoses.
+* `RESULTS.md`: Records the live Apple M5 Max `G0`/`G1` receipt and threshold diagnoses.
+* `G2_RESULTS.md`: Records the live `qwen2.5-coder:7b` `G2` receipt and exact BPE counts from `cargo xtask g2` (`crates/sn-xtask/src/g2.rs`).
 
 ## 3. Skip Rule and GPU Budget
 
@@ -37,6 +38,8 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 ## 4. Commands
 
 ```bash
+cargo xtask g2 --self-test
+cargo xtask g2 --count-bpe-only --model qwen2.5-coder:7b --srx-sn target/release/srx-sn
 python3 crates/srx-sn/bench/blood/verify.py --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml
 python3 crates/srx-sn/bench/blood/tokenize_bpe.py --self-test
 python3 crates/srx-sn/bench/blood/gen_fixtures.py --self-test
