@@ -217,10 +217,21 @@ jobs:
           test -f dist/website/assets/arcade/boot.js
 
       - name: Upload website artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shulni-website
           path: dist/website
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload sn-site deployer binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: sn-site-bin
+          path: crates/sn-site/target/release/sn-site
+          if-no-files-found: error
+          retention-days: 1
 
   deploy-website:
     needs: [build-website]
@@ -233,10 +244,16 @@ jobs:
       contents: read
     steps:
       - name: Download website artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: shulni-website
           path: dist/website
+
+      - name: Download sn-site deployer binary
+        uses: actions/download-artifact@v8
+        with:
+          name: sn-site-bin
+          path: .
 
       - name: Check Cloudflare Pages credentials
         id: cf
@@ -256,13 +273,18 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Deploy to Cloudflare Pages (shulni-web)
+      - name: Deploy to Cloudflare Pages (shulni-web, zero-Node pure Rust)
         if: steps.cf.outputs.configured == 'true'
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist/website --project-name=shulni-web --branch=main
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          chmod +x ./sn-site
+          ./sn-site deploy \
+            --dir dist/website \
+            --project shulni-web \
+            --branch main \
+            --commit-hash "${GITHUB_SHA}"
 
       - name: Verify deployed shulni.sharbh.dev git_sha, routes, and CSP headers
         if: steps.cf.outputs.configured == 'true'
@@ -285,8 +307,15 @@ jobs:
             exit 1
           fi
           for path in "/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/specs/sn/" "/learn/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
-            code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
-            echo "${base}${path} -> HTTP ${code}"
+            code="000"
+            for route_try in 1 2 3 4 5 6; do
+              code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
+              echo "${base}${path} -> HTTP ${code} (attempt ${route_try})"
+              if [ "$code" -eq 200 ]; then
+                break
+              fi
+              sleep 5
+            done
             test "$code" -eq 200
           done
           headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/")

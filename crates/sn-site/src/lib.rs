@@ -6,6 +6,7 @@ pub mod highlight;
 pub mod ingest;
 pub mod manifest;
 pub mod markdown;
+pub mod pages_deploy;
 pub mod routes;
 pub mod theme;
 pub mod verify;
@@ -208,6 +209,12 @@ pub fn check_site(opts: &CheckOptions) -> Result<CheckReport, SiteError> {
         manifests.push(manifest);
     }
     Ok(CheckReport { manifests })
+}
+
+pub fn deploy_site(
+    opts: &crate::pages_deploy::DeployOptions,
+) -> Result<crate::pages_deploy::DeployReport, SiteError> {
+    crate::pages_deploy::deploy_pages(opts)
 }
 
 fn compute_asset_versions(assets_dir: &Path) -> Result<BTreeMap<String, String>, SiteError> {

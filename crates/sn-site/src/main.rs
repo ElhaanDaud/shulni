@@ -1,5 +1,5 @@
 use sn_site::cli::{Command, parse_args, usage_text};
-use sn_site::{build_site, check_site};
+use sn_site::{build_site, check_site, deploy_site};
 use std::env;
 use std::process::ExitCode;
 
@@ -30,6 +30,23 @@ fn run() -> Result<(), sn_site::error::SiteError> {
                     m.total_bytes
                 );
             }
+        }
+        Command::Deploy(opts) => {
+            let r = deploy_site(&opts)?;
+            println!(
+                "OK deploy project={} branch={} dry_run={} files={} unique_assets={} uploaded={} batches={} headers={} redirects={} id={} url={}",
+                r.project,
+                r.branch,
+                r.dry_run,
+                r.total_files,
+                r.unique_assets,
+                r.uploaded_assets,
+                r.batch_count,
+                r.has_headers,
+                r.has_redirects,
+                r.deployment_id.as_deref().unwrap_or("-"),
+                r.deployment_url.as_deref().unwrap_or("-")
+            );
         }
     }
     Ok(())
