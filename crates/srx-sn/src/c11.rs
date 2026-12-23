@@ -235,6 +235,28 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         let _ = writeln!(c_src, "    return (uint64_t)(a % b);");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
+        let _ = writeln!(c_src, "static int64_t sn_u64_to_i64(uint64_t u) {{");
+        let _ = writeln!(c_src, "    int64_t s = 0;");
+        let _ = writeln!(c_src, "    memcpy(&s, &u, sizeof(s));");
+        let _ = writeln!(c_src, "    return s;");
+        let _ = writeln!(c_src, "}}");
+        let _ = writeln!(c_src);
+        let _ = writeln!(c_src, "static int64_t sn_div_i64(int64_t a, int64_t b) {{");
+        let _ = writeln!(
+            c_src,
+            "    if (b == 0 || (a == (-9223372036854775807LL - 1LL) && b == -1)) {{ sn_trap(); return 0; }}"
+        );
+        let _ = writeln!(c_src, "    return (int64_t)(a / b);");
+        let _ = writeln!(c_src, "}}");
+        let _ = writeln!(c_src);
+        let _ = writeln!(c_src, "static int64_t sn_rem_i64(int64_t a, int64_t b) {{");
+        let _ = writeln!(
+            c_src,
+            "    if (b == 0 || (a == (-9223372036854775807LL - 1LL) && b == -1)) {{ sn_trap(); return 0; }}"
+        );
+        let _ = writeln!(c_src, "    return (int64_t)(a % b);");
+        let _ = writeln!(c_src, "}}");
+        let _ = writeln!(c_src);
         let _ = writeln!(
             c_src,
             "static uint64_t sn_shl_u64(uint64_t a, uint64_t b) {{"
@@ -378,8 +400,34 @@ fn is_signed_int_ty(ty: &IrTy) -> bool {
     matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
 }
 
+fn is_int_ty(ty: &IrTy) -> bool {
+    matches!(
+        ty,
+        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
 fn is_float_ty(ty: &IrTy) -> bool {
     matches!(ty, IrTy::F32 | IrTy::F64)
+}
+
+fn unify_expr_tys(a: IrTy, b: IrTy) -> IrTy {
+    if matches!(a, IrTy::Unit) {
+        return b;
+    }
+    if matches!(b, IrTy::Unit) {
+        return a;
+    }
+    if matches!(a, IrTy::F64) || matches!(b, IrTy::F64) {
+        return IrTy::F64;
+    }
+    if matches!(a, IrTy::F32) || matches!(b, IrTy::F32) {
+        return IrTy::F32;
+    }
+    if (is_signed_int_ty(&a) || is_signed_int_ty(&b)) && is_int_ty(&a) && is_int_ty(&b) {
+        return IrTy::I64;
+    }
+    a
 }
 
 fn zero_init_expr(ty: &IrTy, structs: &BTreeMap<&str, &StructIr>) -> String {
@@ -400,7 +448,11 @@ fn coerce_value(expr: &str, from: &IrTy, to: &IrTy, structs: &BTreeMap<&str, &St
         if matches!(to, IrTy::Bool) {
             return format!("(uint8_t)(({expr}) != 0 ? 1u : 0u)");
         }
-        return format!("({})({expr})", c_type_name(to, structs));
+        let cty = c_type_name(to, structs);
+        if is_signed_int_ty(to) && !is_signed_int_ty(from) && !is_float_ty(from) {
+            return format!("({cty})sn_u64_to_i64((uint64_t)({expr}))");
+        }
+        return format!("({cty})({expr})");
     }
     expr.to_owned()
 }
@@ -526,6 +578,9 @@ fn emit_fn_impl(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
     ctx.writeln(1, "(void)sn_wrap_mul_u64;");
     ctx.writeln(1, "(void)sn_div_u64;");
     ctx.writeln(1, "(void)sn_rem_u64;");
+    ctx.writeln(1, "(void)sn_u64_to_i64;");
+    ctx.writeln(1, "(void)sn_div_i64;");
+    ctx.writeln(1, "(void)sn_rem_i64;");
     ctx.writeln(1, "(void)sn_shl_u64;");
     ctx.writeln(1, "(void)sn_shr_u64;");
     ctx.writeln(1, "(void)sn_pun_u64;");
@@ -640,16 +695,12 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 | BinOp::Ge
                 | BinOp::And
                 | BinOp::Or => IrTy::Bool,
-                BinOp::Add
-                | BinOp::Sub
-                | BinOp::Mul
-                | BinOp::Div
-                | BinOp::Rem
-                | BinOp::BitAnd
-                | BinOp::BitOr
-                | BinOp::BitXor
-                | BinOp::Shl
-                | BinOp::Shr => {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    let lt = self.infer_expr_ty(lhs);
+                    let rt = self.infer_expr_ty(rhs);
+                    unify_expr_tys(lt, rt)
+                }
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                     let lt = self.infer_expr_ty(lhs);
                     if matches!(lt, IrTy::Unit) {
                         self.infer_expr_ty(rhs)
@@ -660,7 +711,15 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             },
             Expr::Unary { op, expr, .. } => match op {
                 UnOp::Not => IrTy::Bool,
-                UnOp::Neg | UnOp::BitNot => self.infer_expr_ty(expr),
+                UnOp::Neg => {
+                    let inner = self.infer_expr_ty(expr);
+                    if is_float_ty(&inner) {
+                        inner
+                    } else {
+                        IrTy::I64
+                    }
+                }
+                UnOp::BitNot => self.infer_expr_ty(expr),
             },
             Expr::If {
                 then_body,
@@ -671,21 +730,17 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     IrTy::Unit
                 } else {
                     let tt = self.infer_block_ty(then_body);
-                    if !matches!(tt, IrTy::Unit) {
-                        tt
-                    } else {
-                        self.infer_block_ty(else_body)
-                    }
+                    let et = self.infer_block_ty(else_body);
+                    unify_expr_tys(tt, et)
                 }
             }
             Expr::Match { arms, .. } => {
+                let mut acc = IrTy::Unit;
                 for (_, e) in arms {
                     let t = self.infer_expr_ty(e);
-                    if !matches!(t, IrTy::Unit) {
-                        return t;
-                    }
+                    acc = unify_expr_tys(acc, t);
                 }
-                IrTy::Unit
+                acc
             }
             Expr::Loop { .. } => IrTy::Unit,
             Expr::MethodCall { .. } | Expr::Index { .. } | Expr::Try(_, _) => IrTy::U64,
@@ -842,6 +897,34 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                                     ),
                                                 );
                                                 (tmp, out_ty)
+                                            } else if is_signed_int_ty(&target_ty)
+                                                || is_signed_int_ty(&val_ty)
+                                            {
+                                                let tmp = self.fresh_tmp();
+                                                let expr_c = match bin_op {
+                                                    BinOp::Div => format!(
+                                                        "sn_div_i64((int64_t)({lhs_expr}), (int64_t)({val_expr}))"
+                                                    ),
+                                                    BinOp::Rem => format!(
+                                                        "sn_rem_i64((int64_t)({lhs_expr}), (int64_t)({val_expr}))"
+                                                    ),
+                                                    _ => {
+                                                        let helper = match bin_op {
+                                                            BinOp::Add => "sn_wrap_add_u64",
+                                                            BinOp::Sub => "sn_wrap_sub_u64",
+                                                            BinOp::Mul => "sn_wrap_mul_u64",
+                                                            _ => "sn_wrap_add_u64",
+                                                        };
+                                                        format!(
+                                                            "sn_u64_to_i64({helper}((uint64_t)(int64_t)({lhs_expr}), (uint64_t)(int64_t)({val_expr})))"
+                                                        )
+                                                    }
+                                                };
+                                                self.writeln(
+                                                    indent,
+                                                    &format!("int64_t {tmp} = {expr_c};"),
+                                                );
+                                                (tmp, IrTy::I64)
                                             } else {
                                                 let helper = match bin_op {
                                                     BinOp::Add => "sn_wrap_add_u64",
@@ -1040,6 +1123,29 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             ),
                         );
                         (tmp, out_ty)
+                    } else if is_signed_int_ty(&lty) || is_signed_int_ty(&rty) {
+                        let tmp = self.fresh_tmp();
+                        let expr_c = match op {
+                            BinOp::Div => {
+                                format!("sn_div_i64((int64_t)({lval}), (int64_t)({rval}))")
+                            }
+                            BinOp::Rem => {
+                                format!("sn_rem_i64((int64_t)({lval}), (int64_t)({rval}))")
+                            }
+                            _ => {
+                                let helper = match op {
+                                    BinOp::Add => "sn_wrap_add_u64",
+                                    BinOp::Sub => "sn_wrap_sub_u64",
+                                    BinOp::Mul => "sn_wrap_mul_u64",
+                                    _ => "sn_wrap_add_u64",
+                                };
+                                format!(
+                                    "sn_u64_to_i64({helper}((uint64_t)(int64_t)({lval}), (uint64_t)(int64_t)({rval})))"
+                                )
+                            }
+                        };
+                        self.writeln(indent, &format!("int64_t {tmp} = {expr_c};"));
+                        (tmp, IrTy::I64)
                     } else {
                         let helper = match op {
                             BinOp::Add => "sn_wrap_add_u64",
@@ -1095,9 +1201,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let sym = op.as_str();
                     let cmp = if is_float_ty(&lty) || is_float_ty(&rty) {
                         format!("((double)({lval}) {sym} (double)({rval}))")
-                    } else if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge)
-                        && (is_signed_int_ty(&lty) || is_signed_int_ty(&rty))
-                    {
+                    } else if is_signed_int_ty(&lty) || is_signed_int_ty(&rty) {
                         format!("((int64_t)({lval}) {sym} (int64_t)({rval}))")
                     } else {
                         format!("((uint64_t)({lval}) {sym} (uint64_t)({rval}))")
@@ -1341,13 +1445,18 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             (tmp, ty)
                         } else {
                             let tmp = self.fresh_tmp();
+                            let uval = if is_signed_int_ty(&ty) {
+                                format!("(uint64_t)(int64_t)({val})")
+                            } else {
+                                format!("(uint64_t)({val})")
+                            };
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "uint64_t {tmp} = sn_wrap_sub_u64(0u, (uint64_t)({val}));"
+                                    "int64_t {tmp} = sn_u64_to_i64(sn_wrap_sub_u64(0u, {uval}));"
                                 ),
                             );
-                            (tmp, IrTy::U64)
+                            (tmp, IrTy::I64)
                         }
                     }
                     UnOp::BitNot => {

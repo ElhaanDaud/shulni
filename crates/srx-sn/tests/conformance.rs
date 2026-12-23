@@ -2703,3 +2703,115 @@ int main(int argc, char **argv) {
     }
     Ok(())
 }
+
+#[test]
+fn signed_i32_i64_structs_div_rem_neg_and_cmp_execute_under_ubsan() -> Result<(), String> {
+    let src = "\
+pub struct SignedRect {
+    x: I32,
+    y: I32,
+    dx: I64,
+}
+
+pub fn make_rect(x: I32, y: I32, dx: I64) -> SignedRect ! {} {
+    SignedRect { x: x, y: y, dx: dx }
+}
+
+pub fn sdiv(a: I32, b: I32) -> I32 ! {} {
+    a / b
+}
+
+pub fn srem(a: I32, b: I32) -> I32 ! {} {
+    a % b
+}
+
+pub fn neg_i32(x: I32) -> I32 ! {} {
+    -x
+}
+
+pub fn clamp_sym(v: I32, lim: I32) -> I32 ! {} {
+    if v < -lim {
+        -lim
+    } else {
+        if v > lim {
+            lim
+        } else {
+            v
+        }
+    }
+}
+
+pub fn compound_signed(x: I32) -> I32 ! {} {
+    let acc: I32 = x
+    acc -= 10
+    acc /= 2
+    acc
+}
+
+pub fn compound_rem(x: I32) -> I32 ! {} {
+    let acc: I32 = x
+    acc %= 3
+    acc
+}
+
+pub fn eq_signed(a: I32, b: I64) -> Bool ! {} {
+    a == b
+}
+
+pub fn oled_neg_scale(w: I32) -> I32 ! {} {
+    w * 3 / 2
+}
+";
+    let module = check_source("signed_c11.sn", src).map_err(|e| format!("check: {e:?}"))?;
+    let artifacts = emit_c11(&module, "signed_c11").map_err(|e| format!("emit: {e:?}"))?;
+    assert!(artifacts.header_source.contains("int32_t x;"));
+    assert!(artifacts.header_source.contains("int32_t y;"));
+    assert!(artifacts.header_source.contains("int64_t dx;"));
+    assert!(!artifacts.header_source.contains("uint32_t x;"));
+    assert!(!artifacts.header_source.contains("uint64_t dx;"));
+
+    let driver_c = r#"
+#include "signed_c11.h"
+#include <stdio.h>
+
+int main(void) {
+    srx_SignedRect_t r = sn_make_rect(-12, 5, -9000000000LL);
+    if (r.x != -12 || r.y != 5 || r.dx != -9000000000LL) {
+        fprintf(stderr, "rect\n"); return 1;
+    }
+    if (sn_sdiv(-7, 2) != -3 || sn_sdiv(7, -2) != -3 || sn_sdiv(-9, -3) != 3) {
+        fprintf(stderr, "sdiv\n"); return 2;
+    }
+    if (sn_srem(-7, 2) != -1 || sn_srem(7, -2) != 1 || sn_srem(-9, -3) != 0) {
+        fprintf(stderr, "srem\n"); return 3;
+    }
+    if (sn_neg_i32(4) != -4 || sn_neg_i32(-4) != 4) {
+        fprintf(stderr, "neg\n"); return 4;
+    }
+    if (sn_clamp_sym(-10, 6) != -6 || sn_clamp_sym(10, 6) != 6 || sn_clamp_sym(-3, 6) != -3) {
+        fprintf(stderr, "clamp\n"); return 5;
+    }
+    if (sn_compound_signed(3) != -3) {
+        fprintf(stderr, "compound_signed=%d\n", (int)sn_compound_signed(3)); return 6;
+    }
+    if (sn_compound_rem(-7) != -1) {
+        fprintf(stderr, "compound_rem=%d\n", (int)sn_compound_rem(-7)); return 7;
+    }
+    if (sn_eq_signed(-5, -5LL) != 1u || sn_eq_signed(-5, 5LL) != 0u) {
+        fprintf(stderr, "eq_signed\n"); return 8;
+    }
+    if (sn_oled_neg_scale(-4) != -6 || sn_oled_neg_scale(4) != 6) {
+        fprintf(stderr, "oled_neg_scale\n"); return 9;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("signed_c11", src, driver_c)?;
+    assert!(
+        run.status.success(),
+        "signed_c11 failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(())
+}
