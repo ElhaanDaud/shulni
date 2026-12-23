@@ -20,25 +20,22 @@ pub enum SliceError {
 
 pub const FRAME_ARENA_256_CAP: U32 = 256
 
+@no_trap
 pub fn arena_new(arena_id: U32) -> FrameArena256 ! {} {
     FrameArena256 { arena_id: arena_id, cursor: 0, buf: [0; 256] }
 }
 
+@no_trap
 pub fn arena_remaining(a: &FrameArena256) -> U32 ! {} {
     FRAME_ARENA_256_CAP - a.cursor
 }
 
+@no_trap
 pub fn arena_reset(a: &mut FrameArena256) -> Unit ! {} {
     a.cursor = 0
 }
 
-pub fn arena_alloc_zeroed(a: &mut FrameArena256, len: U32) -> Result<ArenaSlice, SliceError> ! {} {
-    if len > FRAME_ARENA_256_CAP {
-        return Err(SliceError::OutOfMemory)
-    }
-    if a.cursor > FRAME_ARENA_256_CAP - len {
-        return Err(SliceError::OutOfMemory)
-    }
+pub fn arena_alloc_zeroed(a: &mut FrameArena256, len: U32) -> Result<ArenaSlice, SliceError> ! {} requires len <= FRAME_ARENA_256_CAP else Err(SliceError::OutOfMemory) requires a.cursor <= FRAME_ARENA_256_CAP - len else Err(SliceError::OutOfMemory) {
     let start = a.cursor
     let end = start + len
     for i in start..end {
@@ -48,13 +45,8 @@ pub fn arena_alloc_zeroed(a: &mut FrameArena256, len: U32) -> Result<ArenaSlice,
     Ok(ArenaSlice { arena_id: a.arena_id, offset: start, len: len, reserved: 0 })
 }
 
-pub fn arena_validate_slice(a: &FrameArena256, s: ArenaSlice) -> Result<U32, SliceError> ! {} {
-    if s.arena_id != a.arena_id {
-        return Err(SliceError::WrongArena)
-    }
-    if s.offset > 4294967295 - s.len {
-        return Err(SliceError::SizeOverflow)
-    }
+@no_trap
+pub fn arena_validate_slice(a: &FrameArena256, s: ArenaSlice) -> Result<U32, SliceError> ! {} requires s.arena_id == a.arena_id else Err(SliceError::WrongArena) requires s.offset <= 4294967295 - s.len else Err(SliceError::SizeOverflow) {
     let end = s.offset + s.len
     if end > a.cursor {
         return Err(SliceError::OutOfBounds)

@@ -26,6 +26,7 @@ fn is_ring_err(r: Result<U32, RingError>) -> Bool {
     }
 }
 
+@no_trap
 pub fn pty_new(cols: U32, rows: U32) -> Result<PtyTerm16, PtyError> ! {} requires cols > 0 && cols <= 512 && rows > 0 && rows <= 256 else Err(PtyError::InvalidGrid) {
     Ok(PtyTerm16 { cols: cols, rows: rows, cursor_col: 0, cursor_row: 0, tx_ring: spsc_new(), dropped_ctl: 0 })
 }
@@ -43,6 +44,7 @@ pub fn pty_resize(p: &mut PtyTerm16, cols: U32, rows: U32) -> Result<U32, PtyErr
     Ok(0)
 }
 
+@no_trap
 pub fn pty_enqueue_byte(p: &mut PtyTerm16, byte: U8) -> Result<U32, PtyError> ! {} {
     if byte == 0 || byte == 127 {
         p.dropped_ctl += 1
@@ -70,6 +72,7 @@ pub fn pty_enqueue_byte(p: &mut PtyTerm16, byte: U8) -> Result<U32, PtyError> ! 
     Ok(0)
 }
 
+@no_trap
 pub fn pty_drain_next(p: &mut PtyTerm16) -> Option<U64> ! {} {
     spsc_pop(&mut p.tx_ring)
 }

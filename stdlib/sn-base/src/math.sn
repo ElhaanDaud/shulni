@@ -12,17 +12,13 @@ pub const U64_MAX: U64 = 18446744073709551615
 
 pub const U32_MAX: U32 = 4294967295
 
-pub fn trap_add_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
-    if a > U64_MAX - b {
-        return Err(TrapKind::AddOverflow)
-    }
+@no_trap
+pub fn trap_add_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires a <= U64_MAX - b else Err(TrapKind::AddOverflow) {
     Ok(a + b)
 }
 
-pub fn trap_sub_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
-    if a < b {
-        return Err(TrapKind::SubUnderflow)
-    }
+@no_trap
+pub fn trap_sub_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires a >= b else Err(TrapKind::SubUnderflow) {
     Ok(a - b)
 }
 
@@ -33,42 +29,37 @@ pub fn trap_mul_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
     Ok(a * b)
 }
 
-pub fn trap_div_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
-    if b == 0 {
-        return Err(TrapKind::DivByZero)
-    }
+@no_trap
+pub fn trap_div_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires b != 0 else Err(TrapKind::DivByZero) {
     Ok(a / b)
 }
 
-pub fn trap_rem_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
-    if b == 0 {
-        return Err(TrapKind::DivByZero)
-    }
+@no_trap
+pub fn trap_rem_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires b != 0 else Err(TrapKind::DivByZero) {
     Ok(a % b)
 }
 
+@no_trap
 pub fn wrap_add_u64(a: U64, b: U64) -> U64 ! {} {
     a + b
 }
 
+@no_trap
 pub fn wrap_sub_u64(a: U64, b: U64) -> U64 ! {} {
     a - b
 }
 
+@no_trap
 pub fn wrap_mul_u64(a: U64, b: U64) -> U64 ! {} {
     a * b
 }
 
-pub fn saturating_add_u32(a: U32, b: U32) -> U32 ! {} {
-    if a > U32_MAX - b {
-        return U32_MAX
-    }
+@no_trap
+pub fn saturating_add_u32(a: U32, b: U32) -> U32 ! {} requires a <= U32_MAX - b else U32_MAX {
     a + b
 }
 
-pub fn saturating_sub_u32(a: U32, b: U32) -> U32 ! {} {
-    if a < b {
-        return 0
-    }
+@no_trap
+pub fn saturating_sub_u32(a: U32, b: U32) -> U32 ! {} requires a >= b else 0 {
     a - b
 }

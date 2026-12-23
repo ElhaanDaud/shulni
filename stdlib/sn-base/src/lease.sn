@@ -22,6 +22,7 @@ pub enum LeaseError {
 
 pub const SLAB_POOL_16_CAP: U32 = 16
 
+@no_trap
 fn next_gen(cur: U32) -> U32 {
     let next = cur + 1 & 4294967295
     if next == 0 {
@@ -30,10 +31,12 @@ fn next_gen(cur: U32) -> U32 {
     next
 }
 
+@no_trap
 pub fn slab_new(draining_cap: U32) -> SlabPool16 ! {} {
     SlabPool16 { states: [0; 16], gens: [1; 16], draining_cap: draining_cap, live_count: 0, draining_count: 0 }
 }
 
+@no_trap
 pub fn slab_acquire(pool: &mut SlabPool16) -> Result<Handle<U64>, LeaseError> ! {} {
     for idx in 0..16 {
         if pool.states[idx] == 0 {
@@ -75,10 +78,7 @@ pub fn slab_state_of(pool: &SlabPool16, lease: Handle<U64>) -> Result<LeaseState
     Ok(LeaseState::Draining)
 }
 
-pub fn slab_begin_drain(pool: &mut SlabPool16, lease: Handle<U64>) -> Result<U32, LeaseError> ! {} {
-    if pool.draining_count >= pool.draining_cap {
-        return Err(LeaseError::SlabExhausted)
-    }
+pub fn slab_begin_drain(pool: &mut SlabPool16, lease: Handle<U64>) -> Result<U32, LeaseError> ! {} requires pool.draining_count < pool.draining_cap else Err(LeaseError::SlabExhausted) {
     let idx = check_slot_gen(pool, lease)?
     if pool.states[idx] != 1 {
         return Err(LeaseError::NotLive)

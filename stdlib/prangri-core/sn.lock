@@ -60,7 +60,7 @@ imports = []
 [[module]]
 name = "sn_base::math"
 path = "sn_base/src/math.sn"
-sha256 = "e435b5a85d9a7470626c6448f0f91e3a09e921336ed72c36827d8f3489446fa7"
+sha256 = "7a126f72133a590f34a5f18eb5cff8c5a5cd0c7ec8208046bffe39922956b759"
 imports = []
 
 [[module]]

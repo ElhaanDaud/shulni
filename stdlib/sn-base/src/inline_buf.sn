@@ -11,39 +11,38 @@ pub enum CapacityError {
     InvalidUtf8,
 }
 
+@no_trap
 pub fn inline_buf_new<T, const N: U32>(fill: T) -> InlineBuf<T, N> ! {} {
     InlineBuf { len: 0, data: [fill; N] }
 }
 
+@no_trap
 pub fn inline_buf_len<T, const N: U32>(b: &InlineBuf<T, N>) -> U32 ! {} {
     b.len
 }
 
+@no_trap
 pub fn inline_buf_capacity<T, const N: U32>(_b: &InlineBuf<T, N>) -> U32 ! {} {
     N
 }
 
-pub fn inline_buf_push<T, const N: U32>(b: &mut InlineBuf<T, N>, value: T) -> Result<U32, CapacityError> ! {} {
-    if b.len >= N {
-        return Err(CapacityError::Full)
-    }
+pub fn inline_buf_push<T, const N: U32>(b: &mut InlineBuf<T, N>, value: T) -> Result<U32, CapacityError> ! {} requires b.len < N else Err(CapacityError::Full) {
     let idx = b.len
     b.data[idx] = value
     b.len = idx + 1
     Ok(idx)
 }
 
-pub fn inline_buf_get<T, const N: U32>(b: &InlineBuf<T, N>, idx: U32) -> Result<T, CapacityError> ! {} {
-    if idx >= b.len {
-        return Err(CapacityError::OutOfBounds)
-    }
+pub fn inline_buf_get<T, const N: U32>(b: &InlineBuf<T, N>, idx: U32) -> Result<T, CapacityError> ! {} requires idx < b.len else Err(CapacityError::OutOfBounds) {
     Ok(b.data[idx])
 }
 
+@no_trap
 pub fn inline_buf_as_slice<T, const N: U32>(b: &InlineBuf<T, N>, arena_id: U32) -> ArenaSlice ! {} {
     ArenaSlice { arena_id: arena_id, offset: 0, len: b.len, reserved: 0 }
 }
 
+@no_trap
 pub fn inline_buf_clear<T, const N: U32>(b: &mut InlineBuf<T, N>) -> Unit ! {} {
     b.len = 0
 }

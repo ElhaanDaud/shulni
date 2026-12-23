@@ -51,6 +51,7 @@ fn map_daemon_err(err: LeaseError) -> DaemonError {
     }
 }
 
+@no_trap
 pub fn daemon_new() -> DaemonState16 ! {} {
     DaemonState16 { pool: slab_new(4), session_kinds: [0; 16], abi_version: SRX_ABI_VERSION, active_sessions: 0, total_accepted: 0 }
 }

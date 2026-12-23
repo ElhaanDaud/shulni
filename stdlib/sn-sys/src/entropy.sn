@@ -34,6 +34,7 @@ pub const DEFAULT_APT_CUTOFF: U32 = 325
 
 pub const MAX_BYTES_PER_RESEED: U64 = 65536
 
+@no_trap
 pub fn stepping_startup_target(s: SiliconStepping) -> U32 ! {} {
     match s {
         SiliconStepping::Rp2350A2 => STARTUP_HEALTH_SAMPLES * 2,
@@ -42,28 +43,23 @@ pub fn stepping_startup_target(s: SiliconStepping) -> U32 ! {} {
     }
 }
 
+@no_trap
 pub fn entropy_new(stepping: SiliconStepping) -> EntropyHealth ! {} {
     EntropyHealth { stepping: stepping, rct_cutoff: DEFAULT_RCT_CUTOFF, rct_has_last: false, rct_last: 0, rct_run_len: 0, apt_cutoff: DEFAULT_APT_CUTOFF, apt_has_ref: false, apt_ref: 0, apt_window_count: 0, apt_matches: 0, startup_samples: 0, startup_target: stepping_startup_target(stepping), bytes_since_reseed: 0, power_loss_reseed_required: true, faulted: false }
 }
 
-pub fn entropy_with_cutoffs(stepping: SiliconStepping, rct_cutoff: U32, apt_cutoff: U32) -> Result<EntropyHealth, CryptoError> ! {} {
-    if rct_cutoff < 2 {
-        return Err(CryptoError::EntropyFault)
-    }
-    if apt_cutoff < 2 || apt_cutoff > APT_WINDOW_SIZE {
-        return Err(CryptoError::EntropyFault)
-    }
+@no_trap
+pub fn entropy_with_cutoffs(stepping: SiliconStepping, rct_cutoff: U32, apt_cutoff: U32) -> Result<EntropyHealth, CryptoError> ! {} requires rct_cutoff >= 2 else Err(CryptoError::EntropyFault) requires apt_cutoff >= 2 && apt_cutoff <= APT_WINDOW_SIZE else Err(CryptoError::EntropyFault) {
     Ok(EntropyHealth { stepping: stepping, rct_cutoff: rct_cutoff, rct_has_last: false, rct_last: 0, rct_run_len: 0, apt_cutoff: apt_cutoff, apt_has_ref: false, apt_ref: 0, apt_window_count: 0, apt_matches: 0, startup_samples: 0, startup_target: stepping_startup_target(stepping), bytes_since_reseed: 0, power_loss_reseed_required: true, faulted: false })
 }
 
+@no_trap
 pub fn entropy_is_ready(e: &EntropyHealth) -> Bool ! {} {
     !e.faulted && !e.power_loss_reseed_required && e.startup_samples >= e.startup_target
 }
 
-pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32, CryptoError> ! {} {
-    if e.faulted {
-        return Err(CryptoError::EntropyFault)
-    }
+@no_trap
+pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32, CryptoError> ! {} requires !e.faulted else Err(CryptoError::EntropyFault) {
     if e.rct_has_last && e.rct_last == sample {
         e.rct_run_len += 1
     } else {
@@ -103,12 +99,14 @@ pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32,
     Ok(0)
 }
 
+@no_trap
 pub fn entropy_notify_power_loss(e: &mut EntropyHealth) -> Unit ! {} {
     e.startup_samples = 0
     e.bytes_since_reseed = 0
     e.power_loss_reseed_required = true
 }
 
+@no_trap
 pub fn entropy_reset_and_reseed(e: &mut EntropyHealth) -> Unit ! {} {
     e.faulted = false
     e.rct_has_last = false
@@ -121,6 +119,7 @@ pub fn entropy_reset_and_reseed(e: &mut EntropyHealth) -> Unit ! {} {
     e.power_loss_reseed_required = true
 }
 
+@no_trap
 pub fn entropy_consume_budget(e: &mut EntropyHealth, out_len: U64) -> Result<U32, CryptoError> ! {} {
     if !entropy_is_ready(e) {
         return Err(CryptoError::EntropyFault)

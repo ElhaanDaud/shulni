@@ -6,31 +6,29 @@ pub struct InlineStr<const N: U32> {
     data: [U8; N],
 }
 
+@no_trap
 pub fn inline_str_new<const N: U32>() -> InlineStr<N> ! {} {
     InlineStr { len: 0, data: [0; N] }
 }
 
+@no_trap
 pub fn inline_str_len<const N: U32>(s: &InlineStr<N>) -> U32 ! {} {
     s.len
 }
 
+@no_trap
 pub fn inline_str_capacity<const N: U32>(_s: &InlineStr<N>) -> U32 ! {} {
     N
 }
 
-pub fn inline_str_push_ascii<const N: U32>(s: &mut InlineStr<N>, byte: U8) -> Result<U32, CapacityError> ! {} {
-    if byte >= 128 {
-        return Err(CapacityError::InvalidUtf8)
-    }
-    if s.len >= N {
-        return Err(CapacityError::Full)
-    }
+pub fn inline_str_push_ascii<const N: U32>(s: &mut InlineStr<N>, byte: U8) -> Result<U32, CapacityError> ! {} requires byte < 128 else Err(CapacityError::InvalidUtf8) requires s.len < N else Err(CapacityError::Full) {
     let idx = s.len
     s.data[idx] = byte
     s.len = idx + 1
     Ok(idx)
 }
 
+@no_trap
 fn is_cont(b: U8) -> Bool {
     b >= 128 && b <= 191
 }
@@ -153,17 +151,16 @@ pub fn inline_str_is_valid_utf8<const N: U32>(s: &InlineStr<N>) -> Bool ! {} {
     true
 }
 
-pub fn inline_str_byte_at<const N: U32>(s: &InlineStr<N>, idx: U32) -> Result<U8, CapacityError> ! {} {
-    if idx >= s.len {
-        return Err(CapacityError::OutOfBounds)
-    }
+pub fn inline_str_byte_at<const N: U32>(s: &InlineStr<N>, idx: U32) -> Result<U8, CapacityError> ! {} requires idx < s.len else Err(CapacityError::OutOfBounds) {
     Ok(s.data[idx])
 }
 
+@no_trap
 pub fn inline_str_as_slice<const N: U32>(s: &InlineStr<N>, arena_id: U32) -> ArenaSlice ! {} {
     ArenaSlice { arena_id: arena_id, offset: 0, len: s.len, reserved: 0 }
 }
 
+@no_trap
 pub fn inline_str_clear<const N: U32>(s: &mut InlineStr<N>) -> Unit ! {} {
     s.len = 0
 }

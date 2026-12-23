@@ -6094,6 +6094,26 @@ fn v02_sn_stdlib_packages_verify_locks_mcu_profile_and_execute_under_ubsan() -> 
         srx_sn::ir::TargetProfile::HostOsSlab,
     )
     .map_err(|e| format!("check sn_sys host: {e:?}"))?;
+    assert!(
+        base_ir.no_trap_fns >= 30,
+        "expected >= 30 @no_trap fns in sn_base, got {}",
+        base_ir.no_trap_fns
+    );
+    assert!(
+        base_ir.requires_guard_fns >= 12,
+        "expected >= 12 requires-else guards in sn_base, got {}",
+        base_ir.requires_guard_fns
+    );
+    assert!(
+        sys_ir.no_trap_fns >= 24,
+        "expected >= 24 @no_trap fns in sn_sys, got {}",
+        sys_ir.no_trap_fns
+    );
+    assert!(
+        sys_ir.requires_guard_fns >= 6,
+        "expected >= 6 requires-else guards in sn_sys, got {}",
+        sys_ir.requires_guard_fns
+    );
 
     // Full sn_base includes host-only Aes256GcmSivHostOnly policy; McuStaticVault must reject it (G17.4).
     let mcu_base_errs = srx_sn::pkg::check_package_with_profile(
@@ -7582,7 +7602,17 @@ pub fn safe_div(a: U64, b: U64) -> U64 ! {} {
     .map_err(|e| e.to_string())?;
     let (_pkg, pkg_ir) =
         srx_sn::pkg::check_package(&dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(pkg_ir.no_trap_fns, 1);
+    assert!(
+        pkg_ir
+            .functions
+            .iter()
+            .any(|f| f.name == "safe_div" && f.attrs.is_no_trap)
+    );
+    assert!(
+        pkg_ir.no_trap_fns >= 10,
+        "expected safe_div + sn_base::math @no_trap fns, got {}",
+        pkg_ir.no_trap_fns
+    );
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

@@ -6,37 +6,37 @@ manifest_sha256 = "42f3dd15b94ba95071d995f7095443a6427f72ae88e031e38b39fcbab883c
 [[module]]
 name = "crypto"
 path = "src/crypto.sn"
-sha256 = "14f7eec124441e8983e348eb3fc262520fa0459e6995c458ea25e36a8c1810cc"
+sha256 = "caa0997aaa7b7949ab987ac3e3de3b17a2e22d0d62bb6d575d0f2be4ff0b82a6"
 imports = []
 
 [[module]]
 name = "inline_buf"
 path = "src/inline_buf.sn"
-sha256 = "11caad19ef1d3e54b99f8c9f64e6a5b259d1a0df3a3c47d96751179f8dca89ec"
+sha256 = "0efdecd7a396345fe755854c98ec98810b5816ef75d78373a902143d1f784be4"
 imports = ["slice"]
 
 [[module]]
 name = "inline_str"
 path = "src/inline_str.sn"
-sha256 = "c5b519443f19cf860cbc63994f065bf6a5903743480df2556b4cc3a52a466802"
+sha256 = "71407d9463b1a984560854b52bc06761ba3f5435a23b84dae7b816eb1ee23ef6"
 imports = ["inline_buf", "slice"]
 
 [[module]]
 name = "lease"
 path = "src/lease.sn"
-sha256 = "25d2ea98c5e0c87311d5360429fedf407911c1647be11700a6f82c91f0e947fb"
+sha256 = "e3478614d835e782fc13c7c641958719d578c24935d6cee44d44e2648c415b07"
 imports = []
 
 [[module]]
 name = "math"
 path = "src/math.sn"
-sha256 = "e435b5a85d9a7470626c6448f0f91e3a09e921336ed72c36827d8f3489446fa7"
+sha256 = "7a126f72133a590f34a5f18eb5cff8c5a5cd0c7ec8208046bffe39922956b759"
 imports = []
 
 [[module]]
 name = "slice"
 path = "src/slice.sn"
-sha256 = "ac05f45a93c29ce83eb9a0e6645e59fafad9f5f070048701f133c88be350b442"
+sha256 = "413d555c4f78466b6d71482bc586510924209cf90a15fd17d76101d952200768"
 imports = []
 
 [[module]]
