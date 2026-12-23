@@ -1,6 +1,6 @@
 //! `sn-reg` CLI for publishing, auditing, fetching, listing, and yanking `.sn` packages.
 
-use sn_reg::RegistryStore;
+use sn_reg::{RegistryStore, resolver};
 use srx_sn::ir::TargetProfile;
 use std::env;
 use std::path::PathBuf;
@@ -10,6 +10,8 @@ fn print_usage() {
     println!("Usage: sn-reg <command> [args]");
     println!("  publish --registry <dir> <sn.toml> [--profile host|rp2350]");
     println!("  fetch --registry <dir> <name> <version> --out <dir> [--allow-yanked]");
+    println!("  resolve --registry <dir> <name> <version> --out <dir> [--allow-yanked]");
+    println!("  verify-depot --dir <dir>");
     println!("  list --registry <dir>");
     println!("  audit --registry <dir>");
     println!("  yank --registry <dir> <name> <version>");
@@ -189,6 +191,73 @@ fn run() -> Result<(), String> {
             }
             RegistryStore::open(reg).yank(&positional[0], &positional[1])?;
             println!("yanked {}@{}", positional[0], positional[1]);
+            Ok(())
+        }
+        "resolve" => {
+            let mut reg: Option<PathBuf> = None;
+            let mut out_dir: Option<PathBuf> = None;
+            let mut allow_yanked = false;
+            let mut positional = Vec::new();
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--registry" => {
+                        i += 1;
+                        reg = args.get(i).map(PathBuf::from);
+                    }
+                    "--out" => {
+                        i += 1;
+                        out_dir = args.get(i).map(PathBuf::from);
+                    }
+                    "--allow-yanked" => allow_yanked = true,
+                    other if other.starts_with('-') => {
+                        return Err(format!("Unknown resolve flag '{other}'."));
+                    }
+                    p => positional.push(p.to_owned()),
+                }
+                i += 1;
+            }
+            let reg = reg.ok_or("resolve requires --registry <dir>.")?;
+            let out_dir = out_dir.ok_or("resolve requires --out <dir>.")?;
+            if positional.len() != 2 {
+                return Err("resolve requires <name> <version>.".to_owned());
+            }
+            let depot = resolver::resolve_closure(
+                &RegistryStore::open(reg),
+                &positional[0],
+                &positional[1],
+                &out_dir,
+                allow_yanked,
+            )?;
+            println!(
+                "resolved {}@{} packages={} depot={}",
+                depot.root_name,
+                depot.root_version,
+                depot.packages.len(),
+                out_dir.join("sn.depot.yaml").display()
+            );
+            Ok(())
+        }
+        "verify-depot" => {
+            let mut dir: Option<PathBuf> = None;
+            let mut i = 1usize;
+            while i < args.len() {
+                if args[i] == "--dir" {
+                    i += 1;
+                    dir = args.get(i).map(PathBuf::from);
+                } else {
+                    return Err(format!("Unknown verify-depot argument '{}'.", args[i]));
+                }
+                i += 1;
+            }
+            let dir = dir.ok_or("verify-depot requires --dir <dir>.")?;
+            let depot = resolver::verify_depot(&dir)?;
+            println!(
+                "OK: verified depot {}@{} ({} packages).",
+                depot.root_name,
+                depot.root_version,
+                depot.packages.len()
+            );
             Ok(())
         }
         other => {

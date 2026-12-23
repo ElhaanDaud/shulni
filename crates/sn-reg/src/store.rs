@@ -134,14 +134,13 @@ impl RegistryStore {
         Ok(entry)
     }
 
-    /// Fetches, verifies `SHA-256`, and unpacks `name@version` into `dest_dir`.
-    pub fn fetch(
+    /// Reads and verifies the raw bundle bytes for `name@version` without unpacking.
+    pub fn read_bundle_bytes(
         &self,
         name: &str,
         version: &str,
-        dest_dir: &Path,
         allow_yanked: bool,
-    ) -> Result<BundleSummary, String> {
+    ) -> Result<(RegistryEntry, Vec<u8>), String> {
         let entries = self.list()?;
         let entry = entries
             .into_iter()
@@ -155,6 +154,18 @@ impl RegistryStore {
         let blob_path = self.blob_path(&entry.sha256);
         let bytes = fs::read(&blob_path)
             .map_err(|e| format!("Failed reading blob '{}': {e}", blob_path.display()))?;
+        Ok((entry, bytes))
+    }
+
+    /// Fetches, verifies `SHA-256`, and unpacks `name@version` into `dest_dir`.
+    pub fn fetch(
+        &self,
+        name: &str,
+        version: &str,
+        dest_dir: &Path,
+        allow_yanked: bool,
+    ) -> Result<BundleSummary, String> {
+        let (entry, bytes) = self.read_bundle_bytes(name, version, allow_yanked)?;
         bundle::verify_and_unpack_bundle(&bytes, &entry.sha256, dest_dir)
     }
 

@@ -2,10 +2,12 @@
 //! for Shulni (`.sn`) packages (`SN-FF-032`).
 
 pub mod bundle;
+pub mod resolver;
 pub mod store;
 
 pub use bundle::{
     BundleFile, BundleSummary, PackedBundle, pack_package, validate_safe_rel_path,
     verify_and_unpack_bundle,
 };
+pub use resolver::{DepotEntry, DepotManifest, resolve_closure, verify_depot};
 pub use store::{AuditReport, RegistryEntry, RegistryStore};

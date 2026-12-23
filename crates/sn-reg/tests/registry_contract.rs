@@ -254,3 +254,164 @@ fn cli_end_to_end_version_publish_list_audit_fetch_and_yank() -> Result<(), Stri
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn resolve_closure_airgapped_compile_verify_depot_and_cli() -> Result<(), String> {
+    let root = repo_root()?;
+    let dir = temp_dir("resolve-airgap");
+    let reg_dir = dir.join("reg");
+    let store = RegistryStore::open(reg_dir.clone());
+
+    for rel in [
+        "stdlib/sn-base/sn.toml",
+        "stdlib/sn-sys/sn.toml",
+        "stdlib/prangri-core/sn.toml",
+        "stdlib/sharbh-core/sn.toml",
+    ] {
+        let _ = store.publish(&root.join(rel), TargetProfile::HostOsSlab)?;
+    }
+
+    // 1. Resolve sharbh_core@0.3.0 into isolated air-gapped depot dir.
+    let depot_dir = dir.join("depot_sharbh");
+    let depot =
+        sn_reg::resolver::resolve_closure(&store, "sharbh_core", "0.3.0", &depot_dir, false)?;
+    assert_eq!(depot.packages.len(), 3);
+    assert!(depot_dir.join("sn.depot.yaml").is_file());
+    assert!(depot_dir.join("sn-base/sn.toml").is_file());
+    assert!(depot_dir.join("sn-sys/sn.toml").is_file());
+    assert!(depot_dir.join("sharbh-core/sn.toml").is_file());
+
+    // 2. Prove true air-gapped compilation directly from materialized depot.
+    let _ = pkg::check_package_with_profile(
+        &depot_dir.join("sharbh-core/sn.toml"),
+        TargetProfile::McuStaticVault,
+    )
+    .map_err(|e| format!("air-gapped sharbh-core check failed: {e:?}"))?;
+
+    // 3. verify_depot succeeds, then fails closed on 1-byte tamper.
+    let ok = sn_reg::resolver::verify_depot(&depot_dir)?;
+    assert_eq!(ok.packages.len(), 3);
+    let math_path = depot_dir.join("sn-base/src/math.sn");
+    let orig_math = fs::read_to_string(&math_path).map_err(|e| e.to_string())?;
+    fs::write(&math_path, format!("{orig_math}\n")).map_err(|e| e.to_string())?;
+    assert!(sn_reg::resolver::verify_depot(&depot_dir).is_err());
+
+    // 4. CLI resolve + verify-depot end-to-end on prangri_core@0.2.0.
+    let bin = env!("CARGO_BIN_EXE_sn-reg");
+    let prangri_depot = dir.join("depot_prangri");
+    let res_out = Command::new(bin)
+        .args(["resolve", "--registry"])
+        .arg(&reg_dir)
+        .args(["prangri_core", "0.2.0", "--out"])
+        .arg(&prangri_depot)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        res_out.status.success(),
+        "resolve failed: {}",
+        String::from_utf8_lossy(&res_out.stderr)
+    );
+    let ver_out = Command::new(bin)
+        .args(["verify-depot", "--dir"])
+        .arg(&prangri_depot)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        ver_out.status.success(),
+        "verify-depot failed: {}",
+        String::from_utf8_lossy(&ver_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ver_out.stdout).contains("3 packages"));
+
+    // 5. Missing dependency fails closed without creating output depot.
+    let missing_reg = dir.join("reg_missing");
+    let missing_store = RegistryStore::open(missing_reg);
+    let _ = missing_store.publish(
+        &root.join("stdlib/sharbh-core/sn.toml"),
+        TargetProfile::HostOsSlab,
+    )?;
+    let bad_depot = dir.join("depot_bad");
+    assert!(
+        sn_reg::resolver::resolve_closure(
+            &missing_store,
+            "sharbh_core",
+            "0.3.0",
+            &bad_depot,
+            false
+        )
+        .is_err()
+    );
+    assert!(!bad_depot.exists());
+
+    // 6. Dependency cycle (cyc_a -> cyc_b -> cyc_a) fails closed.
+    let cyc_reg = dir.join("reg_cyc");
+    let cyc_store = RegistryStore::open(cyc_reg);
+    let make_cyc_entry = |name: &str, dep: &str| -> Result<(), String> {
+        let m = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n"
+        );
+        let l = "pub fn f() -> U32 ! {} { 1 }\n".to_owned();
+        let files = vec![
+            BundleFile {
+                rel_path: "sn.toml".to_owned(),
+                sha256: sha256_hex(m.as_bytes()),
+                bytes: m.into_bytes(),
+            },
+            BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: sha256_hex(l.as_bytes()),
+                bytes: l.into_bytes(),
+            },
+        ];
+        let (bytes, sha) = bundle::encode_bundle(name, "0.1.0", "0", "0", true, 1, files)?;
+        let blob_path = cyc_store
+            .root()
+            .join("blobs/sha256")
+            .join(format!("{sha}.bundle"));
+        if let Some(p) = blob_path.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        fs::write(&blob_path, &bytes).map_err(|e| e.to_string())?;
+        Ok(())
+    };
+    make_cyc_entry("cyc_a", "cyc_b")?;
+    make_cyc_entry("cyc_b", "cyc_a")?;
+    let mut cyc_idx = String::from("schema_version: 1\nentries:\n");
+    for (name, dep) in [("cyc_a", "cyc_b"), ("cyc_b", "cyc_a")] {
+        let m = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n"
+        );
+        let l = "pub fn f() -> U32 ! {} { 1 }\n".to_owned();
+        let files = vec![
+            BundleFile {
+                rel_path: "sn.toml".to_owned(),
+                sha256: sha256_hex(m.as_bytes()),
+                bytes: m.into_bytes(),
+            },
+            BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: sha256_hex(l.as_bytes()),
+                bytes: l.into_bytes(),
+            },
+        ];
+        let (_, sha) = bundle::encode_bundle(name, "0.1.0", "0", "0", true, 1, files)?;
+        cyc_idx.push_str(&format!(
+            "  - name: \"{name}\"\n    version: \"0.1.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        ));
+    }
+    fs::write(cyc_store.root().join("index.yaml"), cyc_idx).map_err(|e| e.to_string())?;
+    let cyc_err = sn_reg::resolver::resolve_closure(
+        &cyc_store,
+        "cyc_a",
+        "0.1.0",
+        &dir.join("depot_cyc"),
+        false,
+    );
+    assert!(
+        cyc_err.is_err_and(|e| e.contains("cycle")),
+        "expected cycle rejection"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
