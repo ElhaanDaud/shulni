@@ -469,3 +469,46 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
     let _ = fs::remove_dir_all(&gh_out);
     Ok(())
 }
+
+#[test]
+fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(), String> {
+    let repo = repo_root();
+    let out = temp_out("search-dir");
+    build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo,
+        out: out.clone(),
+        origin: "https://shulni.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+
+    let docs = fs::read_to_string(out.join("docs/index.html")).map_err(|e| e.to_string())?;
+    let search =
+        fs::read_to_string(out.join("docs/search/index.html")).map_err(|e| e.to_string())?;
+    assert!(docs.contains("/docs/search/"));
+    for radio in [
+        "id=\"sk-all\"",
+        "id=\"sk-doc\"",
+        "id=\"sk-crt\"",
+        "id=\"sk-gat\"",
+        "id=\"sk-g2\"",
+    ] {
+        assert!(search.contains(radio), "missing radio {radio}");
+    }
+    for kind in [
+        "data-k=\"doc\"",
+        "data-k=\"crt\"",
+        "data-k=\"gat\"",
+        "data-k=\"g2\"",
+    ] {
+        assert!(search.contains(kind), "missing corpus rows {kind}");
+    }
+    assert!(search.contains("search-match-val"));
+    assert!(search.contains("az-strip"));
+    assert!(!search.to_ascii_lowercase().contains("<script"));
+
+    let _ = fs::remove_dir_all(&out);
+    Ok(())
+}

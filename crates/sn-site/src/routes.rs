@@ -449,6 +449,12 @@ pub fn emit_site(
         "Architecture, compiler specification, ADR-0001, governance rules, and changelog.",
         &render_docs_hub(data, resolver),
     );
+    insert(
+        "/docs/search/",
+        "Search Directory",
+        "Zero-JavaScript cross-corpus directory across docs, crates, gates, and G2 tasks.",
+        &render_search_directory(data, resolver),
+    );
     for (idx, doc) in data.docs.iter().enumerate() {
         let route = format!("/docs/{}/", doc.slug);
         let rendered = render_markdown_doc(
@@ -1241,11 +1247,14 @@ fn render_docs_hub(data: &SiteData, resolver: &UrlResolver) -> String {
 <div class=\"eyebrow\">{} FULL IN-SITE DOCUMENTATION &middot; {} DOCUMENTS</div>\n\
 <h1>Shulni Documentation Hub</h1>\n\
 <p class=\"lead\">Read core principles, vision, roadmap, GTM, dossiers, specs, ADRs, brand docs, and governance in-site with Mermaid SVGs and syntax highlighting.</p>\n\
+<div class=\"btn-row docs-search-cta\"><a class=\"btn btn-primary\" href=\"{}\">Search All Corpora {}</a></div>\n\
 <div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Nomenclature Note:</strong></span> <strong>Shulni</strong> and <strong>Prangri</strong> are the canonical product names. Historical Track B docs keep the Sanskrit transliterations <em>Shulini</em> and <em>Pratyangira</em>.</div>\n\
 <div class=\"grid grid-3\">\n",
         resolver.href("/"),
         icon("book-open"),
         data.docs.len(),
+        resolver.href("/docs/search/"),
+        icon("arrow-right"),
         icon("sparkles"),
     );
     for d in &data.docs {
@@ -1259,6 +1268,143 @@ fn render_docs_hub(data: &SiteData, resolver: &UrlResolver) -> String {
         ));
     }
     s.push_str("</div>\n");
+    s
+}
+
+fn truncate_chars(raw: &str, max: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() > max {
+        let mut out: String = trimmed.chars().take(max).collect();
+        out.push_str("...");
+        out
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+struct SearchEntry {
+    kind_code: &'static str,
+    kind_label: String,
+    pill_class: &'static str,
+    title: String,
+    meta: String,
+    href: String,
+}
+
+fn render_search_directory(data: &SiteData, resolver: &UrlResolver) -> String {
+    let gate_count = data.gates.primary.len() + data.gates.pqc.len();
+    let mut entries =
+        Vec::with_capacity(data.docs.len() + data.crates.len() + gate_count + data.g2.tasks.len());
+
+    for d in &data.docs {
+        entries.push(SearchEntry {
+            kind_code: "doc",
+            kind_label: d.group.clone(),
+            pill_class: "status-pill--info",
+            title: d.title.clone(),
+            meta: truncate_chars(&d.summary, 64),
+            href: resolver.href(&format!("/docs/{}/", d.slug)),
+        });
+    }
+    for c in &data.crates {
+        entries.push(SearchEntry {
+            kind_code: "crt",
+            kind_label: "Crate".to_owned(),
+            pill_class: "status-pill--accent",
+            title: c.name.clone(),
+            meta: truncate_chars(&c.summary, 64),
+            href: resolver.href("/reference/"),
+        });
+    }
+    for g in data.gates.primary.iter().chain(data.gates.pqc.iter()) {
+        entries.push(SearchEntry {
+            kind_code: "gat",
+            kind_label: "Gate".to_owned(),
+            pill_class: "status-pill--ok",
+            title: format!("{} ({})", g.id, g.wave),
+            meta: truncate_chars(&format!("{} · {}", g.status, g.threshold), 64),
+            href: resolver.href("/gates/"),
+        });
+    }
+    for t in &data.g2.tasks {
+        entries.push(SearchEntry {
+            kind_code: "g2",
+            kind_label: "G2 Task".to_owned(),
+            pill_class: "status-pill--warn",
+            title: format!("{}: {}", t.id, t.title),
+            meta: format!("{} · {} LOC", t.category, t.target_loc),
+            href: resolver.href("/gates/"),
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.title
+            .to_ascii_lowercase()
+            .cmp(&b.title.to_ascii_lowercase())
+            .then_with(|| a.kind_code.cmp(b.kind_code))
+            .then_with(|| a.href.cmp(&b.href))
+    });
+
+    let total = entries.len();
+    let mut s = format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Docs</a> / Search</p>\n\
+<h1>Shulni Corpus Search Directory ({total} Items)</h1>\n\
+<p class=\"lead\">Filter across documents, crates, gates, and G2 tasks with pure CSS and zero JavaScript. Use browser find (Ctrl+F or Cmd+F) for instant text search.</p>\n\
+<div class=\"search-stage\">\n",
+        resolver.href("/"),
+        resolver.href("/docs/")
+    );
+
+    let filters: [(&str, &str, usize); 5] = [
+        ("all", "All", total),
+        ("doc", "Docs", data.docs.len()),
+        ("crt", "Crates", data.crates.len()),
+        ("gat", "Gates", gate_count),
+        ("g2", "G2 Tasks", data.g2.tasks.len()),
+    ];
+    for (idx, (code, _, _)) in filters.iter().enumerate() {
+        let checked = if idx == 0 { " checked" } else { "" };
+        s.push_str(&format!(
+            "<input class=\"filter-input\" type=\"radio\" name=\"sk\" id=\"sk-{code}\"{checked}>"
+        ));
+    }
+    s.push_str("<div class=\"filter-bar\">");
+    for (code, label, count) in filters {
+        s.push_str(&format!(
+            "<label class=\"filter-pill\" for=\"sk-{code}\">{label} ({count})</label>"
+        ));
+    }
+    s.push_str("</div>\n<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Kind</th><th>Title</th><th>Summary</th></tr></thead><tbody>\n");
+
+    let mut seen_letters = std::collections::BTreeSet::new();
+    for e in &entries {
+        let row_id = e
+            .title
+            .chars()
+            .find(|c| c.is_ascii_alphabetic())
+            .map(|c| c.to_ascii_lowercase())
+            .filter(|c| seen_letters.insert(*c))
+            .map(|c| format!(" id=\"letter-{c}\""))
+            .unwrap_or_default();
+        s.push_str(&format!(
+            "<tr{row_id} data-k=\"{}\"><td><span class=\"status-pill {}\">{}</span></td><td><a href=\"{}\">{}</a></td><td>{}</td></tr>\n",
+            e.kind_code,
+            e.pill_class,
+            html_escape(&e.kind_label),
+            html_escape(&e.href),
+            html_escape(&e.title),
+            html_escape(&e.meta)
+        ));
+    }
+    s.push_str("</tbody></table></div>\n");
+    s.push_str("<div class=\"search-match-bar\"><span>Showing <span class=\"search-match-val\"></span> items &middot; Press Ctrl+F or Cmd+F to filter</span><nav class=\"az-strip\" aria-label=\"Jump by letter\">");
+    for ch in seen_letters {
+        s.push_str(&format!(
+            "<a class=\"az-link\" href=\"#letter-{ch}\">{}</a>",
+            ch.to_ascii_uppercase()
+        ));
+    }
+    s.push_str("</nav></div>\n</div>\n");
     s
 }
 
