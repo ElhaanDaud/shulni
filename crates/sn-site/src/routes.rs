@@ -642,6 +642,8 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <div class=\"arcade-canvas-wrap\">\n\
 <canvas id=\"arcade-canvas\" class=\"arcade-canvas\" width=\"960\" height=\"540\" aria-label=\"{label} canvas\"></canvas>\n\
 <div class=\"arcade-veil\" role=\"alert\">{veil}</div>\n\
+<div class=\"arcade-result arcade-result--win\" role=\"status\">EFFECTS VERIFIED &mdash; Click to Replay or Copy Rank Summary</div>\n\
+<div class=\"arcade-result arcade-result--over\" role=\"status\">ARENA BREACHED &mdash; Click to Retry Daily Seed</div>\n\
 </div>\n\
 <div class=\"arcade-hud\">\n\
 <div class=\"arcade-hud-metrics\">\n\
@@ -656,6 +658,13 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <span class=\"badge-pill\">Shulni .sn Policy Mirror (Wave-0 Static Rules)</span>\n\
 </div>\n\
 <p id=\"arcade-status\" class=\"arcade-status\" role=\"status\" aria-live=\"polite\">{start_note}</p>\n\
+<div class=\"arcade-legend\" aria-label=\"3D shape legend\">\
+<span><strong>Octahedron</strong> Deny (F/1)</span>\
+<span><strong>Hex Prism</strong> Allow (P/2)</span>\
+<span><strong>Double Torus</strong> Cap (E/3)</span>\
+<span><strong>Gold Ring</strong> Perfect (+150)</span>\
+<span><strong>Click / Swipe</strong> Switch Lane</span>\
+</div>\n\
 <div class=\"arcade-controls\" role=\"group\" aria-label=\"Tactical actions\">\n\
 <button type=\"button\" class=\"btn\" data-act=\"4\">Deny (F)</button>\n\
 <button type=\"button\" class=\"btn\" data-act=\"8\">Allow (P)</button>\n\

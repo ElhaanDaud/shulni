@@ -20,12 +20,14 @@ The arcade targets two outcomes:
 
 JavaScript and WebAssembly ship only on `shulni.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.sharbh.dev/play/` (`pn-arcade`) for 18 Trinity games total.
 
-M3 to M6 add these visual and gameplay upgrades:
+M3 to M9 add these visual and gameplay upgrades:
 
 * Dual-light Cook-Torrance GGX shading, a dynamic gate point light, energy-vein shimmer, horizon depth glow, and ACES tone mapping.
 * HiDPI Retina viewport resize, dual-voice harmonic WebAudio, and optional DualSense `dual-rumble` haptics.
 * Live `streak`, `grade`, `sram_kib`, and `rule` HUD fields, tactile action buttons, and a `CVD-Safe` toggle.
 * Per-title `TitleSpec` tuning, Wave-4 multi-hit Boss encounters (`3` HP with halo ring), precision gate-timing bonuses, and Overdrive streak atmosphere.
+* Procedural lane chevrons, vault ceiling light bars, contact ambient occlusion, and a visual gate precision band.
+* 3D boss armor pips, 3D target lock-on halos, intercept laser beams, touch-swipe lane input, and reactive stage bezels.
 
 ### Key Terms
 

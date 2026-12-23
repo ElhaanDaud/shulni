@@ -207,6 +207,9 @@ mod tests {
             "boss_hp",
             "\"danger\"",
             "\"perfect\"",
+            "touchstart",
+            "\"win\"",
+            "\"over\"",
         ] {
             assert!(js.contains(needle), "missing {needle} in boot.js");
         }
@@ -500,5 +503,12 @@ mod tests {
         b.reduced_motion = true;
         out.clear();
         assert!(b.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
+        assert!(b.hud_json().contains("\"over\":false,\"won\":false"));
+        b.wave = 4;
+        b.wave_cleared_count = 20;
+        b.apply_preset(SnPreset::DenyUnboundedAlloc, &mut Vec::new());
+        assert!(b.victory && b.game_over);
+        assert!(b.hud_json().contains("\"won\":true"));
+        assert!(b.hud_json().contains("\"over\":true"));
     }
 }

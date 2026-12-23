@@ -57,10 +57,21 @@
   box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.75), 0 0 30px rgba(253, 224, 71, 0.40);
 }
 
+.arcade-root.arcade-win-open .arcade-canvas-wrap {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.75), 0 0 36px rgba(34, 197, 94, 0.40);
+}
+
+.arcade-root.arcade-over-open .arcade-canvas-wrap {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.78), 0 0 36px rgba(239, 68, 68, 0.45);
+}
+
 .arcade-canvas {
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: pan-y;
 }
 
 .arcade-hud {
@@ -167,6 +178,49 @@
 
 .arcade-root.arcade-veil-open .arcade-veil {
   display: flex;
+}
+
+.arcade-result {
+  display: none;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-align: center;
+  padding: 1rem;
+  cursor: pointer;
+}
+
+.arcade-root.arcade-win-open .arcade-result--win {
+  display: flex;
+  background: var(--sn-header-bg);
+  color: #86efac;
+  border: 2px solid #22c55e;
+}
+
+.arcade-root.arcade-over-open .arcade-result--over {
+  display: flex;
+  background: var(--sn-header-bg);
+  color: #fca5a5;
+  border: 2px solid #ef4444;
+}
+
+.arcade-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.6rem;
+  font-size: 0.8rem;
+  color: var(--sn-prose);
+}
+
+.arcade-legend span {
+  padding: 0.18rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--sn-border);
+  background: var(--sn-panel);
 }
 
 .arcade-fallback-toggle {
