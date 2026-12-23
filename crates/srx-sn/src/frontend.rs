@@ -1058,11 +1058,67 @@ fn diag(
     }
 }
 
+/// Maximum tree depth that the parser accepts (`SYN_NEST_DEPTH`).
+///
+/// Each expression node, statement, type node, and pair of parentheses adds
+/// one level. A function-body statement, contract, constant value, and each
+/// item-level type (signature, struct field, enum payload, impl target,
+/// interface, and constant types) starts at level 1. An `else if` costs 2
+/// levels (a `Stmt::Expr` that holds the nested `If`), so an else-if ladder in
+/// a function body accepts at most 255 `if` keywords (1 `if` and 254
+/// `else if`).
+///
+/// `node_start` checks the open level count at the start of `parse_stmt`,
+/// `parse_unary`, `parse_primary`, and `parse_ty_tree`. `level` checks the
+/// full height before the parser boxes any node, which is the only check for
+/// binary and postfix nodes. Thus the parser never builds a deeper AST and its
+/// own recursion stays proportional to the bound. Passes
+/// that recurse over the AST (`mono`, `ir`, the C11 and WASM emitters, the
+/// formatter, and `Drop`) therefore also stay proportional to the bound.
+///
+/// The limit is sized for the 64 MiB `srx-sn` CLI thread stack
+/// (`MAIN_STACK_BYTES` in `main.rs`). A caller that parses on a smaller stack
+/// can still overflow below this limit.
+///
+/// Measurement on the 64 MiB thread without this bound: the shallowest stack
+/// overflow of any pass is above 1,670 levels in a debug build
+/// (`c11::FnLowerCtx::lower_expr_expected` on a flat `+` chain) and above
+/// 17,287 levels in a release build (nested calls). 512 keeps more than 3x
+/// debug headroom.
+pub const MAX_TREE_DEPTH: usize = 512;
+
+enum ArrayBody {
+    List(Vec<Expr>),
+    Repeat(Expr, usize, Option<String>),
+}
+
+enum Prefix {
+    Op(UnOp),
+    Borrow,
+}
+
+struct PathHead {
+    name: String,
+    type_args: Vec<Ty>,
+    type_args_height: usize,
+    span: Span,
+}
+
+struct IfParts {
+    cond: Expr,
+    then_body: Vec<Stmt>,
+    else_body: Vec<Stmt>,
+    height: usize,
+}
+
 struct Parser<'a> {
     file: &'a str,
     toks: Vec<Tok>,
     pos: usize,
     allow_struct_lit: bool,
+    /// Tree levels whose children the parser reads now and whose nodes it
+    /// builds later (see [`MAX_TREE_DEPTH`]).
+    open_levels: usize,
 }
 
 #[allow(clippy::result_large_err)]
@@ -1070,6 +1126,54 @@ impl<'a> Parser<'a> {
     fn peek(&self) -> &Tok {
         let idx = self.pos.min(self.toks.len().saturating_sub(1));
         &self.toks[idx]
+    }
+
+    fn depth_error(&self, span: Span) -> Diagnostic {
+        diag(
+            "SYN_NEST_DEPTH",
+            self.file,
+            span,
+            "",
+            &format!(
+                "Tree depth exceeds the limit of {MAX_TREE_DEPTH} levels. Split deep expressions into 'let' bindings, and deep types or nested blocks into smaller items or functions."
+            ),
+            FixKind::SplitRequired,
+        )
+    }
+
+    /// Parses the children of a tree level that the caller builds after
+    /// `parse` returns. The open level count is the single restore point for
+    /// depth state, so it is correct on success and on error.
+    fn child<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        self.open_levels += 1;
+        let out = parse(self);
+        self.open_levels -= 1;
+        out
+    }
+
+    /// Rejects a node that starts below `MAX_TREE_DEPTH` or more open levels,
+    /// because its depth is at least the open level count plus one. Each
+    /// recursive parser cycle passes through [`Self::child`] and then this
+    /// check, so parser recursion stays proportional to the tree depth.
+    fn node_start(&self) -> Result<(), Diagnostic> {
+        if self.open_levels >= MAX_TREE_DEPTH {
+            return Err(self.depth_error(self.peek().span));
+        }
+        Ok(())
+    }
+
+    /// Returns the height of a level whose tallest child has height
+    /// `child_height` (`0` for a leaf). Rejects the level before the caller
+    /// boxes it if the open ancestor levels plus this height exceed the limit.
+    fn level(&self, child_height: usize, span: Span) -> Result<usize, Diagnostic> {
+        let height = child_height + 1;
+        if self.open_levels + height > MAX_TREE_DEPTH {
+            return Err(self.depth_error(span));
+        }
+        Ok(height)
     }
 
     fn expect_ty_gt(&mut self) -> Result<(), Diagnostic> {
@@ -1282,20 +1386,15 @@ impl<'a> Parser<'a> {
         &mut self,
         first: String,
         first_span: Span,
-    ) -> Result<(String, Vec<Ty>, Span), Diagnostic> {
+    ) -> Result<(String, Vec<Ty>, usize, Span), Diagnostic> {
         let mut out = first;
         let mut type_args = Vec::new();
+        let mut type_args_h = 0;
         let mut last_span = first_span;
         while self.eat_colon_colon() {
             if matches!(self.peek().kind, TokKind::Lt) {
                 self.bump();
-                while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
-                    type_args.push(self.parse_type_arg()?);
-                    if !matches!(self.peek().kind, TokKind::Comma) {
-                        break;
-                    }
-                    self.bump();
-                }
+                type_args_h = type_args_h.max(self.parse_ty_args_tree(&mut type_args)?);
                 let gt_span = self.peek().span;
                 self.expect_ty_gt()?;
                 last_span = gt_span;
@@ -1306,7 +1405,7 @@ impl<'a> Parser<'a> {
                 last_span = span;
             }
         }
-        Ok((out, type_args, last_span))
+        Ok((out, type_args, type_args_h, last_span))
     }
 
     fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, Diagnostic> {
@@ -1352,12 +1451,15 @@ impl<'a> Parser<'a> {
         Ok(params)
     }
 
-    fn parse_type_arg(&mut self) -> Result<Ty, Diagnostic> {
+    /// Parses one type argument: a type, or an integer literal for a const
+    /// generic parameter. A literal is a leaf type node of height one.
+    fn parse_type_arg_tree(&mut self) -> Result<(Ty, usize), Diagnostic> {
         if let TokKind::Int(n) = self.peek().kind {
-            self.bump();
-            return Ok(Ty::ConstInt(usize::try_from(n).unwrap_or(0)));
+            let span = self.bump().span;
+            let height = self.level(0, span)?;
+            return Ok((Ty::ConstInt(usize::try_from(n).unwrap_or(0)), height));
         }
-        self.parse_ty()
+        self.parse_ty_tree()
     }
 
     fn parse_interface(&mut self, is_pub: bool) -> Result<InterfaceDecl, Diagnostic> {
@@ -1731,54 +1833,91 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ty(&mut self) -> Result<Ty, Diagnostic> {
-        if matches!(self.peek().kind, TokKind::Amp) {
-            self.bump();
-            let is_mut = self.eat_kw("mut");
-            let inner = self.parse_ty()?;
-            return Ok(Ty::Ref {
+        Ok(self.parse_ty_tree()?.0)
+    }
+
+    fn parse_ty_tree(&mut self) -> Result<(Ty, usize), Diagnostic> {
+        self.node_start()?;
+        match self.peek().kind {
+            TokKind::Amp => self.parse_ref_ty(),
+            TokKind::LBracket => self.parse_array_ty(),
+            _ => self.parse_named_ty(),
+        }
+    }
+
+    fn parse_ref_ty(&mut self) -> Result<(Ty, usize), Diagnostic> {
+        let start = self.bump().span;
+        let is_mut = self.eat_kw("mut");
+        let (inner, inner_h) = self.child(Self::parse_ty_tree)?;
+        let height = self.level(inner_h, start)?;
+        Ok((
+            Ty::Ref {
                 is_mut,
                 inner: Box::new(inner),
-            });
-        }
-        if matches!(self.peek().kind, TokKind::LBracket) {
-            self.bump();
-            let inner = self.parse_ty()?;
-            self.expect_tok(&TokKind::Semi)?;
-            let tok = self.bump();
-            let arr_ty = match tok.kind {
-                TokKind::Int(n) => Ty::Array(Box::new(inner), usize::try_from(n).unwrap_or(0)),
-                TokKind::Ident(param) => Ty::ArrayParam(Box::new(inner), param),
-                _ => {
-                    return Err(diag(
-                        "SYN_ARRAY_LEN",
-                        self.file,
-                        tok.span,
-                        "",
-                        "Expected non-negative integer or const generic array length.",
-                        FixKind::Mechanical,
-                    ));
-                }
-            };
-            self.expect_tok(&TokKind::RBracket)?;
-            return Ok(arr_ty);
-        }
+            },
+            height,
+        ))
+    }
+
+    fn parse_array_ty(&mut self) -> Result<(Ty, usize), Diagnostic> {
+        let start = self.bump().span;
+        let (inner, inner_h) = self.child(Self::parse_ty_tree)?;
+        self.expect_tok(&TokKind::Semi)?;
+        let tok = self.bump();
+        let len = match tok.kind {
+            TokKind::Int(n) => Ok(usize::try_from(n).unwrap_or(0)),
+            TokKind::Ident(param) => Err(param),
+            _ => {
+                return Err(diag(
+                    "SYN_ARRAY_LEN",
+                    self.file,
+                    tok.span,
+                    "",
+                    "Expected non-negative integer or const generic array length.",
+                    FixKind::Mechanical,
+                ));
+            }
+        };
+        self.expect_tok(&TokKind::RBracket)?;
+        let height = self.level(inner_h, start)?;
+        let arr_ty = match len {
+            Ok(n) => Ty::Array(Box::new(inner), n),
+            Err(param) => Ty::ArrayParam(Box::new(inner), param),
+        };
+        Ok((arr_ty, height))
+    }
+
+    fn parse_named_ty(&mut self) -> Result<(Ty, usize), Diagnostic> {
+        let start = self.peek().span;
         let (first, first_span) = self.expect_ident()?;
         let (name, _) = self.parse_path_tail(first, first_span)?;
-        if matches!(self.peek().kind, TokKind::Lt) {
-            self.bump();
-            let mut args = Vec::new();
-            while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
-                args.push(self.parse_type_arg()?);
-                if !matches!(self.peek().kind, TokKind::Comma) {
+        if !matches!(self.peek().kind, TokKind::Lt) {
+            return Ok((Ty::Named(name), self.level(0, start)?));
+        }
+        self.bump();
+        let mut args = Vec::new();
+        let args_h = self.parse_ty_args_tree(&mut args)?;
+        self.expect_ty_gt()?;
+        let height = self.level(args_h, start)?;
+        Ok((Ty::Generic(name, args), height))
+    }
+
+    /// Appends the type arguments after `<` to `args` and returns their
+    /// greatest height. The caller builds the parent level.
+    fn parse_ty_args_tree(&mut self, args: &mut Vec<Ty>) -> Result<usize, Diagnostic> {
+        self.child(|p| {
+            let mut max_h = 0;
+            while !matches!(p.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
+                let (arg, arg_h) = p.parse_type_arg_tree()?;
+                args.push(arg);
+                max_h = max_h.max(arg_h);
+                if !matches!(p.peek().kind, TokKind::Comma) {
                     break;
                 }
-                self.bump();
+                p.bump();
             }
-            self.expect_ty_gt()?;
-            Ok(Ty::Generic(name, args))
-        } else {
-            Ok(Ty::Named(name))
-        }
+            Ok(max_h)
+        })
     }
 
     fn parse_effect_row(&mut self) -> Result<Vec<Effect>, Diagnostic> {
@@ -1883,7 +2022,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let (body, end_span) = self.parse_block()?;
+        let (body, end_span, _) = self.parse_block()?;
         Ok(FnDecl {
             is_pub,
             attrs,
@@ -2082,160 +2221,250 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_block(&mut self) -> Result<(Vec<Stmt>, Span), Diagnostic> {
+    fn parse_block(&mut self) -> Result<(Vec<Stmt>, Span, usize), Diagnostic> {
         self.expect_tok(&TokKind::LBrace)?;
         let mut stmts = Vec::new();
+        let mut block_h = 0;
         while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
-            if self.eat_kw("let") {
-                let (name, span) = self.expect_ident()?;
-                let ty = if matches!(self.peek().kind, TokKind::Colon) {
-                    self.bump();
-                    Some(self.parse_ty()?)
-                } else {
-                    None
-                };
-                self.expect_tok(&TokKind::Eq)?;
-                let value = self.parse_expr(0)?;
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::Let {
-                    name,
-                    ty,
-                    value,
-                    span,
-                });
-            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "while") {
-                let span = self.peek().span;
-                self.bump();
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = false;
-                let cond_res = self.parse_expr(0);
-                self.allow_struct_lit = prev_allow;
-                let cond = cond_res?;
-                let (body, _) = self.parse_block()?;
-                stmts.push(Stmt::While { cond, body, span });
-            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "for") {
-                let span = self.peek().span;
-                self.bump();
-                let (var, _) = self.expect_ident()?;
-                if !self.eat_kw("in") {
-                    let tok = self.peek().clone();
-                    return Err(diag(
-                        "SYN_EXPECTED",
-                        self.file,
-                        tok.span,
-                        "",
-                        &format!("Expected 'in', found {:?}.", tok.kind),
-                        FixKind::Mechanical,
-                    ));
-                }
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = false;
-                let start_res = self.parse_expr(0);
-                let dot_res = start_res.and_then(|s| self.expect_tok(&TokKind::DotDot).map(|_| s));
-                let range_res = dot_res.and_then(|s| self.parse_expr(0).map(|e| (s, e)));
-                self.allow_struct_lit = prev_allow;
-                let (start, end) = range_res?;
-                let (body, _) = self.parse_block()?;
-                stmts.push(Stmt::ForRange {
-                    var,
-                    start,
-                    end,
-                    body,
-                    span,
-                });
-            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "return") {
-                let span = self.peek().span;
-                self.bump();
-                let value = if matches!(
-                    self.peek().kind,
-                    TokKind::RBrace | TokKind::Semi | TokKind::Eof
-                ) {
-                    None
-                } else {
-                    Some(self.parse_expr(0)?)
-                };
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::Return { value, span });
-            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "break") {
-                let span = self.peek().span;
-                self.bump();
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::Break(span));
-            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "continue") {
-                let span = self.peek().span;
-                self.bump();
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::Continue(span));
-            } else if let Some((lbracket_idx, op)) = self.match_index_assign_prefix() {
-                let (name, span) = self.expect_ident()?;
-                let mut fields = Vec::new();
-                while self.pos < lbracket_idx {
-                    self.expect_tok(&TokKind::Dot)?;
-                    let (field, _) = self.expect_ident()?;
-                    fields.push(field);
-                }
-                self.expect_tok(&TokKind::LBracket)?;
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = true;
-                let idx_res = self.parse_expr(0);
-                self.allow_struct_lit = prev_allow;
-                let index = idx_res?;
-                self.expect_tok(&TokKind::RBracket)?;
-                self.bump();
-                let value = self.parse_expr(0)?;
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::IndexAssign {
-                    name,
-                    fields,
-                    index,
-                    op,
-                    value,
-                    span,
-                });
-            } else if let Some((op_idx, op)) = self.match_assign_prefix() {
-                let (name, span) = self.expect_ident()?;
-                let mut fields = Vec::new();
-                while self.pos < op_idx {
-                    self.expect_tok(&TokKind::Dot)?;
-                    let (field, _) = self.expect_ident()?;
-                    fields.push(field);
-                }
-                self.bump();
-                let value = self.parse_expr(0)?;
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::Assign {
-                    name,
-                    fields,
-                    op,
-                    value,
-                    span,
-                });
-            } else {
-                let expr = self.parse_expr(0)?;
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                }
-                stmts.push(Stmt::Expr(expr));
-            }
+            let (stmt, stmt_h) = self.parse_stmt()?;
+            stmts.push(stmt);
+            block_h = block_h.max(stmt_h);
         }
         let end = self.expect_tok(&TokKind::RBrace)?;
-        Ok((stmts, end.span))
+        Ok((stmts, end.span, block_h))
+    }
+
+    fn eat_semi(&mut self) {
+        if matches!(self.peek().kind, TokKind::Semi) {
+            self.bump();
+        }
+    }
+
+    fn parse_stmt(&mut self) -> Result<(Stmt, usize), Diagnostic> {
+        self.node_start()?;
+        if let TokKind::Ident(k) = &self.peek().kind {
+            match k.as_str() {
+                "let" => return self.parse_let(),
+                "while" => return self.parse_while(),
+                "for" => return self.parse_for(),
+                "return" => return self.parse_return(),
+                "break" | "continue" => return self.parse_loop_jump(),
+                _ => {}
+            }
+        }
+        if let Some((lbracket_idx, op)) = self.match_index_assign_prefix() {
+            return self.parse_index_assign(lbracket_idx, op);
+        }
+        if let Some((op_idx, op)) = self.match_assign_prefix() {
+            return self.parse_assign(op_idx, op);
+        }
+        let (expr, expr_h) = self.child(|p| p.parse_expr_tree(0))?;
+        self.eat_semi();
+        let height = self.level(expr_h, expr.span())?;
+        Ok((Stmt::Expr(expr), height))
+    }
+
+    fn parse_let(&mut self) -> Result<(Stmt, usize), Diagnostic> {
+        self.bump();
+        let (name, span) = self.expect_ident()?;
+        let (ty, value, child_h) = self.child(|p| {
+            let (ty, ty_h) = if matches!(p.peek().kind, TokKind::Colon) {
+                p.bump();
+                let (ty, ty_h) = p.parse_ty_tree()?;
+                (Some(ty), ty_h)
+            } else {
+                (None, 0)
+            };
+            p.expect_tok(&TokKind::Eq)?;
+            let (value, value_h) = p.parse_expr_tree(0)?;
+            Ok((ty, value, ty_h.max(value_h)))
+        })?;
+        self.eat_semi();
+        let height = self.level(child_h, span)?;
+        Ok((
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_while(&mut self) -> Result<(Stmt, usize), Diagnostic> {
+        let span = self.bump().span;
+        let (cond, body, child_h) = self.child(|p| {
+            let (cond, cond_h) = p.parse_expr_no_struct_lit()?;
+            let (body, _, body_h) = p.parse_block()?;
+            Ok((cond, body, cond_h.max(body_h)))
+        })?;
+        let height = self.level(child_h, span)?;
+        Ok((Stmt::While { cond, body, span }, height))
+    }
+
+    fn parse_for(&mut self) -> Result<(Stmt, usize), Diagnostic> {
+        let span = self.bump().span;
+        let (var, _) = self.expect_ident()?;
+        if !self.eat_kw("in") {
+            let tok = self.peek().clone();
+            return Err(diag(
+                "SYN_EXPECTED",
+                self.file,
+                tok.span,
+                "",
+                &format!("Expected 'in', found {:?}.", tok.kind),
+                FixKind::Mechanical,
+            ));
+        }
+        let (start, end, body, child_h) = self.child(|p| {
+            let prev_allow = p.allow_struct_lit;
+            p.allow_struct_lit = false;
+            let start_res = p.parse_expr_tree(0);
+            let dot_res = start_res.and_then(|s| p.expect_tok(&TokKind::DotDot).map(|_| s));
+            let range_res = dot_res.and_then(|s| p.parse_expr_tree(0).map(|e| (s, e)));
+            p.allow_struct_lit = prev_allow;
+            let ((start, start_h), (end, end_h)) = range_res?;
+            let (body, _, body_h) = p.parse_block()?;
+            Ok((start, end, body, start_h.max(end_h).max(body_h)))
+        })?;
+        let height = self.level(child_h, span)?;
+        Ok((
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_return(&mut self) -> Result<(Stmt, usize), Diagnostic> {
+        let span = self.bump().span;
+        let (value, value_h) = if matches!(
+            self.peek().kind,
+            TokKind::RBrace | TokKind::Semi | TokKind::Eof
+        ) {
+            (None, 0)
+        } else {
+            let (value, value_h) = self.child(|p| p.parse_expr_tree(0))?;
+            (Some(value), value_h)
+        };
+        self.eat_semi();
+        let height = self.level(value_h, span)?;
+        Ok((Stmt::Return { value, span }, height))
+    }
+
+    fn parse_loop_jump(&mut self) -> Result<(Stmt, usize), Diagnostic> {
+        let is_break = matches!(&self.peek().kind, TokKind::Ident(k) if k == "break");
+        let span = self.bump().span;
+        self.eat_semi();
+        let stmt = if is_break {
+            Stmt::Break(span)
+        } else {
+            Stmt::Continue(span)
+        };
+        Ok((stmt, self.level(0, span)?))
+    }
+
+    fn parse_assign_target(
+        &mut self,
+        end_idx: usize,
+    ) -> Result<(String, Vec<String>, Span), Diagnostic> {
+        let (name, span) = self.expect_ident()?;
+        let mut fields = Vec::new();
+        while self.pos < end_idx {
+            self.expect_tok(&TokKind::Dot)?;
+            let (field, _) = self.expect_ident()?;
+            fields.push(field);
+        }
+        Ok((name, fields, span))
+    }
+
+    fn parse_index_assign(
+        &mut self,
+        lbracket_idx: usize,
+        op: AssignOp,
+    ) -> Result<(Stmt, usize), Diagnostic> {
+        let (name, fields, span) = self.parse_assign_target(lbracket_idx)?;
+        self.expect_tok(&TokKind::LBracket)?;
+        let (index, value, child_h) = self.child(|p| {
+            let prev_allow = p.allow_struct_lit;
+            p.allow_struct_lit = true;
+            let idx_res = p.parse_expr_tree(0);
+            p.allow_struct_lit = prev_allow;
+            let (index, index_h) = idx_res?;
+            p.expect_tok(&TokKind::RBracket)?;
+            p.bump();
+            let (value, value_h) = p.parse_expr_tree(0)?;
+            Ok((index, value, index_h.max(value_h)))
+        })?;
+        self.eat_semi();
+        let height = self.level(child_h, span)?;
+        Ok((
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                op,
+                value,
+                span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_assign(&mut self, op_idx: usize, op: AssignOp) -> Result<(Stmt, usize), Diagnostic> {
+        let (name, fields, span) = self.parse_assign_target(op_idx)?;
+        self.bump();
+        let (value, value_h) = self.child(|p| p.parse_expr_tree(0))?;
+        self.eat_semi();
+        let height = self.level(value_h, span)?;
+        Ok((
+            Stmt::Assign {
+                name,
+                fields,
+                op,
+                value,
+                span,
+            },
+            height,
+        ))
     }
 
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {
-        let mut lhs = self.parse_unary()?;
+        Ok(self.parse_expr_tree(min_prec)?.0)
+    }
+
+    fn parse_expr_no_struct_lit(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = false;
+        let expr = self.parse_expr_tree(0);
+        self.allow_struct_lit = prev_allow;
+        expr
+    }
+
+    fn parse_expr_struct_lit(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = true;
+        let expr = self.parse_expr_tree(0);
+        self.allow_struct_lit = prev_allow;
+        expr
+    }
+
+    fn parse_expr_tree(&mut self, min_prec: u8) -> Result<(Expr, usize), Diagnostic> {
+        let lhs = self.parse_unary()?;
+        self.parse_binary_tail(lhs, min_prec)
+    }
+
+    fn parse_binary_tail(
+        &mut self,
+        lhs: (Expr, usize),
+        min_prec: u8,
+    ) -> Result<(Expr, usize), Diagnostic> {
+        let (mut lhs, mut lhs_h) = lhs;
         loop {
             let op = match self.peek().kind {
                 TokKind::OrOr => BinOp::Or,
@@ -2263,7 +2492,8 @@ impl<'a> Parser<'a> {
                 break;
             }
             let span = self.bump().span;
-            let rhs = self.parse_expr(prec + 1)?;
+            let (rhs, rhs_h) = self.child(|p| p.parse_expr_tree(prec + 1))?;
+            lhs_h = self.level(lhs_h.max(rhs_h), span)?;
             lhs = Expr::Bin {
                 op,
                 lhs: Box::new(lhs),
@@ -2271,341 +2501,415 @@ impl<'a> Parser<'a> {
                 span,
             };
         }
-        Ok(lhs)
+        Ok((lhs, lhs_h))
     }
 
-    fn parse_unary(&mut self) -> Result<Expr, Diagnostic> {
+    fn parse_unary(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        self.node_start()?;
         match self.peek().kind {
-            TokKind::Bang => {
-                let span = self.bump().span;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Unary {
-                    op: UnOp::Not,
-                    expr: Box::new(expr),
-                    span,
-                })
-            }
-            TokKind::Minus => {
-                let span = self.bump().span;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Unary {
-                    op: UnOp::Neg,
-                    expr: Box::new(expr),
-                    span,
-                })
-            }
-            TokKind::Tilde => {
-                let span = self.bump().span;
-                let expr = self.parse_unary()?;
-                Ok(Expr::Unary {
-                    op: UnOp::BitNot,
-                    expr: Box::new(expr),
-                    span,
-                })
-            }
-            TokKind::Amp => {
-                let span = self.bump().span;
-                let is_mut = self.eat_kw("mut");
-                let target = self.parse_unary()?;
-                Ok(Expr::Borrow {
-                    is_mut,
-                    target: Box::new(target),
-                    span,
-                })
-            }
+            TokKind::Bang => self.parse_prefix(Prefix::Op(UnOp::Not)),
+            TokKind::Minus => self.parse_prefix(Prefix::Op(UnOp::Neg)),
+            TokKind::Tilde => self.parse_prefix(Prefix::Op(UnOp::BitNot)),
+            TokKind::Amp => self.parse_prefix(Prefix::Borrow),
             _ => self.parse_postfix(),
         }
     }
 
-    fn parse_postfix(&mut self) -> Result<Expr, Diagnostic> {
-        let mut expr = self.parse_primary()?;
-        loop {
-            match self.peek().kind {
-                TokKind::Question => {
-                    let s = self.bump().span;
-                    expr = Expr::Try(Box::new(expr), s);
-                }
-                TokKind::Dot => {
-                    let s = self.bump().span;
-                    let (name, name_span) = self.expect_ident()?;
-                    if matches!(self.peek().kind, TokKind::LParen)
-                        && self.peek().span.line == name_span.line
-                    {
-                        let args = self.parse_args()?;
-                        expr = Expr::MethodCall {
-                            receiver: Box::new(expr),
-                            method: name,
-                            args,
-                            span: s,
-                        };
-                    } else {
-                        expr = Expr::Field {
-                            target: Box::new(expr),
-                            name,
-                            span: s,
-                        };
-                    }
-                }
-                TokKind::LBracket if self.peek().span.line == expr.span().end_line => {
-                    let s = self.bump().span;
-                    let prev_allow = self.allow_struct_lit;
-                    self.allow_struct_lit = true;
-                    let idx_res = self.parse_expr(0);
-                    self.allow_struct_lit = prev_allow;
-                    let idx = idx_res?;
-                    self.expect_tok(&TokKind::RBracket)?;
-                    expr = Expr::Index {
-                        target: Box::new(expr),
-                        index: Box::new(idx),
-                        span: s,
-                    };
-                }
-                _ => break,
-            }
-        }
-        Ok(expr)
+    fn parse_prefix(&mut self, prefix: Prefix) -> Result<(Expr, usize), Diagnostic> {
+        let span = self.bump().span;
+        let is_mut = matches!(prefix, Prefix::Borrow) && self.eat_kw("mut");
+        let (operand, operand_h) = self.child(Self::parse_unary)?;
+        let height = self.level(operand_h, span)?;
+        let expr = match prefix {
+            Prefix::Op(op) => Expr::Unary {
+                op,
+                expr: Box::new(operand),
+                span,
+            },
+            Prefix::Borrow => Expr::Borrow {
+                is_mut,
+                target: Box::new(operand),
+                span,
+            },
+        };
+        Ok((expr, height))
     }
 
-    fn parse_args(&mut self) -> Result<Vec<Expr>, Diagnostic> {
+    fn parse_postfix(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let primary = self.parse_primary()?;
+        self.parse_postfix_tail(primary)
+    }
+
+    fn parse_postfix_tail(&mut self, base: (Expr, usize)) -> Result<(Expr, usize), Diagnostic> {
+        let mut node = base;
+        loop {
+            node = match self.peek().kind {
+                TokKind::Question => {
+                    let s = self.bump().span;
+                    let height = self.level(node.1, s)?;
+                    (Expr::Try(Box::new(node.0), s), height)
+                }
+                TokKind::Dot => self.parse_member(node)?,
+                TokKind::LBracket if self.peek().span.line == node.0.span().end_line => {
+                    self.parse_index(node)?
+                }
+                _ => return Ok(node),
+            };
+        }
+    }
+
+    fn parse_member(&mut self, target: (Expr, usize)) -> Result<(Expr, usize), Diagnostic> {
+        let (target, target_h) = target;
+        let s = self.bump().span;
+        let (name, name_span) = self.expect_ident()?;
+        if matches!(self.peek().kind, TokKind::LParen) && self.peek().span.line == name_span.line {
+            let (args, args_h) = self.parse_args()?;
+            let height = self.level(target_h.max(args_h), s)?;
+            return Ok((
+                Expr::MethodCall {
+                    receiver: Box::new(target),
+                    method: name,
+                    args,
+                    span: s,
+                },
+                height,
+            ));
+        }
+        let height = self.level(target_h, s)?;
+        Ok((
+            Expr::Field {
+                target: Box::new(target),
+                name,
+                span: s,
+            },
+            height,
+        ))
+    }
+
+    fn parse_index(&mut self, target: (Expr, usize)) -> Result<(Expr, usize), Diagnostic> {
+        let (target, target_h) = target;
+        let s = self.bump().span;
+        let (idx, idx_h) = self.child(Self::parse_expr_struct_lit)?;
+        self.expect_tok(&TokKind::RBracket)?;
+        let height = self.level(target_h.max(idx_h), s)?;
+        Ok((
+            Expr::Index {
+                target: Box::new(target),
+                index: Box::new(idx),
+                span: s,
+            },
+            height,
+        ))
+    }
+
+    fn parse_args(&mut self) -> Result<(Vec<Expr>, usize), Diagnostic> {
         self.expect_tok(&TokKind::LParen)?;
         let prev_allow = self.allow_struct_lit;
         self.allow_struct_lit = true;
-        let mut args = Vec::new();
-        while !matches!(self.peek().kind, TokKind::RParen | TokKind::Eof) {
-            let arg = match self.parse_expr(0) {
-                Ok(a) => a,
-                Err(e) => {
-                    self.allow_struct_lit = prev_allow;
-                    return Err(e);
+        let args_res = self.child(|p| {
+            let mut args = Vec::new();
+            let mut max_h = 0;
+            while !matches!(p.peek().kind, TokKind::RParen | TokKind::Eof) {
+                let (arg, arg_h) = p.parse_expr_tree(0)?;
+                args.push(arg);
+                max_h = max_h.max(arg_h);
+                if !matches!(p.peek().kind, TokKind::Comma) {
+                    break;
+                }
+                p.bump();
+            }
+            Ok((args, max_h))
+        });
+        self.allow_struct_lit = prev_allow;
+        let args = args_res?;
+        self.expect_tok(&TokKind::RParen)?;
+        Ok(args)
+    }
+
+    fn parse_primary(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        self.node_start()?;
+        match &self.peek().kind {
+            TokKind::LParen => self.parse_paren(),
+            TokKind::LBracket => self.parse_array(),
+            TokKind::Ident(k) if k == "if" => self.parse_if(),
+            TokKind::Ident(k) if k == "loop" => self.parse_loop(),
+            TokKind::Ident(k) if k == "match" => self.parse_match(),
+            _ => self.parse_atom(),
+        }
+    }
+
+    fn parse_atom(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let tok = self.bump();
+        let expr = match tok.kind {
+            TokKind::Int(n) => Expr::Int(n, tok.span),
+            TokKind::Str(s) => Expr::Str(s, tok.span),
+            TokKind::Ident(name) if name == "true" => Expr::Bool(true, tok.span),
+            TokKind::Ident(name) if name == "false" => Expr::Bool(false, tok.span),
+            TokKind::Ident(name) => return self.parse_path_expr(name, tok.span),
+            other => {
+                return Err(diag(
+                    "SYN_EXPR",
+                    self.file,
+                    tok.span,
+                    "",
+                    &format!("Expected expression, found {other:?}."),
+                    FixKind::Mechanical,
+                ));
+            }
+        };
+        Ok((expr, self.level(0, tok.span)?))
+    }
+
+    fn parse_paren(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let span = self.bump().span;
+        let (inner, inner_h) = self.child(Self::parse_expr_struct_lit)?;
+        self.expect_tok(&TokKind::RParen)?;
+        Ok((inner, self.level(inner_h, span)?))
+    }
+
+    fn parse_array(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let span = self.bump().span;
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = true;
+        let body_res = self.child(Self::parse_array_body);
+        self.allow_struct_lit = prev_allow;
+        let (body, elems_h) = body_res?;
+        let height = self.level(elems_h, span)?;
+        let expr = match body {
+            ArrayBody::List(elems) => Expr::ArrayLit(elems, span),
+            ArrayBody::Repeat(value, len, len_param) => Expr::ArrayRepeat {
+                value: Box::new(value),
+                len,
+                len_param,
+                span,
+            },
+        };
+        Ok((expr, height))
+    }
+
+    fn parse_array_body(&mut self) -> Result<(ArrayBody, usize), Diagnostic> {
+        if matches!(self.peek().kind, TokKind::RBracket) {
+            self.bump();
+            return Ok((ArrayBody::List(Vec::new()), 0));
+        }
+        let (first, first_h) = self.parse_expr_tree(0)?;
+        if matches!(self.peek().kind, TokKind::Semi) {
+            self.bump();
+            let len_tok = self.bump();
+            let (len, len_param) = match len_tok.kind {
+                TokKind::Int(n) => (usize::try_from(n).unwrap_or(0), None),
+                TokKind::Ident(param) => (0, Some(param)),
+                _ => {
+                    return Err(diag(
+                        "SYN_ARRAY_LEN",
+                        self.file,
+                        len_tok.span,
+                        "",
+                        "Expected non-negative integer or const generic array repeat length.",
+                        FixKind::Mechanical,
+                    ));
                 }
             };
-            args.push(arg);
+            self.expect_tok(&TokKind::RBracket)?;
+            return Ok((ArrayBody::Repeat(first, len, len_param), first_h));
+        }
+        let mut elems = vec![first];
+        let mut max_h = first_h;
+        while matches!(self.peek().kind, TokKind::Comma) {
+            self.bump();
+            if matches!(self.peek().kind, TokKind::RBracket) {
+                break;
+            }
+            let (elem, elem_h) = self.parse_expr_tree(0)?;
+            elems.push(elem);
+            max_h = max_h.max(elem_h);
+        }
+        self.expect_tok(&TokKind::RBracket)?;
+        Ok((ArrayBody::List(elems), max_h))
+    }
+
+    fn parse_if(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let span = self.bump().span;
+        let parts = self.child(Self::parse_if_parts)?;
+        let height = self.level(parts.height, span)?;
+        Ok((
+            Expr::If {
+                cond: Box::new(parts.cond),
+                then_body: parts.then_body,
+                else_body: parts.else_body,
+                span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_if_parts(&mut self) -> Result<IfParts, Diagnostic> {
+        let (cond, cond_h) = self.parse_expr_no_struct_lit()?;
+        let (then_body, _, then_h) = self.parse_block()?;
+        let (else_body, else_h) = if self.eat_kw("else") {
+            self.parse_else_body()?
+        } else {
+            (Vec::new(), 0)
+        };
+        Ok(IfParts {
+            cond,
+            then_body,
+            else_body,
+            height: cond_h.max(then_h).max(else_h),
+        })
+    }
+
+    fn parse_else_body(&mut self) -> Result<(Vec<Stmt>, usize), Diagnostic> {
+        if !matches!(&self.peek().kind, TokKind::Ident(k) if k == "if") {
+            let (else_body, _, else_h) = self.parse_block()?;
+            return Ok((else_body, else_h));
+        }
+        let nested_span = self.peek().span;
+        let (nested, nested_h) = self.child(Self::parse_primary)?;
+        let stmt_h = self.level(nested_h, nested_span)?;
+        Ok((vec![Stmt::Expr(nested)], stmt_h))
+    }
+
+    fn parse_loop(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let span = self.bump().span;
+        let (body, _, body_h) = self.child(Self::parse_block)?;
+        let height = self.level(body_h, span)?;
+        Ok((Expr::Loop { body, span }, height))
+    }
+
+    fn parse_match(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        let span = self.bump().span;
+        let (scrutinee, arms, child_h) = self.child(Self::parse_match_parts)?;
+        let height = self.level(child_h, span)?;
+        Ok((
+            Expr::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+                span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_match_parts(&mut self) -> Result<(Expr, Vec<MatchArm>, usize), Diagnostic> {
+        let (scrutinee, mut max_h) = self.parse_expr_no_struct_lit()?;
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut arms = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let (pat, binding) = self.parse_match_pattern()?;
+            self.expect_tok(&TokKind::FatArrow)?;
+            let (val, val_h) = self.parse_expr_tree(0)?;
+            max_h = max_h.max(val_h);
+            arms.push(MatchArm {
+                pat,
+                binding,
+                expr: val,
+            });
             if !matches!(self.peek().kind, TokKind::Comma) {
                 break;
             }
             self.bump();
         }
-        self.allow_struct_lit = prev_allow;
-        self.expect_tok(&TokKind::RParen)?;
-        Ok(args)
+        self.expect_tok(&TokKind::RBrace)?;
+        Ok((scrutinee, arms, max_h))
     }
 
-    fn parse_primary(&mut self) -> Result<Expr, Diagnostic> {
-        let tok = self.bump();
-        match tok.kind {
-            TokKind::Int(n) => Ok(Expr::Int(n, tok.span)),
-            TokKind::Str(s) => Ok(Expr::Str(s, tok.span)),
-            TokKind::LBracket => {
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = true;
-                if matches!(self.peek().kind, TokKind::RBracket) {
-                    self.bump();
-                    self.allow_struct_lit = prev_allow;
-                    return Ok(Expr::ArrayLit(Vec::new(), tok.span));
+    fn parse_match_pattern(&mut self) -> Result<(String, Option<String>), Diagnostic> {
+        let pat_tok = self.bump();
+        match pat_tok.kind {
+            TokKind::Ident(s) => {
+                let (full_pat, _) = self.parse_path_tail(s, pat_tok.span)?;
+                if !matches!(self.peek().kind, TokKind::LParen) {
+                    return Ok((full_pat, None));
                 }
-                let first_res = self.parse_expr(0);
-                let first = match first_res {
-                    Ok(e) => e,
-                    Err(e) => {
-                        self.allow_struct_lit = prev_allow;
-                        return Err(e);
-                    }
-                };
-                if matches!(self.peek().kind, TokKind::Semi) {
-                    self.bump();
-                    let len_tok = self.bump();
-                    self.allow_struct_lit = prev_allow;
-                    let (len, len_param) = match len_tok.kind {
-                        TokKind::Int(n) => (usize::try_from(n).unwrap_or(0), None),
-                        TokKind::Ident(param) => (0, Some(param)),
-                        _ => {
-                            return Err(diag(
-                                "SYN_ARRAY_LEN",
-                                self.file,
-                                len_tok.span,
-                                "",
-                                "Expected non-negative integer or const generic array repeat length.",
-                                FixKind::Mechanical,
-                            ));
-                        }
-                    };
-                    self.expect_tok(&TokKind::RBracket)?;
-                    return Ok(Expr::ArrayRepeat {
-                        value: Box::new(first),
-                        len,
-                        len_param,
-                        span: tok.span,
-                    });
-                }
-                let mut elems = vec![first];
-                while matches!(self.peek().kind, TokKind::Comma) {
-                    self.bump();
-                    if matches!(self.peek().kind, TokKind::RBracket) {
-                        break;
-                    }
-                    match self.parse_expr(0) {
-                        Ok(e) => elems.push(e),
-                        Err(e) => {
-                            self.allow_struct_lit = prev_allow;
-                            return Err(e);
-                        }
-                    }
-                }
-                self.allow_struct_lit = prev_allow;
-                self.expect_tok(&TokKind::RBracket)?;
-                Ok(Expr::ArrayLit(elems, tok.span))
-            }
-            TokKind::LParen => {
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = true;
-                let inner_res = self.parse_expr(0);
-                self.allow_struct_lit = prev_allow;
-                let inner = inner_res?;
+                self.bump();
+                let (b, _) = self.expect_ident()?;
                 self.expect_tok(&TokKind::RParen)?;
-                Ok(inner)
+                Ok((full_pat, Some(b)))
             }
-            TokKind::Ident(name) if name == "true" => Ok(Expr::Bool(true, tok.span)),
-            TokKind::Ident(name) if name == "false" => Ok(Expr::Bool(false, tok.span)),
-            TokKind::Ident(name) if name == "if" => {
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = false;
-                let cond_res = self.parse_expr(0);
-                self.allow_struct_lit = prev_allow;
-                let cond = cond_res?;
-                let (then_body, _) = self.parse_block()?;
-                let else_body = if self.eat_kw("else") {
-                    if matches!(&self.peek().kind, TokKind::Ident(k) if k == "if") {
-                        let nested = self.parse_primary()?;
-                        vec![Stmt::Expr(nested)]
-                    } else {
-                        self.parse_block()?.0
-                    }
-                } else {
-                    Vec::new()
-                };
-                Ok(Expr::If {
-                    cond: Box::new(cond),
-                    then_body,
-                    else_body,
-                    span: tok.span,
-                })
-            }
-            TokKind::Ident(name) if name == "loop" => {
-                let (body, _) = self.parse_block()?;
-                Ok(Expr::Loop {
-                    body,
-                    span: tok.span,
-                })
-            }
-            TokKind::Ident(name) if name == "match" => {
-                let prev_allow = self.allow_struct_lit;
-                self.allow_struct_lit = false;
-                let scrutinee_res = self.parse_expr(0);
-                self.allow_struct_lit = prev_allow;
-                let scrutinee = scrutinee_res?;
-                self.expect_tok(&TokKind::LBrace)?;
-                let mut arms = Vec::new();
-                while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
-                    let pat_tok = self.bump();
-                    let (pat, binding) = match pat_tok.kind {
-                        TokKind::Ident(s) => {
-                            let (full_pat, _) = self.parse_path_tail(s, pat_tok.span)?;
-                            let bind = if matches!(self.peek().kind, TokKind::LParen) {
-                                self.bump();
-                                let (b, _) = self.expect_ident()?;
-                                self.expect_tok(&TokKind::RParen)?;
-                                Some(b)
-                            } else {
-                                None
-                            };
-                            (full_pat, bind)
-                        }
-                        TokKind::Int(n) => (n.to_string(), None),
-                        other => {
-                            return Err(diag(
-                                "SYN_PATTERN",
-                                self.file,
-                                pat_tok.span,
-                                "",
-                                &format!(
-                                    "Expected match pattern identifier or integer literal, found {other:?}."
-                                ),
-                                FixKind::Mechanical,
-                            ));
-                        }
-                    };
-                    self.expect_tok(&TokKind::FatArrow)?;
-                    let val = self.parse_expr(0)?;
-                    arms.push(MatchArm {
-                        pat,
-                        binding,
-                        expr: val,
-                    });
-                    if !matches!(self.peek().kind, TokKind::Comma) {
-                        break;
-                    }
-                    self.bump();
-                }
-                self.expect_tok(&TokKind::RBrace)?;
-                Ok(Expr::Match {
-                    scrutinee: Box::new(scrutinee),
-                    arms,
-                    span: tok.span,
-                })
-            }
-            TokKind::Ident(name) => {
-                let (full_name, type_args, last_span) =
-                    self.parse_expr_path_tail(name, tok.span)?;
-                if matches!(self.peek().kind, TokKind::LParen)
-                    && self.peek().span.line == last_span.line
-                {
-                    let args = self.parse_args()?;
-                    Ok(Expr::Call {
-                        callee: full_name,
-                        type_args,
-                        args,
-                        span: tok.span,
-                    })
-                } else if self.allow_struct_lit
-                    && matches!(self.peek().kind, TokKind::LBrace)
-                    && full_name
-                        .rsplit("::")
-                        .next()
-                        .and_then(|s| s.chars().next())
-                        .is_some_and(|c| c.is_ascii_uppercase())
-                {
-                    self.bump();
-                    let mut fields = Vec::new();
-                    while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
-                        let (fname, _) = self.expect_ident()?;
-                        self.expect_tok(&TokKind::Colon)?;
-                        let fval = self.parse_expr(0)?;
-                        fields.push((fname, fval));
-                        if !matches!(self.peek().kind, TokKind::Comma) {
-                            break;
-                        }
-                        self.bump();
-                    }
-                    self.expect_tok(&TokKind::RBrace)?;
-                    Ok(Expr::StructLit {
-                        name: full_name,
-                        type_args,
-                        fields,
-                        span: tok.span,
-                    })
-                } else {
-                    Ok(Expr::Ident(full_name, tok.span))
-                }
-            }
+            TokKind::Int(n) => Ok((n.to_string(), None)),
             other => Err(diag(
-                "SYN_EXPR",
+                "SYN_PATTERN",
                 self.file,
-                tok.span,
+                pat_tok.span,
                 "",
-                &format!("Expected expression, found {other:?}."),
+                &format!("Expected match pattern identifier or integer literal, found {other:?}."),
                 FixKind::Mechanical,
             )),
         }
+    }
+
+    fn parse_path_expr(&mut self, name: String, span: Span) -> Result<(Expr, usize), Diagnostic> {
+        let (name, type_args, type_args_height, last_span) =
+            self.parse_expr_path_tail(name, span)?;
+        let head = PathHead {
+            name,
+            type_args,
+            type_args_height,
+            span,
+        };
+        if matches!(self.peek().kind, TokKind::LParen) && self.peek().span.line == last_span.line {
+            return self.parse_call(head);
+        }
+        let struct_lit_head = self.allow_struct_lit
+            && matches!(self.peek().kind, TokKind::LBrace)
+            && head
+                .name
+                .rsplit("::")
+                .next()
+                .and_then(|s| s.chars().next())
+                .is_some_and(|c| c.is_ascii_uppercase());
+        if struct_lit_head {
+            return self.parse_struct_lit(head);
+        }
+        Ok((Expr::Ident(head.name, head.span), self.level(0, head.span)?))
+    }
+
+    fn parse_call(&mut self, head: PathHead) -> Result<(Expr, usize), Diagnostic> {
+        let (args, args_h) = self.parse_args()?;
+        let height = self.level(head.type_args_height.max(args_h), head.span)?;
+        Ok((
+            Expr::Call {
+                callee: head.name,
+                type_args: head.type_args,
+                args,
+                span: head.span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_struct_lit(&mut self, head: PathHead) -> Result<(Expr, usize), Diagnostic> {
+        self.bump();
+        let (fields, fields_h) = self.child(Self::parse_struct_lit_fields)?;
+        self.expect_tok(&TokKind::RBrace)?;
+        let height = self.level(head.type_args_height.max(fields_h), head.span)?;
+        Ok((
+            Expr::StructLit {
+                name: head.name,
+                type_args: head.type_args,
+                fields,
+                span: head.span,
+            },
+            height,
+        ))
+    }
+
+    fn parse_struct_lit_fields(&mut self) -> Result<(Vec<(String, Expr)>, usize), Diagnostic> {
+        let mut fields = Vec::new();
+        let mut max_h = 0;
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let (fname, _) = self.expect_ident()?;
+            self.expect_tok(&TokKind::Colon)?;
+            let (fval, fval_h) = self.parse_expr_tree(0)?;
+            fields.push((fname, fval));
+            max_h = max_h.max(fval_h);
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        Ok((fields, max_h))
     }
 }
 
@@ -2617,6 +2921,7 @@ pub fn parse_module(file: &str, src: &str) -> Result<Module, Vec<Diagnostic>> {
         toks,
         pos: 0,
         allow_struct_lit: true,
+        open_levels: 0,
     };
     parser.parse_module()
 }
