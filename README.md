@@ -170,4 +170,4 @@ In classical Indian iconography, **Shulini** carries the trident and represents 
 
 * **Community:** [SECURITY.md](./SECURITY.md) · [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
 * **Brand and rules:** [AGENTS.md](./AGENTS.md) · [principles/README.md](./principles/README.md) · [adr/README.md](./adr/README.md) · [brand/DESIGN.md](./brand/DESIGN.md) · [brand/VOICE.md](./brand/VOICE.md).
-* **Investor thesis (informational only):** [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) (canonical Sharbh Trinity zero-JS thesis deck).
+* **Presentation video, audio, and thesis deck (informational only):** [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) (narrated `.mp4` video, `.m4a`/`.opus` audio, `.vtt` captions, and canonical Sharbh Trinity zero-JS deck).
