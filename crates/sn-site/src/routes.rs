@@ -157,9 +157,13 @@ fn page_shell(
     } else {
         "0 B JS &middot; 0 B WASM"
     };
-    let og_image = match ctx.resolver.asset_versions.get("brand/social-banner.jpg") {
-        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
-        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
+    let og_image = match ctx
+        .resolver
+        .asset_versions
+        .get("brand/og-shulni-1200x630.jpg")
+    {
+        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/og-shulni-1200x630.jpg?v={ver}"),
+        None => format!("{CANONICAL_ORIGIN}/assets/brand/og-shulni-1200x630.jpg"),
     };
 
     format!(

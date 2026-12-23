@@ -90,16 +90,17 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     );
     assert!(
         home_html.contains(
-            "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/social-banner.jpg?v="
+            "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/og-shulni-1200x630.jpg?v="
         ),
         "index.html missing cache-busted og:image URL"
     );
     assert!(
-        home_html.contains("<title>Shulni (.sn) — Explicit Systems and UI Language</title>"),
+        home_html
+            .contains("<title>Shulni: Declare every effect. Compile to strict ISO C11.</title>"),
         "index.html missing exact canonical <title>"
     );
     assert!(
-        home_html.contains("Explicit systems code with zero hidden state."),
+        home_html.contains("Declare every effect. Compile to strict ISO C11."),
         "index.html missing canonical hero H1"
     );
     assert!(
