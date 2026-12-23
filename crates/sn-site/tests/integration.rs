@@ -76,6 +76,18 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
 
     // Bidirectional Trinity cross-links on homepage and llms.txt.
     let home_html = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
+    assert!(
+        home_html.contains(
+            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"#08241A\">"
+        ),
+        "index.html missing dark emerald theme-color meta tag"
+    );
+    assert!(
+        home_html.contains(
+            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#ECFDF5\">"
+        ),
+        "index.html missing light emerald theme-color meta tag"
+    );
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
     for url in ["https://sharbh.dev/", "https://prangri.sharbh.dev/"] {
         assert!(home_html.contains(url), "index.html missing {url}");

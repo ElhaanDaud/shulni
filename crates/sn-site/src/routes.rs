@@ -96,6 +96,8 @@ struct ShellCtx<'a> {
     resolver: &'a UrlResolver,
     version: &'a str,
     git_sha: &'a str,
+    dark_theme_color: String,
+    light_theme_color: String,
 }
 
 fn page_shell(
@@ -159,6 +161,8 @@ fn page_shell(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"{}\">\n\
+<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"{}\">\n\
 {meta_extras}\
 <title>{}</title>\n\
 <meta name=\"description\" content=\"{}\">\n\
@@ -232,6 +236,8 @@ fn page_shell(
 <span><strong>SHULNI</strong> v{} &middot; MIT License &middot; ASD-STE100 Issue 9</span>\
 <span class=\"nowrap\">{runtime_label} &middot; Commit <code>{}</code></span>\
 </div></div><!--/email_off--></footer>\n{extra_script}</body>\n</html>\n",
+        html_escape(&ctx.dark_theme_color),
+        html_escape(&ctx.light_theme_color),
         html_escape(&page_title),
         html_escape(description),
         html_escape(&canonical),
@@ -315,11 +321,28 @@ pub fn emit_site(
     let mut static_files: BTreeMap<String, String> = BTreeMap::new();
     let route_map = build_route_map(&data.docs);
 
+    let dark_theme_color = data
+        .theme
+        .dark
+        .chrome
+        .get("bg_canvas")
+        .map(|c| c.to_hex())
+        .unwrap_or_else(|| "#08241A".to_owned());
+    let light_theme_color = data
+        .theme
+        .light
+        .chrome
+        .get("bg_canvas")
+        .map(|c| c.to_hex())
+        .unwrap_or_else(|| "#ECFDF5".to_owned());
+
     let ctx = ShellCtx {
         target,
         resolver,
         version: &data.version,
         git_sha,
+        dark_theme_color,
+        light_theme_color,
     };
 
     let mut insert = |route: &str, title: &str, desc: &str, body: &str| {
