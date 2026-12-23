@@ -15,8 +15,13 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [shulni.md](./shulni.md) | Active | Standalone language & compiler architecture, 3-Stratum memory, `Prangri` & `Sharbh` hosting. |
 | [roadmap.md](./roadmap.md) | Active | Dual-gate SemVer roadmap (`v0.0.1` to `v1.0.0`), honest `v0.0.1` audit, `G0`–`G17` crosswalk. |
 | [gtm.md](./gtm.md) | Active | 4-phase Go-To-Market strategy, C11 leaf wedge, KPIs, and pivot triggers. |
-| [landscape.md](./landscape.md) | Active | 15-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
+| [landscape.md](./landscape.md) | Active | 16-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
 | [workflows.md](./workflows.md) | Active | Agentic compiler workflows, worktrees, `.agents/` doors, and 3-OS C11 matrix. |
+| [journeys.md](./journeys.md) | Active | Five end-to-end journeys (`Prangri`, `Sharbh`, `RP2350`, C11 leaf, local agent). |
+| [portal.md](./portal.md) | Active | Dual-target `sn-site` portal architecture, zero-JS CSP, and `sn-arcade` airlock. |
+| [settings.md](./settings.md) | Active | Tighten-only config precedence, `.srx/` policy files, env vars, and `sn.toml` schema. |
+| [brand.md](./brand.md) | Active | Dual-Register palette math, WCAG 2.2 / CVD floors, and `RGB565` / `C8` quantization. |
+| [principles.md](./principles.md) | Non-Normative | Brainstorm and trade-off ledger behind `SN-P01` to `SN-P12`. |
 | [arcade.md](./arcade.md) | Proposed | Standalone procedural 3D WebGL2 arcade (`sn-arcade`) and `EFFECT: BREAKER` design. |
 
 ## Related Directories

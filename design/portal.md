@@ -1,0 +1,50 @@
+# Shulni Static Portal Architecture
+
+* **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
+* **Version:** `0.0.1`
+* **Status:** Active Canon
+* **Standard:** ASD-STE100 Issue 9
+* **References:** [Brand Design](../brand/DESIGN.md) | [Scripts Policy](../scripts/README.md) | [Arcade Design](./arcade.md)
+
+This document defines the dual-target pure-Rust static portal (`crates/sn-site`) that publishes **Shulni** documentation, wave explorers, gates, and LLM indices.
+
+## 1. Dual Deployment Targets
+
+```mermaid
+flowchart LR
+    Repo["Shulni Repo Docs, Gates, and .sn Waves"] --> Gen["crates/sn-site (Pure Rust)"]
+    Gen --> Web["dist/website (shulni.sharbh.dev)"]
+    Gen --> Gh["dist/gh-pages (sharbhdev.github.io/shulni)"]
+    Arcade["sn-arcade-sys (wasm32) + sn-arcade-boot"] --> Airlock["/learn/effects/ CSP Airlock"]
+    Airlock --> Web
+```
+
+| Target | Host | Origin and Base Path | Special Files |
+| :--- | :--- | :--- | :--- |
+| `website` | Cloudflare Pages (`shulni-web`) | `https://shulni.sharbh.dev/` | `_headers`, `_redirects`, optional `/learn/effects/` airlock |
+| `gh-pages` | GitHub Pages mirror | `https://sharbhdev.github.io/shulni` | `.nojekyll`, `0 B` JS, `0 B` WASM |
+
+## 2. Zero-JS Default and Airlock Security
+
+* Track zero `.js` files in Git (`git ls-files "*.js"` stays empty).
+* Emit `script-src 'none'` CSP headers on all standard documentation and explorer routes.
+* Confine the interactive `sn-arcade` WebGL2/WASM build strictly to `/learn/effects/` on the `website` target with `'wasm-unsafe-eval'` and SHA-384 Subresource Integrity.
+* Emit `<!--email_off-->` around contact addresses so Cloudflare email obfuscation never injects scripts.
+
+## 3. Hard Verification Budgets (`crates/sn-site/src/verify.rs`)
+
+| Budget | Ceiling | Purpose |
+| :--- | :--- | :--- |
+| Single HTML page (gzip) | `153,600 B` | Fast cold load on SBCs and mobile links. |
+| `llms-full.txt` corpus | `512 KiB` | Normative LLM bundle without generated C11 bloat. |
+| `gh-pages` total archive | `25 MiB` | Stay well below GitHub Pages mirror limits. |
+| Inline `style="` attributes | `0` | Enforce strict stylesheet CSP compliance. |
+| Broken internal links | `0` | Guarantee zero dead routes across both targets. |
+
+## 4. Machine-Readable Exports
+
+* `/llms.txt` — compact route map for coding agents and documentation crawlers.
+* `/llms-full.txt` — normative corpus combining G15 stdlib index, Lark EBNF grammar, `specs/sn.md`, `adr/0001-stage1-c11.md`, `principles/README.md`, and `AGENTS.md`.
+* `/spec/stdlib-index.yaml` — live-validated G15 stdlib index exported by `srx-sn`.
+* `/spec/grammar.lark` — live-validated G2 `LLGuidance` grammar exported by `srx-sn`.
+* `/build-manifest.json` — commit SHA and build metadata verified after every deploy.
