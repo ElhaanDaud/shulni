@@ -1,0 +1,15 @@
+[package]
+name = "sn-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-dependency pure-Rust Language Server Protocol (LSP) server for Shulni (.sn)."
+
+[dependencies]
+srx-sn = { path = "../srx-sn" }
+
+[lints]
+workspace = true

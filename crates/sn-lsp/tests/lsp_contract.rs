@@ -1,0 +1,504 @@
+//! End-to-end LSP 3.17 contract tests for `sn-lsp`.
+
+use sn_lsp::LspServer;
+use sn_lsp::json::{self, Json};
+use sn_lsp::transport;
+use srx_sn::frontend;
+use srx_sn::guide;
+use srx_sn::ir::TargetProfile;
+use std::io::{BufReader, Cursor, Write};
+use std::process::{Command, Stdio};
+
+fn frame_message(msg: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = write!(out, "Content-Length: {}\r\n\r\n{}", msg.len(), msg);
+    out
+}
+
+fn read_all_frames(bytes: &[u8]) -> Result<Vec<Json>, String> {
+    let mut reader = BufReader::new(Cursor::new(bytes));
+    let mut out = Vec::new();
+    while let Some(raw) = transport::read_message(&mut reader)? {
+        out.push(json::parse_json(&raw)?);
+    }
+    Ok(out)
+}
+
+#[test]
+fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_shutdown()
+-> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("capabilities", Json::obj([]))])),
+    ]));
+    let init_out = server.handle_message(&init_req);
+    assert_eq!(init_out.len(), 1);
+    let init_resp = json::parse_json(&init_out[0])?;
+    let caps = init_resp
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .ok_or("missing capabilities")?;
+    assert_eq!(
+        caps.get("hoverProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("documentSymbolProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("definitionProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("documentFormattingProvider")
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("codeActionProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert!(caps.get("completionProvider").is_some());
+
+    // Open an intentionally unformatted valid .sn module (unsorted effects, extra spaces).
+    let src = "\
+pub struct Point {
+    x: U32,
+    y: U32,
+}
+
+pub enum Mode {
+    Idle,
+    Active(U32),
+}
+
+pub const LIMIT: U32 = 10
+
+extern fn tick() -> U32 ! {Timer}
+
+pub fn step(p: Point) -> U32 ! {Timer, Alloc} requires p.x < 100 {
+    let _t = tick()
+    p.x + p.y
+}
+
+pub fn caller(p: Point) -> U32 ! {Timer, Alloc} {
+    step(p)
+}
+";
+    let uri = "file:///workspace/demo.sn";
+    let open_notif = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let open_out = server.handle_message(&open_notif);
+    assert_eq!(open_out.len(), 1);
+    let diag_msg = json::parse_json(&open_out[0])?;
+    assert_eq!(
+        diag_msg.get("method").and_then(Json::as_str),
+        Some("textDocument/publishDiagnostics")
+    );
+    let diags = diag_msg
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing diagnostics array")?;
+    assert!(
+        diags.is_empty(),
+        "expected zero diagnostics, got: {diags:?}"
+    );
+
+    // Document symbols.
+    let sym_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/documentSymbol")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+    ]));
+    let sym_resp = json::parse_json(&server.handle_message(&sym_req)[0])?;
+    let syms = sym_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing documentSymbol result")?;
+    let sym_names: Vec<&str> = syms
+        .iter()
+        .filter_map(|s| s.get("name").and_then(Json::as_str))
+        .collect();
+    for expected in ["Point", "Mode", "LIMIT", "tick", "step", "caller"] {
+        assert!(
+            sym_names.contains(&expected),
+            "missing symbol '{expected}' in {sym_names:?}"
+        );
+    }
+
+    // Hover on `step` (line 14, col 8) and `Point` (line 0, col 12).
+    let hover_fn_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(3)),
+        ("method", Json::s("textDocument/hover")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(14)), ("character", Json::Number(8))]),
+                ),
+            ]),
+        ),
+    ]));
+    let hover_fn_resp = json::parse_json(&server.handle_message(&hover_fn_req)[0])?;
+    let hover_fn_md = hover_fn_resp
+        .get("result")
+        .and_then(|r| r.get("contents"))
+        .and_then(|c| c.get("value"))
+        .and_then(Json::as_str)
+        .ok_or("missing hover markdown for step")?;
+    assert!(hover_fn_md.contains("fn step"));
+    assert!(hover_fn_md.contains("Alloc, Timer"));
+    assert!(hover_fn_md.contains("yielding"));
+    assert!(hover_fn_md.contains("Contracts:* `1`"));
+
+    let hover_st_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(4)),
+        ("method", Json::s("textDocument/hover")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(0)), ("character", Json::Number(12))]),
+                ),
+            ]),
+        ),
+    ]));
+    let hover_st_resp = json::parse_json(&server.handle_message(&hover_st_req)[0])?;
+    let hover_st_md = hover_st_resp
+        .get("result")
+        .and_then(|r| r.get("contents"))
+        .and_then(|c| c.get("value"))
+        .and_then(Json::as_str)
+        .ok_or("missing hover markdown for Point")?;
+    assert!(hover_st_md.contains("struct Point"));
+    assert!(hover_st_md.contains("8 B"));
+
+    // Go-to-definition from call site `step(p)` (line 20, col 5) -> declaration line 14.
+    let def_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(5)),
+        ("method", Json::s("textDocument/definition")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(20)), ("character", Json::Number(5))]),
+                ),
+            ]),
+        ),
+    ]));
+    let def_resp = json::parse_json(&server.handle_message(&def_req)[0])?;
+    let def_line = def_resp
+        .get("result")
+        .and_then(|r| r.get("range"))
+        .and_then(|r| r.get("start"))
+        .and_then(|s| s.get("line"))
+        .and_then(Json::as_i64);
+    assert_eq!(def_line, Some(14));
+
+    // Formatting returns canonical output matching `srx_sn::frontend::format_module`.
+    let fmt_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(6)),
+        ("method", Json::s("textDocument/formatting")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+    ]));
+    let fmt_resp = json::parse_json(&server.handle_message(&fmt_req)[0])?;
+    let edits = fmt_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing formatting edits")?;
+    assert_eq!(edits.len(), 1);
+    let new_text = edits[0]
+        .get("newText")
+        .and_then(Json::as_str)
+        .ok_or("missing newText")?;
+    let ast = frontend::parse_module("/workspace/demo.sn", src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(new_text, frontend::format_module(&ast));
+
+    // Completion includes all 8 effects and local symbols, excludes all 8 forbidden keywords.
+    let comp_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(7)),
+        ("method", Json::s("textDocument/completion")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+    ]));
+    let comp_resp = json::parse_json(&server.handle_message(&comp_req)[0])?;
+    let labels: Vec<&str> = comp_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing completion array")?
+        .iter()
+        .filter_map(|c| c.get("label").and_then(Json::as_str))
+        .collect();
+    for eff in guide::REQUIRED_EFFECTS {
+        assert!(
+            labels.contains(&eff),
+            "missing effect '{eff}' in completion"
+        );
+    }
+    for local in ["Point", "Mode", "LIMIT", "step", "caller"] {
+        assert!(
+            labels.contains(&local),
+            "missing local symbol '{local}' in completion"
+        );
+    }
+    for bad in guide::FORBIDDEN_KEYWORDS {
+        assert!(
+            !labels.contains(&bad),
+            "forbidden keyword '{bad}' leaked into completion"
+        );
+    }
+
+    // Shutdown + exit.
+    let shutdown_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(8)),
+        ("method", Json::s("shutdown")),
+    ]));
+    let shutdown_resp = json::parse_json(&server.handle_message(&shutdown_req)[0])?;
+    assert_eq!(shutdown_resp.get("result"), Some(&Json::Null));
+    let exit_notif = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("exit")),
+    ]));
+    assert!(server.handle_message(&exit_notif).is_empty());
+    assert_eq!(server.exit_code(), Some(0));
+    Ok(())
+}
+
+#[test]
+fn lsp_diagnostics_code_actions_k_inv_12_scrub_and_mcu_profile() -> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_mcu = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([(
+                "initializationOptions",
+                Json::obj([("profile", Json::s("rp2350"))]),
+            )]),
+        ),
+    ]));
+    let _ = server.handle_message(&init_mcu);
+    assert_eq!(server.profile(), TargetProfile::McuStaticVault);
+
+    let secret_token = "SRX-PQC-SK1:testsecret123";
+    let bad_src = format!(
+        "\
+extern fn heap_alloc(n: U64) -> U64 ! {{Alloc}}
+pub fn missing_eff() -> U64 {{
+    heap_alloc(8)
+}}
+pub fn mutate_imm(x: &U64) -> U64 ! {{}} {{
+    x = 2
+    0
+}}
+pub fn bad_secret(k: Secret<U64>) -> U64 ! {{}} {{
+    let _tok = \"{secret_token}\"
+    k.clone()
+}}
+"
+    );
+    let uri = "file:///workspace/bad.sn";
+    let open = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(bad_src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let out = server.handle_message(&open);
+    let diag_str = &out[0];
+    assert!(
+        !diag_str.contains(secret_token),
+        "K-INV-12 violation: raw secret leaked in diagnostics: {diag_str}"
+    );
+    let diag_msg = json::parse_json(diag_str)?;
+    let codes: Vec<&str> = diag_msg
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing diagnostics")?
+        .iter()
+        .filter_map(|d| d.get("code").and_then(Json::as_str))
+        .collect();
+    for want in ["SN_IR_01", "SN_MEM_01", "SN_MEM_03", "SN_INV_01"] {
+        assert!(codes.contains(&want), "missing '{want}' in {codes:?}");
+    }
+
+    // Code actions include quickfix items with a concrete WorkspaceEdit for SN_IR_01.
+    let ca_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/codeAction")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                (
+                    "range",
+                    Json::obj([
+                        (
+                            "start",
+                            Json::obj([("line", Json::Number(0)), ("character", Json::Number(0))]),
+                        ),
+                        (
+                            "end",
+                            Json::obj([("line", Json::Number(12)), ("character", Json::Number(0))]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let ca_resp = json::parse_json(&server.handle_message(&ca_req)[0])?;
+    let actions = ca_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing codeAction array")?;
+    assert!(!actions.is_empty(), "expected quickfix code actions");
+    assert!(
+        actions.iter().any(|a| {
+            a.get("title")
+                .and_then(Json::as_str)
+                .is_some_and(|t| t.contains("SN_IR_01"))
+                && a.get("edit").is_some()
+        }),
+        "expected SN_IR_01 quickfix with WorkspaceEdit, got: {actions:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn lsp_binary_stdio_roundtrip_and_version_flag() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-lsp");
+    let ver = Command::new(bin)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("spawn sn-lsp --version: {e}"))?;
+    assert!(ver.status.success());
+    assert!(
+        String::from_utf8_lossy(&ver.stdout)
+            .contains(&format!("sn-lsp {}", env!("CARGO_PKG_VERSION")))
+    );
+
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn sn-lsp: {e}"))?;
+
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///tmp/a.sn","version":1,"text":"pub fn ok() -> U32 ! {} { 7 }\n"}}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///tmp/a.sn"}}}"#,
+    ));
+    payload.extend_from_slice(&frame_message(
+        r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#,
+    ));
+    payload.extend_from_slice(&frame_message(r#"{"jsonrpc":"2.0","method":"exit"}"#));
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(&payload)
+            .map_err(|e| format!("write stdin: {e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("wait sn-lsp: {e}"))?;
+    assert!(
+        output.status.success(),
+        "sn-lsp exited with {:?}",
+        output.status.code()
+    );
+    let msgs = read_all_frames(&output.stdout)?;
+    assert_eq!(msgs.len(), 4, "expected init + 2 diag notifs + shutdown");
+    Ok(())
+}
+
+#[test]
+fn lsp_transport_rejects_oversized_or_malformed_frames() -> Result<(), String> {
+    let oversized = format!(
+        "Content-Length: {}\r\n\r\n{{}}",
+        transport::MAX_LSP_MESSAGE_BYTES + 1
+    );
+    let mut reader = BufReader::new(Cursor::new(oversized.as_bytes()));
+    assert!(transport::read_message(&mut reader).is_err());
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let bad_json = server.handle_message("{not valid json");
+    let bad_resp = json::parse_json(&bad_json[0])?;
+    assert_eq!(
+        bad_resp
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(Json::as_i64),
+        Some(-32700)
+    );
+
+    let unknown_method = server
+        .handle_message(r#"{"jsonrpc":"2.0","id":9,"method":"workspace/unsupported","params":{}}"#);
+    let unknown_resp = json::parse_json(&unknown_method[0])?;
+    assert_eq!(
+        unknown_resp
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(Json::as_i64),
+        Some(-32601)
+    );
+    Ok(())
+}

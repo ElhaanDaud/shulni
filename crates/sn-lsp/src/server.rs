@@ -1,0 +1,360 @@
+//! Stateful LSP 3.17 JSON-RPC session dispatcher.
+
+use crate::analysis::{self, DocumentState};
+use crate::json::{self, Json};
+use crate::transport;
+use srx_sn::ir::TargetProfile;
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+
+/// In-memory and stdio-capable Shulni LSP server.
+#[derive(Debug)]
+pub struct LspServer {
+    docs: BTreeMap<String, DocumentState>,
+    profile: TargetProfile,
+    initialized: bool,
+    shutdown_requested: bool,
+    exit_code: Option<u8>,
+}
+
+impl Default for LspServer {
+    fn default() -> Self {
+        Self::new(TargetProfile::HostOsSlab)
+    }
+}
+
+impl LspServer {
+    /// Creates a new LSP server configured with `profile`.
+    pub fn new(profile: TargetProfile) -> Self {
+        Self {
+            docs: BTreeMap::new(),
+            profile,
+            initialized: false,
+            shutdown_requested: false,
+            exit_code: None,
+        }
+    }
+
+    /// Returns the active [`TargetProfile`].
+    pub const fn profile(&self) -> TargetProfile {
+        self.profile
+    }
+
+    /// Returns `Some(code)` once an `exit` notification has been processed.
+    pub const fn exit_code(&self) -> Option<u8> {
+        self.exit_code
+    }
+
+    /// Drives the LSP loop over `Content-Length`-framed `reader` and `writer`.
+    pub fn run_stdio<R: BufRead, W: Write>(
+        &mut self,
+        reader: &mut R,
+        writer: &mut W,
+    ) -> Result<u8, String> {
+        while let Some(raw) = transport::read_message(reader)? {
+            for outgoing in self.handle_message(&raw) {
+                transport::write_message(writer, &outgoing)?;
+            }
+            if let Some(code) = self.exit_code {
+                return Ok(code);
+            }
+        }
+        Ok(if self.shutdown_requested { 0 } else { 1 })
+    }
+
+    /// Handles one raw JSON-RPC message and returns zero or more serialized outgoing messages.
+    pub fn handle_message(&mut self, raw_json: &str) -> Vec<String> {
+        let msg = match json::parse_json(raw_json) {
+            Ok(val) => val,
+            Err(err) => {
+                return vec![error_response(
+                    Json::Null,
+                    -32700,
+                    &format!("Parse error: {err}"),
+                )];
+            }
+        };
+        let Some(method) = msg.get("method").and_then(Json::as_str) else {
+            return Vec::new();
+        };
+        let id = msg.get("id").cloned();
+        let params = msg.get("params");
+
+        match method {
+            "initialize" => {
+                if let Some(prof_str) = params
+                    .and_then(|p| p.get("initializationOptions"))
+                    .and_then(|o| o.get("profile"))
+                    .and_then(Json::as_str)
+                {
+                    self.profile = match prof_str {
+                        "rp2350" | "mcu" | "McuStaticVault" | "McuRp2350" => {
+                            TargetProfile::McuStaticVault
+                        }
+                        _ => TargetProfile::HostOsSlab,
+                    };
+                }
+                self.initialized = true;
+                let result = Json::obj([
+                    (
+                        "capabilities",
+                        Json::obj([
+                            ("textDocumentSync", Json::Number(1)),
+                            ("hoverProvider", Json::Bool(true)),
+                            ("documentSymbolProvider", Json::Bool(true)),
+                            ("definitionProvider", Json::Bool(true)),
+                            ("documentFormattingProvider", Json::Bool(true)),
+                            ("codeActionProvider", Json::Bool(true)),
+                            (
+                                "completionProvider",
+                                Json::obj([(
+                                    "triggerCharacters",
+                                    Json::Array(vec![Json::s(":"), Json::s("."), Json::s("{")]),
+                                )]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "serverInfo",
+                        Json::obj([
+                            ("name", Json::s("sn-lsp")),
+                            ("version", Json::s(env!("CARGO_PKG_VERSION"))),
+                        ]),
+                    ),
+                ]);
+                reply_ok(id, result)
+            }
+            "initialized" | "$/cancelRequest" => Vec::new(),
+            "shutdown" => {
+                self.shutdown_requested = true;
+                reply_ok(id, Json::Null)
+            }
+            "exit" => {
+                self.exit_code = Some(if self.shutdown_requested { 0 } else { 1 });
+                Vec::new()
+            }
+            "textDocument/didOpen" => {
+                let Some(td) = params.and_then(|p| p.get("textDocument")) else {
+                    return Vec::new();
+                };
+                let (Some(uri), Some(text)) = (
+                    td.get("uri").and_then(Json::as_str),
+                    td.get("text").and_then(Json::as_str),
+                ) else {
+                    return Vec::new();
+                };
+                let version = td.get("version").and_then(Json::as_i64).unwrap_or(1);
+                let state = analysis::analyze_document(uri, version, text.to_owned(), self.profile);
+                let notif =
+                    publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
+                self.docs.insert(uri.to_owned(), state);
+                vec![notif]
+            }
+            "textDocument/didChange" => {
+                let Some(uri) = params
+                    .and_then(|p| p.get("textDocument"))
+                    .and_then(|td| td.get("uri"))
+                    .and_then(Json::as_str)
+                else {
+                    return Vec::new();
+                };
+                let version = params
+                    .and_then(|p| p.get("textDocument"))
+                    .and_then(|td| td.get("version"))
+                    .and_then(Json::as_i64)
+                    .unwrap_or(1);
+                let Some(changes) = params
+                    .and_then(|p| p.get("contentChanges"))
+                    .and_then(Json::as_array)
+                else {
+                    return Vec::new();
+                };
+                let mut current_text = self
+                    .docs
+                    .get(uri)
+                    .map(|d| d.text.clone())
+                    .unwrap_or_default();
+                for ch in changes {
+                    let Some(new_text) = ch.get("text").and_then(Json::as_str) else {
+                        continue;
+                    };
+                    let range = parse_range(ch.get("range"));
+                    current_text = analysis::apply_text_change(&current_text, range, new_text);
+                }
+                let state = analysis::analyze_document(uri, version, current_text, self.profile);
+                let notif =
+                    publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
+                self.docs.insert(uri.to_owned(), state);
+                vec![notif]
+            }
+            "textDocument/didSave" => {
+                let Some(uri) = params
+                    .and_then(|p| p.get("textDocument"))
+                    .and_then(|td| td.get("uri"))
+                    .and_then(Json::as_str)
+                else {
+                    return Vec::new();
+                };
+                let saved_text = params
+                    .and_then(|p| p.get("text"))
+                    .and_then(Json::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| self.docs.get(uri).map(|d| d.text.clone()));
+                let Some(text) = saved_text else {
+                    return Vec::new();
+                };
+                let version = self.docs.get(uri).map(|d| d.version).unwrap_or(1);
+                let state = analysis::analyze_document(uri, version, text, self.profile);
+                let notif =
+                    publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
+                self.docs.insert(uri.to_owned(), state);
+                vec![notif]
+            }
+            "textDocument/didClose" => {
+                let Some(uri) = params
+                    .and_then(|p| p.get("textDocument"))
+                    .and_then(|td| td.get("uri"))
+                    .and_then(Json::as_str)
+                else {
+                    return Vec::new();
+                };
+                self.docs.remove(uri);
+                vec![publish_diagnostics(uri, None, Json::Array(Vec::new()))]
+            }
+            "textDocument/documentSymbol" => {
+                let uri = extract_uri(params);
+                let res = uri
+                    .and_then(|u| self.docs.get(u))
+                    .map(analysis::document_symbols_json)
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/hover" => {
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::hover_json(d, line, col))
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/definition" => {
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::definition_json(d, line, col))
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/formatting" => {
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(analysis::formatting_json)
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/codeAction" => {
+                let range = params
+                    .and_then(|p| p.get("range"))
+                    .and_then(|r| parse_range(Some(r)));
+                let (sl, el) = match range {
+                    Some((sl, _, el, _)) => (
+                        u32::try_from(sl).unwrap_or(0),
+                        u32::try_from(el).unwrap_or(0),
+                    ),
+                    None => (0, u32::MAX),
+                };
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(|d| analysis::code_actions_json(d, sl, el))
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/completion" => {
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(analysis::completion_json)
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            other => match id {
+                Some(req_id) => vec![error_response(
+                    req_id,
+                    -32601,
+                    &format!("Method not found: {other}"),
+                )],
+                None => Vec::new(),
+            },
+        }
+    }
+}
+
+fn extract_uri(params: Option<&Json>) -> Option<&str> {
+    params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|td| td.get("uri"))
+        .and_then(Json::as_str)
+}
+
+fn extract_pos(params: Option<&Json>) -> Option<(usize, usize)> {
+    let pos = params?.get("position")?;
+    let line = pos.get("line")?.as_i64()?;
+    let col = pos.get("character")?.as_i64()?;
+    if line < 0 || col < 0 {
+        return None;
+    }
+    Some((usize::try_from(line).ok()?, usize::try_from(col).ok()?))
+}
+
+fn parse_range(val: Option<&Json>) -> Option<(usize, usize, usize, usize)> {
+    let range = val?;
+    let start = range.get("start")?;
+    let end = range.get("end")?;
+    let sl = usize::try_from(start.get("line")?.as_i64()?).ok()?;
+    let sc = usize::try_from(start.get("character")?.as_i64()?).ok()?;
+    let el = usize::try_from(end.get("line")?.as_i64()?).ok()?;
+    let ec = usize::try_from(end.get("character")?.as_i64()?).ok()?;
+    Some((sl, sc, el, ec))
+}
+
+fn reply_ok(id: Option<Json>, result: Json) -> Vec<String> {
+    let Some(req_id) = id else {
+        return Vec::new();
+    };
+    let resp = Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", req_id),
+        ("result", result),
+    ]);
+    vec![json::to_json_string(&resp)]
+}
+
+fn error_response(id: Json, code: i64, message: &str) -> String {
+    let resp = Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", id),
+        (
+            "error",
+            Json::obj([("code", Json::Number(code)), ("message", Json::s(message))]),
+        ),
+    ]);
+    json::to_json_string(&resp)
+}
+
+fn publish_diagnostics(uri: &str, version: Option<i64>, diagnostics: Json) -> String {
+    let mut params = vec![("uri", Json::s(uri)), ("diagnostics", diagnostics)];
+    if let Some(v) = version {
+        params.push(("version", Json::Number(v)));
+    }
+    let notif = Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/publishDiagnostics")),
+        ("params", Json::obj(params)),
+    ]);
+    json::to_json_string(&notif)
+}
