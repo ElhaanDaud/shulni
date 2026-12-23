@@ -12,6 +12,25 @@ pub use crypto::suite_wire_id
 pub use crypto::validate_sign_suite
 pub use crypto::validate_suite_for_profile
 pub use crypto::validate_x25519_mlkem768_shares
+pub use inline_buf::CapacityError
+pub use inline_buf::InlineBuf
+pub use inline_buf::inline_buf_as_slice
+pub use inline_buf::inline_buf_capacity
+pub use inline_buf::inline_buf_clear
+pub use inline_buf::inline_buf_get
+pub use inline_buf::inline_buf_len
+pub use inline_buf::inline_buf_new
+pub use inline_buf::inline_buf_push
+pub use inline_str::InlineStr
+pub use inline_str::inline_str_as_slice
+pub use inline_str::inline_str_byte_at
+pub use inline_str::inline_str_capacity
+pub use inline_str::inline_str_clear
+pub use inline_str::inline_str_is_valid_utf8
+pub use inline_str::inline_str_len
+pub use inline_str::inline_str_new
+pub use inline_str::inline_str_push_ascii
+pub use inline_str::inline_str_push_utf8
 pub use lease::LeaseError
 pub use lease::LeaseState
 pub use lease::SlabPool16
@@ -99,6 +118,20 @@ fn is_err_crypto_u32(r: Result<U32, CryptoError>) -> Bool {
 }
 
 fn is_err_crypto_suite(r: Result<CryptoSuite, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_cap_u32(r: Result<U32, CapacityError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_cap_u8(r: Result<U8, CapacityError>) -> Bool {
     match r {
         Ok(_v) => false,
         Err(_e) => true,
@@ -225,6 +258,80 @@ pub fn sn_base_self_test() -> U32 ! {} {
     }
     if !is_err_crypto_suite(envelope_header_validate(&hdr, TargetProfile::McuRp2350)) {
         return 31
+    }
+    let buf = inline_buf_new::<U32, 4>(0)
+    if inline_buf_capacity(&buf) != 4 || inline_buf_len(&buf) != 0 {
+        return 32
+    }
+    if is_err_cap_u32(inline_buf_push(&mut buf, 10)) {
+        return 33
+    }
+    if is_err_cap_u32(inline_buf_push(&mut buf, 20)) {
+        return 34
+    }
+    if is_err_cap_u32(inline_buf_push(&mut buf, 30)) {
+        return 35
+    }
+    if is_err_cap_u32(inline_buf_push(&mut buf, 40)) {
+        return 36
+    }
+    if !is_err_cap_u32(inline_buf_push(&mut buf, 50)) {
+        return 37
+    }
+    let g2 = match inline_buf_get(&buf, 2) {
+        Ok(v) => v,
+        Err(_e) => 0,
+    }
+    if g2 != 30 {
+        return 38
+    }
+    if !is_err_cap_u32(inline_buf_get(&buf, 4)) {
+        return 39
+    }
+    let bslice = inline_buf_as_slice(&buf, 9)
+    if bslice.arena_id != 9 || bslice.len != 4 {
+        return 40
+    }
+    inline_buf_clear(&mut buf)
+    if inline_buf_len(&buf) != 0 {
+        return 41
+    }
+    let istr = inline_str_new::<16>()
+    if inline_str_capacity(&istr) != 16 || inline_str_len(&istr) != 0 {
+        return 42
+    }
+    if is_err_cap_u32(inline_str_push_ascii(&mut istr, 65)) {
+        return 43
+    }
+    if !is_err_cap_u32(inline_str_push_ascii(&mut istr, 128)) {
+        return 44
+    }
+    if is_err_cap_u32(inline_str_push_utf8(&mut istr, 195, 169, 0, 0, 2)) {
+        return 45
+    }
+    if !is_err_cap_u32(inline_str_push_utf8(&mut istr, 237, 160, 128, 0, 3)) {
+        return 46
+    }
+    if !is_err_cap_u32(inline_str_push_utf8(&mut istr, 224, 128, 175, 0, 3)) {
+        return 47
+    }
+    if !inline_str_is_valid_utf8(&istr) {
+        return 48
+    }
+    let sb = match inline_str_byte_at(&istr, 0) {
+        Ok(v) => v,
+        Err(_e) => 0,
+    }
+    if sb != 65 || !is_err_cap_u8(inline_str_byte_at(&istr, 3)) {
+        return 49
+    }
+    let sslice = inline_str_as_slice(&istr, 3)
+    if sslice.arena_id != 3 || sslice.len != 3 {
+        return 50
+    }
+    inline_str_clear(&mut istr)
+    if inline_str_len(&istr) != 0 {
+        return 51
     }
     0
 }

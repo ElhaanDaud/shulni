@@ -186,6 +186,8 @@ impl IrTy {
             ),
             Ty::Generic(n, _) => Self::Named(n.clone()),
             Ty::Array(inner, len) => Self::Array(Box::new(Self::from_surface(inner)), *len),
+            Ty::ArrayParam(inner, _) => Self::Array(Box::new(Self::from_surface(inner)), 0),
+            Ty::ConstInt(_) => Self::U32,
         }
     }
 
@@ -545,7 +547,14 @@ pub struct ModuleIr {
     pub scc_summaries: Vec<SccSummary>,
     pub ir_cache_hits: usize,
     pub ir_cache_misses: usize,
+    pub warnings: Vec<Diagnostic>,
 }
+
+/// Advisory `RP2350` inline buffer warning threshold in bytes (`RFC` `Q2`).
+pub const MCU_INLINE_WARN_BYTES: usize = 256;
+
+/// Hard `RP2350` inline buffer error threshold in bytes (`RFC` `Q2`).
+pub const MCU_INLINE_MAX_BYTES: usize = 4096;
 
 /// Tarjan SCC memoization summary (`SN-IR-05`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -575,17 +584,47 @@ fn make_diag(
     }
 }
 
+fn is_inline_container_type_name(name: &str) -> bool {
+    let base = name.rsplit("::").next().unwrap_or(name);
+    matches!(base, "InlineStr" | "InlineBuf")
+        || base.ends_with("__InlineStr")
+        || base.ends_with("__InlineBuf")
+}
+
+fn is_inline_container_call_name(name: &str) -> bool {
+    let base = name.rsplit("::").next().unwrap_or(name);
+    is_inline_container_type_name(base)
+        || base.starts_with("inline_str_")
+        || base.starts_with("inline_buf_")
+        || base.contains("__inline_str_")
+        || base.contains("__inline_buf_")
+}
+
+fn is_monomorphized_inline_container_name(name: &str) -> bool {
+    name.starts_with("InlineStr__")
+        || name.starts_with("InlineBuf__")
+        || name.contains("__InlineStr__")
+        || name.contains("__InlineBuf__")
+}
+
 fn ty_has_secret_container(ty: &Ty) -> Option<&'static str> {
     match ty {
         Ty::Generic(name, args) => {
-            if matches!(name.as_str(), "Handle" | "SlabPool" | "FrameArena")
-                && args.iter().any(Ty::contains_secret)
-            {
-                return Some(match name.as_str() {
-                    "Handle" => "Handle",
-                    "SlabPool" => "SlabPool",
-                    _ => "FrameArena",
-                });
+            if args.iter().any(Ty::contains_secret) {
+                let base = name.rsplit("::").next().unwrap_or(name);
+                if matches!(base, "Handle" | "SlabPool" | "FrameArena") {
+                    return Some(match base {
+                        "Handle" => "Handle",
+                        "SlabPool" => "SlabPool",
+                        _ => "FrameArena",
+                    });
+                }
+                if base == "InlineStr" || base.ends_with("__InlineStr") {
+                    return Some("InlineStr");
+                }
+                if base == "InlineBuf" || base.ends_with("__InlineBuf") {
+                    return Some("InlineBuf");
+                }
             }
             for a in args {
                 if let Some(hit) = ty_has_secret_container(a) {
@@ -594,15 +633,142 @@ fn ty_has_secret_container(ty: &Ty) -> Option<&'static str> {
             }
             None
         }
-        Ty::Array(inner, _) | Ty::Ref { inner, .. } => ty_has_secret_container(inner),
-        Ty::Named(_) => None,
+        Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
+            ty_has_secret_container(inner)
+        }
+        Ty::Named(_) | Ty::ConstInt(_) => None,
+    }
+}
+
+fn check_mem04_expr(expr: &Expr, file: &str, fn_name: &str, errs: &mut Vec<Diagnostic>) {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+        Expr::Call {
+            callee,
+            type_args,
+            args,
+            span,
+        } => {
+            for ta in type_args {
+                if let Some(c) = ty_has_secret_container(ta) {
+                    errs.push(make_diag(
+                        "SN_MEM_04",
+                        file,
+                        *span,
+                        fn_name,
+                        format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+            }
+            if is_inline_container_call_name(callee) && type_args.iter().any(Ty::contains_secret) {
+                let label = if callee.contains("inline_str") || callee.contains("InlineStr") {
+                    "InlineStr"
+                } else {
+                    "InlineBuf"
+                };
+                errs.push(make_diag(
+                    "SN_MEM_04",
+                    file,
+                    *span,
+                    fn_name,
+                    format!("Storing Secret<T> inside {label}<T> is forbidden (SN-MEM-04)."),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+            for a in args {
+                check_mem04_expr(a, file, fn_name, errs);
+            }
+        }
+        Expr::StructLit {
+            name,
+            type_args,
+            fields,
+            span,
+        } => {
+            for ta in type_args {
+                if let Some(c) = ty_has_secret_container(ta) {
+                    errs.push(make_diag(
+                        "SN_MEM_04",
+                        file,
+                        *span,
+                        fn_name,
+                        format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+            }
+            if is_inline_container_type_name(name) && type_args.iter().any(Ty::contains_secret) {
+                let label = if name.contains("InlineStr") {
+                    "InlineStr"
+                } else {
+                    "InlineBuf"
+                };
+                errs.push(make_diag(
+                    "SN_MEM_04",
+                    file,
+                    *span,
+                    fn_name,
+                    format!("Storing Secret<T> inside {label}<T> is forbidden (SN-MEM-04)."),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+            for (_, v) in fields {
+                check_mem04_expr(v, file, fn_name, errs);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            check_mem04_expr(receiver, file, fn_name, errs);
+            for a in args {
+                check_mem04_expr(a, file, fn_name, errs);
+            }
+        }
+        Expr::Field { target, .. } => check_mem04_expr(target, file, fn_name, errs),
+        Expr::Index { target, index, .. } => {
+            check_mem04_expr(target, file, fn_name, errs);
+            check_mem04_expr(index, file, fn_name, errs);
+        }
+        Expr::ArrayLit(elems, _) => {
+            for el in elems {
+                check_mem04_expr(el, file, fn_name, errs);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => check_mem04_expr(value, file, fn_name, errs),
+        Expr::Bin { lhs, rhs, .. } => {
+            check_mem04_expr(lhs, file, fn_name, errs);
+            check_mem04_expr(rhs, file, fn_name, errs);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _) => check_mem04_expr(inner, file, fn_name, errs),
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            check_mem04_expr(cond, file, fn_name, errs);
+            check_mem04_stmts(then_body, file, fn_name, errs);
+            check_mem04_stmts(else_body, file, fn_name, errs);
+        }
+        Expr::Loop { body, .. } => check_mem04_stmts(body, file, fn_name, errs),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            check_mem04_expr(scrutinee, file, fn_name, errs);
+            for arm in arms {
+                check_mem04_expr(&arm.expr, file, fn_name, errs);
+            }
+        }
     }
 }
 
 fn check_mem04_stmts(stmts: &[Stmt], file: &str, fn_name: &str, errs: &mut Vec<Diagnostic>) {
     for st in stmts {
         match st {
-            Stmt::Let { ty, span, .. } => {
+            Stmt::Let {
+                ty, value, span, ..
+            } => {
                 if let Some(t) = ty
                     && let Some(container) = ty_has_secret_container(t)
                 {
@@ -617,21 +783,31 @@ fn check_mem04_stmts(stmts: &[Stmt], file: &str, fn_name: &str, errs: &mut Vec<D
                         FixKind::PqcUnsafe,
                     ));
                 }
+                check_mem04_expr(value, file, fn_name, errs);
             }
-            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => {
+            Stmt::Assign { value, .. } => check_mem04_expr(value, file, fn_name, errs),
+            Stmt::IndexAssign { index, value, .. } => {
+                check_mem04_expr(index, file, fn_name, errs);
+                check_mem04_expr(value, file, fn_name, errs);
+            }
+            Stmt::While { cond, body, .. } => {
+                check_mem04_expr(cond, file, fn_name, errs);
                 check_mem04_stmts(body, file, fn_name, errs);
             }
-            Stmt::Expr(Expr::If {
-                then_body,
-                else_body,
-                ..
-            }) => {
-                check_mem04_stmts(then_body, file, fn_name, errs);
-                check_mem04_stmts(else_body, file, fn_name, errs);
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                check_mem04_expr(start, file, fn_name, errs);
+                check_mem04_expr(end, file, fn_name, errs);
+                check_mem04_stmts(body, file, fn_name, errs);
             }
-            Stmt::Expr(Expr::Loop { body, .. }) => check_mem04_stmts(body, file, fn_name, errs),
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    check_mem04_expr(v, file, fn_name, errs);
+                }
+            }
+            Stmt::Expr(e) => check_mem04_expr(e, file, fn_name, errs),
             Stmt::Break(_) | Stmt::Continue(_) => {}
-            _ => {}
         }
     }
 }
@@ -771,6 +947,7 @@ pub fn lower_and_check_with_config(
     let mono_module = crate::mono::monomorphize_module(module)?;
     let module = &mono_module;
     let mut errs = Vec::new();
+    let mut warnings = Vec::new();
     let known_types = collect_known_types(module);
     let mut extern_effects = BTreeMap::new();
     let mut externs = Vec::new();
@@ -1019,6 +1196,38 @@ pub fn lower_and_check_with_config(
         }
         offset = align_up(offset, max_align);
         let final_size = offset.max(1);
+        if profile.is_mcu() && is_monomorphized_inline_container_name(&s.name) {
+            let payload_bytes = fields
+                .iter()
+                .find(|f| f.name == "data" && matches!(f.ty, IrTy::Array(_, _)))
+                .map(|f| f.ty.layout_of(&type_layouts).0)
+                .unwrap_or(final_size);
+            if payload_bytes > MCU_INLINE_MAX_BYTES {
+                errs.push(make_diag(
+                    "MCU_INLINE_CAP",
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    format!(
+                        "Inline container '{}' payload is {payload_bytes} B > RP2350 max {MCU_INLINE_MAX_BYTES} B.",
+                        s.name
+                    ),
+                    FixKind::SplitRequired,
+                ));
+            } else if payload_bytes > MCU_INLINE_WARN_BYTES {
+                warnings.push(make_diag(
+                    "MCU_INLINE_WARN",
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    format!(
+                        "Inline container '{}' payload is {payload_bytes} B (> {MCU_INLINE_WARN_BYTES} B RP2350 advisory threshold).",
+                        s.name
+                    ),
+                    FixKind::SplitRequired,
+                ));
+            }
+        }
         type_layouts.insert(s.name.clone(), (final_size, max_align));
         structs.push(StructIr {
             is_pub: s.is_pub,
@@ -2316,6 +2525,7 @@ pub fn lower_and_check_with_config(
         scc_summaries,
         ir_cache_hits: 0,
         ir_cache_misses: usize::from(config.enable_ir_cache),
+        warnings,
     })
 }
 
@@ -4124,9 +4334,10 @@ fn check_ty_known(
                 }
             }
         }
-        Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
+        Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
             check_ty_known(inner, known, file, span, fn_name, errs);
         }
+        Ty::ConstInt(_) => {}
     }
 }
 
@@ -4136,7 +4347,10 @@ fn ty_mentions_host_only_suite(ty: &Ty) -> bool {
         Ty::Generic(n, args) => {
             n.contains("Aes256GcmSivHostOnly") || args.iter().any(ty_mentions_host_only_suite)
         }
-        Ty::Array(inner, _) | Ty::Ref { inner, .. } => ty_mentions_host_only_suite(inner),
+        Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
+            ty_mentions_host_only_suite(inner)
+        }
+        Ty::ConstInt(_) => false,
     }
 }
 
@@ -4242,7 +4456,10 @@ fn collect_ty_named_types(ty: &Ty, out: &mut BTreeSet<String>) {
                 collect_ty_named_types(a, out);
             }
         }
-        Ty::Array(inner, _) | Ty::Ref { inner, .. } => collect_ty_named_types(inner, out),
+        Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
+            collect_ty_named_types(inner, out)
+        }
+        Ty::ConstInt(_) => {}
     }
 }
 
@@ -4380,6 +4597,17 @@ fn canonical_ty(ty: &Ty, out: &mut String) {
             out.push_str(&len.to_string());
             out.push(']');
         }
+        Ty::ArrayParam(inner, param) => {
+            out.push('[');
+            canonical_ty(inner, out);
+            out.push(';');
+            out.push_str(param);
+            out.push(']');
+        }
+        Ty::ConstInt(n) => {
+            out.push_str("C:");
+            out.push_str(&n.to_string());
+        }
         Ty::Ref { is_mut, inner } => {
             out.push_str(if *is_mut { "&mut " } else { "&" });
             canonical_ty(inner, out);
@@ -4472,11 +4700,20 @@ fn canonical_expr(expr: &Expr, out: &mut String) {
             }
             out.push(']');
         }
-        Expr::ArrayRepeat { value, len, .. } => {
+        Expr::ArrayRepeat {
+            value,
+            len,
+            len_param,
+            ..
+        } => {
             out.push_str("arrr:[");
             canonical_expr(value, out);
             out.push(';');
-            out.push_str(&len.to_string());
+            if let Some(p) = len_param {
+                out.push_str(p);
+            } else {
+                out.push_str(&len.to_string());
+            }
             out.push(']');
         }
         Expr::StructLit {

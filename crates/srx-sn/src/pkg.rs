@@ -383,9 +383,10 @@ fn collect_qualified_paths_in_ty(ty: &Ty, out: &mut Vec<(Vec<String>, Span)>, sp
                 collect_qualified_paths_in_ty(a, out, span);
             }
         }
-        Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
+        Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
             collect_qualified_paths_in_ty(inner, out, span)
         }
+        Ty::ConstInt(_) => {}
         _ => {}
     }
 }
@@ -1074,6 +1075,11 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             let mut f2 = f.clone();
             f2.name = format!("{prefix}{}", f.name);
             rewriter.local_scopes.push(BTreeSet::new());
+            for tp in &f2.type_params {
+                if let Some(sc) = rewriter.local_scopes.last_mut() {
+                    sc.insert(tp.name.clone());
+                }
+            }
             for p in &mut f2.params {
                 rewriter.rewrite_ty(&mut p.ty);
                 if let Some(sc) = rewriter.local_scopes.last_mut() {
@@ -1326,7 +1332,10 @@ impl AstRewriter {
                     self.rewrite_ty(a);
                 }
             }
-            Ty::Array(inner, _) | Ty::Ref { inner, .. } => self.rewrite_ty(inner),
+            Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
+                self.rewrite_ty(inner)
+            }
+            Ty::ConstInt(_) => {}
         }
     }
 

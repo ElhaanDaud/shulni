@@ -10,6 +10,18 @@ sha256 = "14f7eec124441e8983e348eb3fc262520fa0459e6995c458ea25e36a8c1810cc"
 imports = []
 
 [[module]]
+name = "inline_buf"
+path = "src/inline_buf.sn"
+sha256 = "11caad19ef1d3e54b99f8c9f64e6a5b259d1a0df3a3c47d96751179f8dca89ec"
+imports = ["slice"]
+
+[[module]]
+name = "inline_str"
+path = "src/inline_str.sn"
+sha256 = "c5b519443f19cf860cbc63994f065bf6a5903743480df2556b4cc3a52a466802"
+imports = ["inline_buf", "slice"]
+
+[[module]]
 name = "lease"
 path = "src/lease.sn"
 sha256 = "25d2ea98c5e0c87311d5360429fedf407911c1647be11700a6f82c91f0e947fb"
@@ -30,5 +42,5 @@ imports = []
 [[module]]
 name = "sn_base"
 path = "src/lib.sn"
-sha256 = "fe1f60ec0d97f0d41149e8529f88b69ee6d0468acd8615c4d68b260f182db2fb"
-imports = ["crypto", "lease", "math", "slice"]
+sha256 = "1e1074d5a76737105a25a97f1d4138ce3fee696361efe0cc54bb58ab83f32cd4"
+imports = ["crypto", "inline_buf", "inline_str", "lease", "math", "slice"]

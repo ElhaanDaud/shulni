@@ -77,7 +77,7 @@ path_ident: IDENT ("::" IDENT)*
 expr_path: IDENT ("::" ("<" type_list ">" | IDENT))*
 
 type_params: "<" type_param ("," type_param)* ","? ">"
-type_param: IDENT (":" path_ident)?
+type_param: "const"? IDENT (":" path_ident)?
 
 const_def: vis? "const" IDENT ":" type_expr "=" expr ";"?
 
@@ -121,9 +121,10 @@ c_index_suffix: "[" contract_expr "]"
 c_primary: INT | STRING | "true" | "false" | path_ident | "(" contract_expr ")"
 
 type_expr: "&" "mut"? type_expr
-         | "[" type_expr ";" INT "]"
+         | "[" type_expr ";" (INT | IDENT) "]"
          | path_ident ("<" type_list ">")?
-type_list: type_expr ("," type_expr)* ","?
+type_arg: type_expr | INT
+type_list: type_arg ("," type_arg)* ","?
 
 block: "{" stmt* "}"
 stmt: let_stmt | index_assign_stmt | assign_stmt | while_stmt | for_stmt | return_stmt | break_stmt | continue_stmt | expr_stmt
@@ -170,7 +171,7 @@ primary: if_expr
        | "(" expr ")"
 
 call_expr: expr_path "(" arg_list? ")"
-array_lit: "[" (expr ";" INT | arg_list?) "]"
+array_lit: "[" (expr ";" (INT | IDENT) | arg_list?) "]"
 arg_list: expr ("," expr)* ","?
 
 if_expr: "if" expr block ("else" (if_expr | block))?
@@ -546,8 +547,9 @@ schema_version: 1
 topic: base
 crate: sn-base
 summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
-apis: [math, slice, lease, crypto]
-invariants: \"No heap allocation, no exceptions, no hidden GC.\"
+apis: [math, slice, lease, crypto, inline_buf, inline_str]
+types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
+invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04).\"
 example: |
   use sn_base::math::trap_add_u64
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }

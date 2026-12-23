@@ -64,6 +64,8 @@ pub fn mangle_ty(ty: &Ty) -> String {
             }
         }
         Ty::Array(inner, len) => format!("arr_{}_{len}", mangle_ty(inner)),
+        Ty::ArrayParam(inner, param) => format!("arr_{}_{param}", mangle_ty(inner)),
+        Ty::ConstInt(n) => n.to_string(),
         Ty::Ref { is_mut, inner } => {
             if *is_mut {
                 format!("ref_mut_{}", mangle_ty(inner))
@@ -86,6 +88,7 @@ fn ty_has_user_generic(ty: &Ty) -> bool {
         Ty::Named(_) => false,
         Ty::Generic(n, args) => !is_builtin_generic(n) || args.iter().any(ty_has_user_generic),
         Ty::Array(inner, _) | Ty::Ref { inner, .. } => ty_has_user_generic(inner),
+        Ty::ArrayParam(_, _) | Ty::ConstInt(_) => true,
     }
 }
 
@@ -101,7 +104,9 @@ fn expr_has_generics(expr: &Expr) -> bool {
         Expr::Field { target, .. } => expr_has_generics(target),
         Expr::Index { target, index, .. } => expr_has_generics(target) || expr_has_generics(index),
         Expr::ArrayLit(elems, _) => elems.iter().any(expr_has_generics),
-        Expr::ArrayRepeat { value, .. } => expr_has_generics(value),
+        Expr::ArrayRepeat {
+            value, len_param, ..
+        } => len_param.is_some() || expr_has_generics(value),
         Expr::StructLit {
             type_args, fields, ..
         } => !type_args.is_empty() || fields.iter().any(|(_, v)| expr_has_generics(v)),
@@ -222,6 +227,15 @@ fn subst_ty(ty: &Ty, subst: &BTreeMap<String, Ty>) -> Ty {
             Ty::Generic(n.clone(), args.iter().map(|a| subst_ty(a, subst)).collect())
         }
         Ty::Array(inner, len) => Ty::Array(Box::new(subst_ty(inner, subst)), *len),
+        Ty::ArrayParam(inner, param) => {
+            let inner_sub = Box::new(subst_ty(inner, subst));
+            if let Some(Ty::ConstInt(n)) = subst.get(param) {
+                Ty::Array(inner_sub, *n)
+            } else {
+                Ty::ArrayParam(inner_sub, param.clone())
+            }
+        }
+        Ty::ConstInt(n) => Ty::ConstInt(*n),
         Ty::Ref { is_mut, inner } => Ty::Ref {
             is_mut: *is_mut,
             inner: Box::new(subst_ty(inner, subst)),
@@ -290,6 +304,62 @@ impl<'a> MonoCtx<'a> {
         false
     }
 
+    fn validate_type_args(
+        &mut self,
+        item_name: &str,
+        params: &[crate::frontend::TypeParam],
+        args: &[Ty],
+        span: Span,
+    ) -> bool {
+        if args.len() != params.len() {
+            self.errs.push(mono_diag(
+                "GEN_ARITY",
+                self.file,
+                span,
+                format!(
+                    "Generic item '{item_name}' expects {} arg(s), found {}.",
+                    params.len(),
+                    args.len()
+                ),
+                FixKind::Mechanical,
+            ));
+            return false;
+        }
+        let mut ok = true;
+        for (tp, arg) in params.iter().zip(args.iter()) {
+            if tp.is_const {
+                if !matches!(arg, Ty::ConstInt(_)) {
+                    self.errs.push(mono_diag(
+                        "GEN_CONST_ARG",
+                        self.file,
+                        span,
+                        format!(
+                            "Const generic parameter '{}' of '{item_name}' expects an integer literal, found '{arg}'.",
+                            tp.name
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                    ok = false;
+                }
+            } else if matches!(arg, Ty::ConstInt(_)) {
+                self.errs.push(mono_diag(
+                    "GEN_CONST_ARG",
+                    self.file,
+                    span,
+                    format!(
+                        "Type parameter '{}' of '{item_name}' expects a type, found integer constant '{arg}'.",
+                        tp.name
+                    ),
+                    FixKind::Mechanical,
+                ));
+                ok = false;
+            } else if let Some(bound) = &tp.bound {
+                let _ = self.check_bound(bound, arg, span);
+            }
+        }
+        ok
+    }
+
     fn resolve_ty(&mut self, ty: &Ty, span: Span, depth: usize) -> Ty {
         if depth > MAX_MONO_DEPTH {
             self.errs.push(mono_diag(
@@ -303,7 +373,18 @@ impl<'a> MonoCtx<'a> {
         }
         match ty {
             Ty::Named(_) => ty.clone(),
+            Ty::ConstInt(n) => Ty::ConstInt(*n),
             Ty::Array(inner, len) => Ty::Array(Box::new(self.resolve_ty(inner, span, depth)), *len),
+            Ty::ArrayParam(inner, param) => {
+                self.errs.push(mono_diag(
+                    "GEN_CONST_ARG",
+                    self.file,
+                    span,
+                    format!("Unresolved const generic parameter '{param}' in array length."),
+                    FixKind::Mechanical,
+                ));
+                Ty::Array(Box::new(self.resolve_ty(inner, span, depth)), 0)
+            }
             Ty::Ref { is_mut, inner } => Ty::Ref {
                 is_mut: *is_mut,
                 inner: Box::new(self.resolve_ty(inner, span, depth)),
@@ -317,47 +398,15 @@ impl<'a> MonoCtx<'a> {
                     return Ty::Generic(name.clone(), resolved_args);
                 }
                 if let Some(s_decl) = self.generic_structs.get(name).copied() {
-                    if resolved_args.len() != s_decl.type_params.len() {
-                        self.errs.push(mono_diag(
-                            "GEN_ARITY",
-                            self.file,
-                            span,
-                            format!(
-                                "Generic struct '{name}' expects {} type arg(s), found {}.",
-                                s_decl.type_params.len(),
-                                resolved_args.len()
-                            ),
-                            FixKind::Mechanical,
-                        ));
+                    if !self.validate_type_args(name, &s_decl.type_params, &resolved_args, span) {
                         return ty.clone();
-                    }
-                    for (tp, arg) in s_decl.type_params.iter().zip(resolved_args.iter()) {
-                        if let Some(bound) = &tp.bound {
-                            let _ = self.check_bound(bound, arg, span);
-                        }
                     }
                     let concrete = self.instantiate_struct(s_decl, &resolved_args, span, depth + 1);
                     return Ty::Named(concrete);
                 }
                 if let Some(e_decl) = self.generic_enums.get(name).copied() {
-                    if resolved_args.len() != e_decl.type_params.len() {
-                        self.errs.push(mono_diag(
-                            "GEN_ARITY",
-                            self.file,
-                            span,
-                            format!(
-                                "Generic enum '{name}' expects {} type arg(s), found {}.",
-                                e_decl.type_params.len(),
-                                resolved_args.len()
-                            ),
-                            FixKind::Mechanical,
-                        ));
+                    if !self.validate_type_args(name, &e_decl.type_params, &resolved_args, span) {
                         return ty.clone();
-                    }
-                    for (tp, arg) in e_decl.type_params.iter().zip(resolved_args.iter()) {
-                        if let Some(bound) = &tp.bound {
-                            let _ = self.check_bound(bound, arg, span);
-                        }
                     }
                     let concrete = self.instantiate_enum(e_decl, &resolved_args, span, depth + 1);
                     return Ty::Named(concrete);
@@ -489,25 +538,8 @@ impl<'a> MonoCtx<'a> {
         if let Some(existing) = self.done_fns.get(&map_key) {
             return existing.clone();
         }
-        if args.len() != f_decl.type_params.len() {
-            self.errs.push(mono_diag(
-                "GEN_ARITY",
-                self.file,
-                span,
-                format!(
-                    "Generic function '{}' expects {} type arg(s), found {}.",
-                    f_decl.name,
-                    f_decl.type_params.len(),
-                    args.len()
-                ),
-                FixKind::Mechanical,
-            ));
+        if !self.validate_type_args(&f_decl.name, &f_decl.type_params, args, span) {
             return f_decl.name.clone();
-        }
-        for (tp, arg) in f_decl.type_params.iter().zip(args.iter()) {
-            if let Some(bound) = &tp.bound {
-                let _ = self.check_bound(bound, arg, span);
-            }
         }
         let concrete_name = format!("{}__{arg_key}", mangle_ident(&f_decl.name));
         self.done_fns.insert(map_key, concrete_name.clone());
@@ -546,6 +578,15 @@ impl<'a> MonoCtx<'a> {
             (Ty::Array(pi, _), Ty::Array(ai, _)) => {
                 self.unify_ty_pattern(pi, ai, bindings, tparams);
             }
+            (Ty::ArrayParam(pi, pname), Ty::Array(ai, alen)) => {
+                self.unify_ty_pattern(pi, ai, bindings, tparams);
+                if tparams.contains(pname) {
+                    bindings
+                        .entry(pname.clone())
+                        .or_insert_with(|| Ty::ConstInt(*alen));
+                }
+            }
+            (Ty::ConstInt(_), Ty::ConstInt(_)) => {}
             (Ty::Ref { inner: pi, .. }, Ty::Ref { inner: ai, .. }) => {
                 self.unify_ty_pattern(pi, ai, bindings, tparams);
             }
@@ -712,6 +753,26 @@ impl<'a> MonoCtx<'a> {
         expected: Option<&Ty>,
         depth: usize,
     ) -> Ty {
+        if let Expr::Ident(n, span) = expr
+            && let Some(Ty::ConstInt(val)) = subst.get(n.as_str())
+        {
+            let sp = *span;
+            let num = u64::try_from(*val).unwrap_or(0);
+            *expr = Expr::Int(num, sp);
+            return expected
+                .filter(|t| {
+                    matches!(
+                        t,
+                        Ty::Named(tn)
+                            if matches!(
+                                tn.as_str(),
+                                "U8" | "U16" | "U32" | "U64" | "I8" | "I16" | "I32" | "I64"
+                            )
+                    )
+                })
+                .cloned()
+                .unwrap_or_else(|| Ty::Named("U32".to_owned()));
+        }
         match expr {
             Expr::Int(_, _) => expected
                 .filter(|t| matches!(t, Ty::Named(n) if matches!(n.as_str(), "U8" | "U16" | "U32" | "U64" | "I8" | "I16" | "I32" | "I64")))
@@ -1142,7 +1203,28 @@ impl<'a> MonoCtx<'a> {
                 }
                 Ty::Array(Box::new(first_ty), elems.len())
             }
-            Expr::ArrayRepeat { value, len, .. } => {
+            Expr::ArrayRepeat {
+                value,
+                len,
+                len_param,
+                span,
+            } => {
+                if let Some(p) = len_param.clone() {
+                    if let Some(Ty::ConstInt(n)) = subst.get(&p) {
+                        *len = *n;
+                        *len_param = None;
+                    } else {
+                        self.errs.push(mono_diag(
+                            "GEN_CONST_ARG",
+                            self.file,
+                            *span,
+                            format!(
+                                "Unresolved const generic parameter '{p}' in array repeat length."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
+                }
                 let elem_exp = match expected {
                     Some(Ty::Array(inner, _)) => Some(inner.as_ref()),
                     _ => None,
@@ -1288,7 +1370,10 @@ fn collect_struct_deps(ty: &Ty, known: &BTreeSet<String>, out: &mut Vec<String>)
                 collect_struct_deps(a, known, out);
             }
         }
-        Ty::Array(inner, _) | Ty::Ref { inner, .. } => collect_struct_deps(inner, known, out),
+        Ty::Array(inner, _) | Ty::ArrayParam(inner, _) | Ty::Ref { inner, .. } => {
+            collect_struct_deps(inner, known, out)
+        }
+        Ty::ConstInt(_) => {}
     }
 }
 

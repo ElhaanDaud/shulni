@@ -144,6 +144,8 @@ pub enum Ty {
     Named(String),
     Generic(String, Vec<Ty>),
     Array(Box<Ty>, usize),
+    ArrayParam(Box<Ty>, String),
+    ConstInt(usize),
     Ref { is_mut: bool, inner: Box<Ty> },
 }
 
@@ -162,6 +164,8 @@ impl fmt::Display for Ty {
                 f.write_str(">")
             }
             Self::Array(inner, len) => write!(f, "[{inner}; {len}]"),
+            Self::ArrayParam(inner, param) => write!(f, "[{inner}; {param}]"),
+            Self::ConstInt(n) => write!(f, "{n}"),
             Self::Ref { is_mut, inner } => {
                 if *is_mut {
                     write!(f, "&mut {inner}")
@@ -178,15 +182,18 @@ impl Ty {
         match self {
             Self::Named(n) => n == "Secret",
             Self::Generic(n, args) => n == "Secret" || args.iter().any(Self::contains_secret),
-            Self::Array(inner, _) | Self::Ref { inner, .. } => inner.contains_secret(),
+            Self::Array(inner, _) | Self::ArrayParam(inner, _) | Self::Ref { inner, .. } => {
+                inner.contains_secret()
+            }
+            Self::ConstInt(_) => false,
         }
     }
 
     pub fn contains_ref(&self) -> bool {
         match self {
-            Self::Named(_) => false,
+            Self::Named(_) | Self::ConstInt(_) => false,
             Self::Generic(_, args) => args.iter().any(Self::contains_ref),
-            Self::Array(inner, _) => inner.contains_ref(),
+            Self::Array(inner, _) | Self::ArrayParam(inner, _) => inner.contains_ref(),
             Self::Ref { .. } => true,
         }
     }
@@ -438,6 +445,7 @@ pub enum Expr {
     ArrayRepeat {
         value: Box<Expr>,
         len: usize,
+        len_param: Option<String>,
         span: Span,
     },
     StructLit {
@@ -505,11 +513,12 @@ impl Expr {
     }
 }
 
-/// Generic type parameter with optional single closed-interface bound (`T: Bound`).
+/// Generic type or integer const parameter (`T`, `T: Bound`, `const N: U32`, or `N: U32`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeParam {
     pub name: String,
     pub bound: Option<String>,
+    pub is_const: bool,
 }
 
 /// Method signature inside a closed static `interface` declaration.
@@ -1246,7 +1255,7 @@ impl<'a> Parser<'a> {
             if matches!(self.peek().kind, TokKind::Lt) {
                 self.bump();
                 while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
-                    type_args.push(self.parse_ty()?);
+                    type_args.push(self.parse_type_arg()?);
                     if !matches!(self.peek().kind, TokKind::Comma) {
                         break;
                     }
@@ -1272,7 +1281,8 @@ impl<'a> Parser<'a> {
         self.bump();
         let mut params = Vec::new();
         while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
-            let (name, _) = self.expect_ident()?;
+            let explicit_const = self.eat_kw("const");
+            let (name, span) = self.expect_ident()?;
             let bound = if matches!(self.peek().kind, TokKind::Colon) {
                 self.bump();
                 let (bfirst, bspan) = self.expect_ident()?;
@@ -1281,7 +1291,23 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            params.push(TypeParam { name, bound });
+            let is_int_bound = matches!(bound.as_deref(), Some("U8" | "U16" | "U32" | "U64"));
+            if explicit_const && !is_int_bound {
+                return Err(diag(
+                    "SYN_CONST_PARAM",
+                    self.file,
+                    span,
+                    "",
+                    "Const generic parameter must use an unsigned integer type (U8, U16, U32, or U64).",
+                    FixKind::Mechanical,
+                ));
+            }
+            let is_const = explicit_const || is_int_bound;
+            params.push(TypeParam {
+                name,
+                bound,
+                is_const,
+            });
             if !matches!(self.peek().kind, TokKind::Comma) {
                 break;
             }
@@ -1289,6 +1315,14 @@ impl<'a> Parser<'a> {
         }
         self.expect_ty_gt()?;
         Ok(params)
+    }
+
+    fn parse_type_arg(&mut self) -> Result<Ty, Diagnostic> {
+        if let TokKind::Int(n) = self.peek().kind {
+            self.bump();
+            return Ok(Ty::ConstInt(usize::try_from(n).unwrap_or(0)));
+        }
+        self.parse_ty()
     }
 
     fn parse_interface(&mut self, is_pub: bool) -> Result<InterfaceDecl, Diagnostic> {
@@ -1660,21 +1694,22 @@ impl<'a> Parser<'a> {
             let inner = self.parse_ty()?;
             self.expect_tok(&TokKind::Semi)?;
             let tok = self.bump();
-            let len = match tok.kind {
-                TokKind::Int(n) => usize::try_from(n).unwrap_or(0),
+            let arr_ty = match tok.kind {
+                TokKind::Int(n) => Ty::Array(Box::new(inner), usize::try_from(n).unwrap_or(0)),
+                TokKind::Ident(param) => Ty::ArrayParam(Box::new(inner), param),
                 _ => {
                     return Err(diag(
                         "SYN_ARRAY_LEN",
                         self.file,
                         tok.span,
                         "",
-                        "Expected non-negative integer array length.",
+                        "Expected non-negative integer or const generic array length.",
                         FixKind::Mechanical,
                     ));
                 }
             };
             self.expect_tok(&TokKind::RBracket)?;
-            return Ok(Ty::Array(Box::new(inner), len));
+            return Ok(arr_ty);
         }
         let (first, first_span) = self.expect_ident()?;
         let (name, _) = self.parse_path_tail(first, first_span)?;
@@ -1682,7 +1717,7 @@ impl<'a> Parser<'a> {
             self.bump();
             let mut args = Vec::new();
             while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
-                args.push(self.parse_ty()?);
+                args.push(self.parse_type_arg()?);
                 if !matches!(self.peek().kind, TokKind::Comma) {
                     break;
                 }
@@ -2277,15 +2312,16 @@ impl<'a> Parser<'a> {
                     self.bump();
                     let len_tok = self.bump();
                     self.allow_struct_lit = prev_allow;
-                    let len = match len_tok.kind {
-                        TokKind::Int(n) => usize::try_from(n).unwrap_or(0),
+                    let (len, len_param) = match len_tok.kind {
+                        TokKind::Int(n) => (usize::try_from(n).unwrap_or(0), None),
+                        TokKind::Ident(param) => (0, Some(param)),
                         _ => {
                             return Err(diag(
                                 "SYN_ARRAY_LEN",
                                 self.file,
                                 len_tok.span,
                                 "",
-                                "Expected non-negative integer array repeat length.",
+                                "Expected non-negative integer or const generic array repeat length.",
                                 FixKind::Mechanical,
                             ));
                         }
@@ -2294,6 +2330,7 @@ impl<'a> Parser<'a> {
                     return Ok(Expr::ArrayRepeat {
                         value: Box::new(first),
                         len,
+                        len_param,
                         span: tok.span,
                     });
                 }
@@ -2670,10 +2707,17 @@ fn fmt_type_params(params: &[TypeParam], out: &mut String) {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push_str(&p.name);
-        if let Some(ref b) = p.bound {
+        if p.is_const {
+            out.push_str("const ");
+            out.push_str(&p.name);
             out.push_str(": ");
-            out.push_str(b);
+            out.push_str(p.bound.as_deref().unwrap_or("U32"));
+        } else {
+            out.push_str(&p.name);
+            if let Some(ref b) = p.bound {
+                out.push_str(": ");
+                out.push_str(b);
+            }
         }
     }
     out.push('>');
@@ -2935,11 +2979,20 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             }
             out.push(']');
         }
-        Expr::ArrayRepeat { value, len, .. } => {
+        Expr::ArrayRepeat {
+            value,
+            len,
+            len_param,
+            ..
+        } => {
             out.push('[');
             fmt_expr(value, out, indent);
             out.push_str("; ");
-            out.push_str(&len.to_string());
+            if let Some(p) = len_param {
+                out.push_str(p);
+            } else {
+                out.push_str(&len.to_string());
+            }
             out.push(']');
         }
         Expr::StructLit {

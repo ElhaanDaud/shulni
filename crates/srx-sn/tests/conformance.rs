@@ -6475,3 +6475,260 @@ fn cp5_guide_pull_cards_budget_and_fuzzy_errors() -> Result<(), String> {
     assert_eq!(missing.status.code(), Some(3));
     Ok(())
 }
+
+#[test]
+fn cp5_const_generics_inline_str_buf_sn_mem_04_and_rp2350_lint() -> Result<(), String> {
+    // 1. Parse + format idempotence for const generics.
+    let fmt_src = "\
+struct InlineStr<const N: U32> {
+    len: U32,
+    data: [U8; N],
+}
+
+struct InlineBuf<T, const N: U32> {
+    len: U32,
+    data: [T; N],
+}
+
+fn make_s<const N: U32>() -> InlineStr<N> ! {} {
+    InlineStr { len: 0, data: [0; N] }
+}
+
+pub fn use_s() -> U32 ! {} {
+    let s = make_s::<32>()
+    s.len
+}
+";
+    let ast1 =
+        srx_sn::frontend::parse_module("fmt_cg.sn", fmt_src).map_err(|e| format!("{e:?}"))?;
+    let printed1 = srx_sn::frontend::format_module(&ast1);
+    let ast2 =
+        srx_sn::frontend::parse_module("fmt_cg.sn", &printed1).map_err(|e| format!("{e:?}"))?;
+    let printed2 = srx_sn::frontend::format_module(&ast2);
+    assert_eq!(printed1, printed2, "formatter not idempotent:\n{printed1}");
+
+    // 2. EBNF validates cleanly with const generics.
+    let ebnf_rules = srx_sn::guide::validate_ebnf_grammar(srx_sn::guide::render_llguidance_ebnf())?;
+    assert!(ebnf_rules > 40);
+
+    // 3. SN_MEM_04 rejects Secret<T> inside InlineBuf/InlineStr type positions and calls.
+    let mem04_ty = "\
+struct InlineBuf<T, const N: U32> { len: U32, data: [T; N] }
+pub fn bad(b: InlineBuf<Secret<Bytes>, 8>) -> U32 ! {} { b.len }
+";
+    let e_ty = check_source("m04_ty.sn", mem04_ty)
+        .err()
+        .ok_or_else(|| "expected SN_MEM_04".to_owned())?;
+    assert!(
+        e_ty.iter().any(|d| d.code == "SN_MEM_04"),
+        "expected SN_MEM_04, got {e_ty:?}"
+    );
+
+    let mem04_call = "\
+fn inline_buf_new<T, const N: U32>(v: T) -> U32 ! {} { N }
+pub fn bad(k: Secret<Bytes>) -> U32 ! {} { inline_buf_new::<Secret<Bytes>, 8>(k) }
+";
+    let e_call = check_source("m04_call.sn", mem04_call)
+        .err()
+        .ok_or_else(|| "expected SN_MEM_04".to_owned())?;
+    assert!(
+        e_call.iter().any(|d| d.code == "SN_MEM_04"),
+        "expected SN_MEM_04 on call, got {e_call:?}"
+    );
+
+    // 4. GEN_CONST_ARG rejects mismatched type vs const int slots.
+    let bad_const = "\
+struct InlineStr<const N: U32> { len: U32, data: [U8; N] }
+pub fn bad(s: InlineStr<U32>) -> U32 ! {} { s.len }
+";
+    let e_bc = check_source("bad_const.sn", bad_const)
+        .err()
+        .ok_or_else(|| "expected GEN_CONST_ARG".to_owned())?;
+    assert!(
+        e_bc.iter().any(|d| d.code == "GEN_CONST_ARG"),
+        "expected GEN_CONST_ARG for type in const slot, got {e_bc:?}"
+    );
+
+    let bad_ty = "\
+struct InlineBuf<T, const N: U32> { len: U32, data: [T; N] }
+pub fn bad(b: InlineBuf<16, 16>) -> U32 ! {} { b.len }
+";
+    let e_bt = check_source("bad_ty.sn", bad_ty)
+        .err()
+        .ok_or_else(|| "expected GEN_CONST_ARG".to_owned())?;
+    assert!(
+        e_bt.iter().any(|d| d.code == "GEN_CONST_ARG"),
+        "expected GEN_CONST_ARG for int in type slot, got {e_bt:?}"
+    );
+
+    // 5. RP2350 max-N lint checks (> 256 B warning, > 4096 B error; HOST allows).
+    let mcu_cfg = srx_sn::CompileConfig {
+        target_profile: srx_sn::ir::TargetProfile::MCU_RP2350,
+        ..srx_sn::CompileConfig::default()
+    };
+    let s256 = "\
+struct InlineStr<const N: U32> { len: U32, data: [U8; N] }
+pub fn ok(s: InlineStr<256>) -> U32 ! {} { s.len }
+";
+    let ir256 = srx_sn::check_source_with_config("s256.sn", s256, &mcu_cfg)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        ir256.warnings.is_empty(),
+        "expected 0 warnings at 256 B, got {:?}",
+        ir256.warnings
+    );
+
+    let s512 = "\
+struct InlineStr<const N: U32> { len: U32, data: [U8; N] }
+pub fn warn(s: InlineStr<512>) -> U32 ! {} { s.len }
+";
+    let ir512 = srx_sn::check_source_with_config("s512.sn", s512, &mcu_cfg)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        ir512.warnings.iter().any(|w| w.code == "MCU_INLINE_WARN"),
+        "expected MCU_INLINE_WARN at 512 B, got {:?}",
+        ir512.warnings
+    );
+
+    let s4097 = "\
+struct InlineStr<const N: U32> { len: U32, data: [U8; N] }
+pub fn err(s: InlineStr<4097>) -> U32 ! {} { s.len }
+";
+    let e4097 = srx_sn::check_source_with_config("s4097.sn", s4097, &mcu_cfg)
+        .err()
+        .ok_or_else(|| "expected MCU_INLINE_CAP".to_owned())?;
+    assert!(
+        e4097.iter().any(|d| d.code == "MCU_INLINE_CAP"),
+        "expected MCU_INLINE_CAP at 4097 B, got {e4097:?}"
+    );
+    let ir_host = check_source("s4097_host.sn", s4097).map_err(|e| format!("{e:?}"))?;
+    assert!(ir_host.warnings.is_empty());
+
+    let b513 = "\
+struct InlineBuf<T, const N: U32> { len: U32, data: [T; N] }
+pub fn err(b: InlineBuf<U64, 513>) -> U32 ! {} { b.len }
+";
+    let e513 = srx_sn::check_source_with_config("b513.sn", b513, &mcu_cfg)
+        .err()
+        .ok_or_else(|| "expected MCU_INLINE_CAP".to_owned())?;
+    assert!(
+        e513.iter().any(|d| d.code == "MCU_INLINE_CAP"),
+        "expected MCU_INLINE_CAP at 4104 B, got {e513:?}"
+    );
+
+    // 6. End-to-end execution parity under C11 UBSan and Backend Tier 2 WASM.
+    let e2e_src = "\
+struct InlineStr<const N: U32> { len: U32, data: [U8; N] }
+struct InlineBuf<T, const N: U32> { len: U32, data: [T; N] }
+fn str_new<const N: U32>() -> InlineStr<N> ! {} { InlineStr { len: 0, data: [0; N] } }
+fn buf_new<T, const N: U32>(fill: T) -> InlineBuf<T, N> ! {} { InlineBuf { len: 0, data: [fill; N] } }
+fn str_cap<const N: U32>(_s: &InlineStr<N>) -> U32 ! {} { N }
+fn buf_cap<T, const N: U32>(_b: &InlineBuf<T, N>) -> U32 ! {} { N }
+pub fn cg_parity(x: U64) -> U64 ! {} {
+    let s = str_new::<8>()
+    let b = buf_new::<U64, 4>(x)
+    s.data[0] = 65
+    b.data[3] + s.data[0] + str_cap(&s) + buf_cap(&b)
+}
+";
+    let ir = check_source("cg_parity.sn", e2e_src).map_err(|e| format!("{e:?}"))?;
+    let c_art = emit_c11(&ir, "cg_parity").map_err(|e| format!("{e:?}"))?;
+    let w_art = srx_sn::wasm::emit_wasm(&ir, "cg_parity").map_err(|e| format!("{e:?}"))?;
+
+    let dir = temp_dir("cg_parity");
+    let abi_dir = dir.join("abi");
+    let out_dir = dir.join("out");
+    write_artifacts(&c_art, &out_dir, &abi_dir, "cg_parity")?;
+    srx_sn::wasm::write_wasm_artifacts(&w_art, &out_dir, "cg_parity")?;
+
+    let driver = dir.join("driver.c");
+    fs::write(
+        &driver,
+        "\
+#include <stdio.h>
+#include \"cg_parity.h\"
+int main(void) {
+    uint64_t r = sn_cg_parity(100u);
+    if (r != 177u) {
+        fprintf(stderr, \"unexpected %llu\\n\", (unsigned long long)r);
+        return 1;
+    }
+    return 0;
+}
+",
+    )
+    .map_err(|e| e.to_string())?;
+    let tc = C11Toolchain::detect();
+    let bin = dir.join(format!("driver{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(&tc.bin);
+    cmd.current_dir(&dir);
+    if tc.is_msvc {
+        cmd.args([
+            "/nologo",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+            "/D_CRT_SECURE_NO_WARNINGS",
+        ]);
+        cmd.arg(format!("/I{}", abi_dir.display()));
+        cmd.arg(out_dir.join("cg_parity.c"));
+        cmd.arg(&driver);
+        cmd.arg(format!("/Fe:{}", bin.display()));
+    } else {
+        cmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ]);
+        tc.push_san_args(&mut cmd, SanMode::Ubsan);
+        cmd.arg("-I").arg(&abi_dir);
+        cmd.arg(out_dir.join("cg_parity.c"));
+        cmd.arg(&driver);
+        cmd.arg("-o").arg(&bin);
+    }
+    let build = cmd.output().map_err(|e| e.to_string())?;
+    assert!(
+        build.status.success(),
+        "C11 compile failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin).output().map_err(|e| e.to_string())?;
+    assert!(
+        run.status.success(),
+        "C11 runtime failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let wasm_path = out_dir.join("cg_parity.wasm");
+        let js = format!(
+            "const fs = require('fs');\n\
+             const bytes = fs.readFileSync('{}');\n\
+             const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
+             const r = inst.exports.cg_parity(100n);\n\
+             if (r !== 177n) throw new Error('expected 177n, got ' + r);\n",
+            wasm_path.to_string_lossy().replace('\\', "/")
+        );
+        let nr = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            nr.status.success(),
+            "WASM run failed: {}",
+            String::from_utf8_lossy(&nr.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

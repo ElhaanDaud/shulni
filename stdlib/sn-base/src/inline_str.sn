@@ -1,0 +1,169 @@
+use inline_buf::CapacityError
+use slice::ArenaSlice
+
+pub struct InlineStr<const N: U32> {
+    len: U32,
+    data: [U8; N],
+}
+
+pub fn inline_str_new<const N: U32>() -> InlineStr<N> ! {} {
+    InlineStr { len: 0, data: [0; N] }
+}
+
+pub fn inline_str_len<const N: U32>(s: &InlineStr<N>) -> U32 ! {} {
+    s.len
+}
+
+pub fn inline_str_capacity<const N: U32>(_s: &InlineStr<N>) -> U32 ! {} {
+    N
+}
+
+pub fn inline_str_push_ascii<const N: U32>(s: &mut InlineStr<N>, byte: U8) -> Result<U32, CapacityError> ! {} {
+    if byte >= 128 {
+        return Err(CapacityError::InvalidUtf8)
+    }
+    if s.len >= N {
+        return Err(CapacityError::Full)
+    }
+    let idx = s.len
+    s.data[idx] = byte
+    s.len = idx + 1
+    Ok(idx)
+}
+
+fn is_cont(b: U8) -> Bool {
+    b >= 128 && b <= 191
+}
+
+pub fn inline_str_push_utf8<const N: U32>(s: &mut InlineStr<N>, b0: U8, b1: U8, b2: U8, b3: U8, count: U32) -> Result<U32, CapacityError> ! {} {
+    if count == 1 {
+        return inline_str_push_ascii(s, b0)
+    }
+    if count == 2 {
+        if b0 < 194 || b0 > 223 || !is_cont(b1) {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if s.len > N || N - s.len < 2 {
+            return Err(CapacityError::Full)
+        }
+        let idx = s.len
+        s.data[idx] = b0
+        s.data[idx + 1] = b1
+        s.len = idx + 2
+        return Ok(idx)
+    }
+    if count == 3 {
+        if b0 < 224 || b0 > 239 || !is_cont(b1) || !is_cont(b2) {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if b0 == 224 && b1 < 160 {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if b0 == 237 && b1 >= 160 {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if s.len > N || N - s.len < 3 {
+            return Err(CapacityError::Full)
+        }
+        let idx = s.len
+        s.data[idx] = b0
+        s.data[idx + 1] = b1
+        s.data[idx + 2] = b2
+        s.len = idx + 3
+        return Ok(idx)
+    }
+    if count == 4 {
+        if b0 < 240 || b0 > 244 || !is_cont(b1) || !is_cont(b2) || !is_cont(b3) {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if b0 == 240 && b1 < 144 {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if b0 == 244 && b1 >= 144 {
+            return Err(CapacityError::InvalidUtf8)
+        }
+        if s.len > N || N - s.len < 4 {
+            return Err(CapacityError::Full)
+        }
+        let idx = s.len
+        s.data[idx] = b0
+        s.data[idx + 1] = b1
+        s.data[idx + 2] = b2
+        s.data[idx + 3] = b3
+        s.len = idx + 4
+        return Ok(idx)
+    }
+    Err(CapacityError::InvalidUtf8)
+}
+
+pub fn inline_str_is_valid_utf8<const N: U32>(s: &InlineStr<N>) -> Bool ! {} {
+    let i: U32 = 0
+    while i < s.len {
+        let b0 = s.data[i]
+        if b0 < 128 {
+            i += 1
+        } else {
+            if b0 >= 194 && b0 <= 223 {
+                if i + 1 >= s.len || !is_cont(s.data[i + 1]) {
+                    return false
+                }
+                i += 2
+            } else {
+                if b0 >= 224 && b0 <= 239 {
+                    if i + 2 >= s.len {
+                        return false
+                    }
+                    let b1 = s.data[i + 1]
+                    let b2 = s.data[i + 2]
+                    if !is_cont(b1) || !is_cont(b2) {
+                        return false
+                    }
+                    if b0 == 224 && b1 < 160 {
+                        return false
+                    }
+                    if b0 == 237 && b1 >= 160 {
+                        return false
+                    }
+                    i += 3
+                } else {
+                    if b0 >= 240 && b0 <= 244 {
+                        if i + 3 >= s.len {
+                            return false
+                        }
+                        let b1 = s.data[i + 1]
+                        let b2 = s.data[i + 2]
+                        let b3 = s.data[i + 3]
+                        if !is_cont(b1) || !is_cont(b2) || !is_cont(b3) {
+                            return false
+                        }
+                        if b0 == 240 && b1 < 144 {
+                            return false
+                        }
+                        if b0 == 244 && b1 >= 144 {
+                            return false
+                        }
+                        i += 4
+                    } else {
+                        return false
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn inline_str_byte_at<const N: U32>(s: &InlineStr<N>, idx: U32) -> Result<U8, CapacityError> ! {} {
+    if idx >= s.len {
+        return Err(CapacityError::OutOfBounds)
+    }
+    Ok(s.data[idx])
+}
+
+pub fn inline_str_as_slice<const N: U32>(s: &InlineStr<N>, arena_id: U32) -> ArenaSlice ! {} {
+    ArenaSlice { arena_id: arena_id, offset: 0, len: s.len, reserved: 0 }
+}
+
+pub fn inline_str_clear<const N: U32>(s: &mut InlineStr<N>) -> Unit ! {} {
+    s.len = 0
+}

@@ -135,24 +135,36 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let path_str = path.display().to_string();
-        if let Err(errs) = check_source_with_config(&path_str, &src, &config) {
-            let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-            let handles = fn_handles_from_source(&path_str, &src);
-            for d in &errs {
-                if json {
-                    let handle = handles
-                        .get(&d.fn_name)
-                        .map(String::as_str)
-                        .unwrap_or("@file");
-                    println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
-                } else {
-                    eprintln!(
-                        "{}:{}:{}: [{}] {}",
-                        d.file, d.span.line, d.span.col, d.code, d.message
-                    );
+        match check_source_with_config(&path_str, &src, &config) {
+            Ok(module) => {
+                if !json {
+                    for w in &module.warnings {
+                        eprintln!(
+                            "{}:{}:{}: warning [{}] {}",
+                            w.file, w.span.line, w.span.col, w.code, w.message
+                        );
+                    }
                 }
             }
-            return Err((1, format!("Check failed with {} error(s).", errs.len())));
+            Err(errs) => {
+                let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+                let handles = fn_handles_from_source(&path_str, &src);
+                for d in &errs {
+                    if json {
+                        let handle = handles
+                            .get(&d.fn_name)
+                            .map(String::as_str)
+                            .unwrap_or("@file");
+                        println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
+                    } else {
+                        eprintln!(
+                            "{}:{}:{}: [{}] {}",
+                            d.file, d.span.line, d.span.col, d.code, d.message
+                        );
+                    }
+                }
+                return Err((1, format!("Check failed with {} error(s).", errs.len())));
+            }
         }
     }
     Ok(())
@@ -354,29 +366,36 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
         return Err((3, "pkg-check requires a sn.toml path.".to_owned()));
     };
     let start = Instant::now();
-    let (loaded, _ir) =
-        pkg::check_package_with_config(&manifest_path, &config).map_err(|errs| {
-            let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-            let handles = pkg::fn_handles_for_package(&manifest_path);
-            for d in &errs {
-                if json {
-                    let handle = handles
-                        .get(&d.fn_name)
-                        .map(String::as_str)
-                        .unwrap_or("@file");
-                    println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
-                } else {
-                    eprintln!(
-                        "{}:{}:{}: [{}] {}",
-                        d.file, d.span.line, d.span.col, d.code, d.message
-                    );
-                }
+    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config).map_err(|errs| {
+        let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+        let handles = pkg::fn_handles_for_package(&manifest_path);
+        for d in &errs {
+            if json {
+                let handle = handles
+                    .get(&d.fn_name)
+                    .map(String::as_str)
+                    .unwrap_or("@file");
+                println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
+            } else {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file, d.span.line, d.span.col, d.code, d.message
+                );
             }
-            (
-                1,
-                format!("Package check failed with {} error(s).", errs.len()),
-            )
-        })?;
+        }
+        (
+            1,
+            format!("Package check failed with {} error(s).", errs.len()),
+        )
+    })?;
+    if !json {
+        for w in &ir.warnings {
+            eprintln!(
+                "{}:{}:{}: warning [{}] {}",
+                w.file, w.span.line, w.span.col, w.code, w.message
+            );
+        }
+    }
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
         let lock_raw = fs::read_to_string(&lock_path)

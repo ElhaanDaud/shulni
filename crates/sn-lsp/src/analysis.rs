@@ -301,6 +301,8 @@ fn format_ty(ty: &Ty) -> String {
             format!("{n}<{}>", rendered.join(", "))
         }
         Ty::Array(inner, len) => format!("[{}; {len}]", format_ty(inner)),
+        Ty::ArrayParam(inner, param) => format!("[{}; {param}]", format_ty(inner)),
+        Ty::ConstInt(n) => n.to_string(),
         Ty::Ref { is_mut, inner } => {
             if *is_mut {
                 format!("&mut {}", format_ty(inner))
