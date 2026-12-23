@@ -10,6 +10,17 @@ use crate::frontend::{
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_MONO_DEPTH: usize = 32;
+/// Upper bound on generic `struct`/`enum`/`fn` instantiations per `monomorphize_module` call
+/// (one file, or one merged package build). The depth limit alone allows exponential growth when
+/// one generic body makes several calls with new type args.
+const MAX_MONO_INSTANCES: usize = 4096;
+/// Upper bound in bytes on the mangled name of one generic instance (the `concrete_name` of a
+/// `struct`/`enum`/`fn` instance) or one builtin generic type (`mangle_ty` of
+/// `Option`/`Result`/`Secret`/`Handle` that `resolve_ty` resolves). The instance budget does
+/// not bound name size: `f::<Result<T, T>>` doubles the name per level. Builtin types that
+/// `Some`/`Ok`/`Err`/`Handle::new` inference builds are not checked; they grow only linearly
+/// with the source.
+const MAX_MONO_TYPE_BYTES: usize = 1024;
 
 fn mono_diag(code: &str, file: &str, span: Span, msg: String, fix_kind: FixKind) -> Diagnostic {
     Diagnostic {
@@ -285,6 +296,12 @@ struct MonoCtx<'a> {
     out_enums: Vec<EnumDecl>,
     out_fns: Vec<FnDecl>,
     fn_queue: Vec<(FnDecl, BTreeMap<String, Ty>, usize)>,
+    /// Count of generic instantiations created so far (structs, enums, and fns).
+    instance_count: usize,
+    /// Set after `GEN_MONO_BUDGET` or `GEN_MONO_TYPE_SIZE`; stops all new instantiation.
+    halted: bool,
+    /// Set after the first `GEN_MONO_DEPTH`; later depth overflows stay silent.
+    depth_reported: bool,
     errs: Vec<Diagnostic>,
 }
 
@@ -362,15 +379,74 @@ impl<'a> MonoCtx<'a> {
         ok
     }
 
-    fn resolve_ty(&mut self, ty: &Ty, span: Span, depth: usize) -> Ty {
-        if depth > MAX_MONO_DEPTH {
+    /// Reports `GEN_MONO_DEPTH` for the first overflow in this module only.
+    fn report_depth_once(&mut self, span: Span, subject: impl FnOnce() -> String) {
+        if self.depth_reported {
+            return;
+        }
+        self.depth_reported = true;
+        self.errs.push(mono_diag(
+            "GEN_MONO_DEPTH",
+            self.file,
+            span,
+            format!(
+                "Monomorphization depth exceeded {MAX_MONO_DEPTH} on {}.",
+                subject()
+            ),
+            FixKind::SplitRequired,
+        ));
+    }
+
+    /// Reserves one slot in the instance budget. Reports `GEN_MONO_BUDGET` once and returns
+    /// `false` when the budget is spent or a size overflow halted new instantiation.
+    fn reserve_instance(&mut self, kind: &str, name: &str, span: Span) -> bool {
+        if self.halted {
+            return false;
+        }
+        if self.instance_count < MAX_MONO_INSTANCES {
+            self.instance_count += 1;
+            return true;
+        }
+        self.halted = true;
+        self.errs.push(mono_diag(
+            "GEN_MONO_BUDGET",
+            self.file,
+            span,
+            format!(
+                "Monomorphization needs more than {MAX_MONO_INSTANCES} generic instances at {kind} '{name}'."
+            ),
+            FixKind::SplitRequired,
+        ));
+        false
+    }
+
+    /// Checks the length of the mangled name of a generic instance or builtin generic type.
+    /// Returns `false` when `mangled` is longer than `MAX_MONO_TYPE_BYTES`. If no limit halted
+    /// new instantiation yet, it also reports `GEN_MONO_TYPE_SIZE` and halts it. After
+    /// `GEN_MONO_BUDGET`, it reports nothing.
+    fn mangled_name_fits(&mut self, generic: &str, mangled: &str, span: Span) -> bool {
+        if mangled.len() <= MAX_MONO_TYPE_BYTES {
+            return true;
+        }
+        if !self.halted {
+            self.halted = true;
             self.errs.push(mono_diag(
-                "GEN_MONO_DEPTH",
+                "GEN_MONO_TYPE_SIZE",
                 self.file,
                 span,
-                format!("Monomorphization depth exceeded {MAX_MONO_DEPTH} on type '{ty}'."),
+                format!(
+                    "Instance of generic '{generic}' has a mangled name of {} bytes, longer than {MAX_MONO_TYPE_BYTES}.",
+                    mangled.len()
+                ),
                 FixKind::SplitRequired,
             ));
+        }
+        false
+    }
+
+    fn resolve_ty(&mut self, ty: &Ty, span: Span, depth: usize) -> Ty {
+        if depth > MAX_MONO_DEPTH {
+            self.report_depth_once(span, || format!("type '{ty}'"));
             return ty.clone();
         }
         match ty {
@@ -397,7 +473,11 @@ impl<'a> MonoCtx<'a> {
                     .map(|a| self.resolve_ty(a, span, depth + 1))
                     .collect();
                 if is_builtin_generic(name) {
-                    return Ty::Generic(name.clone(), resolved_args);
+                    let resolved = Ty::Generic(name.clone(), resolved_args);
+                    if !self.mangled_name_fits(name, &mangle_ty(&resolved), span) {
+                        return ty.clone();
+                    }
+                    return resolved;
                 }
                 if let Some(s_decl) = self.generic_structs.get(name).copied() {
                     if !self.validate_type_args(name, &s_decl.type_params, &resolved_args, span) {
@@ -438,6 +518,11 @@ impl<'a> MonoCtx<'a> {
             return existing.clone();
         }
         let concrete_name = format!("{}__{arg_key}", mangle_ident(&s_decl.name));
+        if !self.mangled_name_fits(&s_decl.name, &concrete_name, span)
+            || !self.reserve_instance("struct", &s_decl.name, span)
+        {
+            return concrete_name;
+        }
         self.done_structs.insert(map_key, concrete_name.clone());
         self.struct_origins
             .insert(concrete_name.clone(), (s_decl.name.clone(), args.to_vec()));
@@ -481,6 +566,11 @@ impl<'a> MonoCtx<'a> {
             return existing.clone();
         }
         let concrete_name = format!("{}__{arg_key}", mangle_ident(&e_decl.name));
+        if !self.mangled_name_fits(&e_decl.name, &concrete_name, span)
+            || !self.reserve_instance("enum", &e_decl.name, span)
+        {
+            return concrete_name;
+        }
         self.done_enums.insert(map_key, concrete_name.clone());
         self.enum_origins
             .insert(concrete_name.clone(), (e_decl.name.clone(), args.to_vec()));
@@ -523,16 +613,7 @@ impl<'a> MonoCtx<'a> {
         depth: usize,
     ) -> String {
         if depth > MAX_MONO_DEPTH {
-            self.errs.push(mono_diag(
-                "GEN_MONO_DEPTH",
-                self.file,
-                span,
-                format!(
-                    "Monomorphization depth exceeded {MAX_MONO_DEPTH} on function '{}'.",
-                    f_decl.name
-                ),
-                FixKind::SplitRequired,
-            ));
+            self.report_depth_once(span, || format!("function '{}'", f_decl.name));
             return f_decl.name.clone();
         }
         let arg_key = args.iter().map(mangle_ty).collect::<Vec<_>>().join("__");
@@ -544,6 +625,11 @@ impl<'a> MonoCtx<'a> {
             return f_decl.name.clone();
         }
         let concrete_name = format!("{}__{arg_key}", mangle_ident(&f_decl.name));
+        if !self.mangled_name_fits(&f_decl.name, &concrete_name, span)
+            || !self.reserve_instance("function", &f_decl.name, span)
+        {
+            return concrete_name;
+        }
         self.done_fns.insert(map_key, concrete_name.clone());
 
         let mut subst = BTreeMap::new();
@@ -1471,6 +1557,9 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
         out_enums: Vec::new(),
         out_fns: Vec::new(),
         fn_queue: Vec::new(),
+        instance_count: 0,
+        halted: false,
+        depth_reported: false,
         errs: Vec::new(),
     };
 
