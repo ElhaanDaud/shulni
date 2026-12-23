@@ -119,6 +119,17 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");
     }
+    for url in [
+        "https://sharbh.dev/contain/",
+        "https://sharbh.dev/benchmarks/",
+        "https://sharbh.dev/docs/guides/proof/",
+        "https://sharbh.dev/docs/guides/diligence/",
+    ] {
+        assert!(
+            home_html.contains(url),
+            "index.html missing Sharbh funnel link {url}"
+        );
+    }
     assert!(
         home_html.contains("href=\"/brand/\">Brand</a>"),
         "top nav missing Brand link"
