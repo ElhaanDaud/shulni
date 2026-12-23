@@ -57,7 +57,7 @@ sn-base-crypto:
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
-// Synced 1:1 with crates/srx-sn/src/frontend.rs (:: paths and enum payload patterns land in t-v01-real-types / t-v02-modules).
+// Synced 1:1 with crates/srx-sn/src/frontend.rs (:: paths land in t-v02-modules).
 start: item*
 
 item: const_def | struct_def | enum_def | extern_fn_def | fn_def
@@ -91,8 +91,9 @@ type_expr: "[" type_expr ";" INT "]"
 type_list: type_expr ("," type_expr)* ","?
 
 block: "{" stmt* "}"
-stmt: let_stmt | assign_stmt | while_stmt | for_stmt | return_stmt | break_stmt | continue_stmt | expr_stmt
+stmt: let_stmt | index_assign_stmt | assign_stmt | while_stmt | for_stmt | return_stmt | break_stmt | continue_stmt | expr_stmt
 let_stmt: "let" IDENT (":" type_expr)? "=" expr ";"?
+index_assign_stmt: IDENT "[" expr "]" ASSIGN_OP expr ";"?
 assign_stmt: IDENT ("." IDENT)* ASSIGN_OP expr ";"?
 ASSIGN_OP: "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 while_stmt: "while" expr block
@@ -125,6 +126,7 @@ primary: if_expr
        | loop_expr
        | match_expr
        | call_expr
+       | array_lit
        | struct_lit
        | INT
        | STRING
@@ -133,6 +135,7 @@ primary: if_expr
        | "(" expr ")"
 
 call_expr: IDENT "(" arg_list? ")"
+array_lit: "[" (expr ";" INT | arg_list?) "]"
 arg_list: expr ("," expr)* ","?
 
 if_expr: "if" expr block ("else" (if_expr | block))?
@@ -140,7 +143,7 @@ loop_expr: "loop" block
 match_expr: "match" expr "{" match_arm_list? "}"
 match_arm_list: match_arm ("," match_arm)* ","?
 match_arm: pattern "=>" expr
-pattern: "_" | BOOL | INT | IDENT
+pattern: "_" | BOOL | INT | IDENT ("(" IDENT ")")?
 struct_lit: IDENT "{" field_init_list? "}"
 field_init_list: field_init ("," field_init)* ","?
 field_init: IDENT ":" expr

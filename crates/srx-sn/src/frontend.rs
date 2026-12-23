@@ -325,6 +325,13 @@ pub enum Stmt {
         value: Expr,
         span: Span,
     },
+    IndexAssign {
+        name: String,
+        index: Expr,
+        op: AssignOp,
+        value: Expr,
+        span: Span,
+    },
     While {
         cond: Expr,
         body: Vec<Stmt>,
@@ -342,6 +349,14 @@ pub enum Stmt {
         span: Span,
     },
     Expr(Expr),
+}
+
+/// Pattern arm inside a `match` expression.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatchArm {
+    pub pat: String,
+    pub binding: Option<String>,
+    pub expr: Expr,
 }
 
 /// Surface expression.
@@ -370,6 +385,12 @@ pub enum Expr {
     Index {
         target: Box<Expr>,
         index: Box<Expr>,
+        span: Span,
+    },
+    ArrayLit(Vec<Expr>, Span),
+    ArrayRepeat {
+        value: Box<Expr>,
+        len: usize,
         span: Span,
     },
     StructLit {
@@ -401,7 +422,7 @@ pub enum Expr {
     },
     Match {
         scrutinee: Box<Expr>,
-        arms: Vec<(String, Expr)>,
+        arms: Vec<MatchArm>,
         span: Span,
     },
 }
@@ -417,6 +438,8 @@ impl Expr {
             | Self::MethodCall { span: s, .. }
             | Self::Field { span: s, .. }
             | Self::Index { span: s, .. }
+            | Self::ArrayLit(_, s)
+            | Self::ArrayRepeat { span: s, .. }
             | Self::StructLit { span: s, .. }
             | Self::Bin { span: s, .. }
             | Self::Unary { span: s, .. }
@@ -959,6 +982,47 @@ impl<'a> Parser<'a> {
         Some((cursor, op))
     }
 
+    fn match_index_assign_prefix(&self) -> Option<AssignOp> {
+        let first = self.toks.get(self.pos)?;
+        let TokKind::Ident(name) = &first.kind else {
+            return None;
+        };
+        if matches!(
+            name.as_str(),
+            "let"
+                | "while"
+                | "for"
+                | "return"
+                | "if"
+                | "match"
+                | "loop"
+                | "break"
+                | "continue"
+                | "true"
+                | "false"
+        ) {
+            return None;
+        }
+        if !matches!(self.toks.get(self.pos + 1)?.kind, TokKind::LBracket) {
+            return None;
+        }
+        let mut cursor = self.pos + 2;
+        let mut depth = 1usize;
+        while cursor < self.toks.len() && depth > 0 {
+            match self.toks[cursor].kind {
+                TokKind::LBracket => depth += 1,
+                TokKind::RBracket => depth -= 1,
+                TokKind::Eof => return None,
+                _ => {}
+            }
+            cursor += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        Self::assign_op_of(&self.toks.get(cursor)?.kind)
+    }
+
     fn bump(&mut self) -> Tok {
         let tok = self.peek().clone();
         if self.pos < self.toks.len() {
@@ -1436,6 +1500,27 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
                 stmts.push(Stmt::Return { value, span });
+            } else if let Some(op) = self.match_index_assign_prefix() {
+                let (name, span) = self.expect_ident()?;
+                self.expect_tok(&TokKind::LBracket)?;
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                let idx_res = self.parse_expr(0);
+                self.allow_struct_lit = prev_allow;
+                let index = idx_res?;
+                self.expect_tok(&TokKind::RBracket)?;
+                self.bump();
+                let value = self.parse_expr(0)?;
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::IndexAssign {
+                    name,
+                    index,
+                    op,
+                    value,
+                    span,
+                });
             } else if let Some((op_idx, op)) = self.match_assign_prefix() {
                 let (name, span) = self.expect_ident()?;
                 let mut fields = Vec::new();
@@ -1617,6 +1702,64 @@ impl<'a> Parser<'a> {
         match tok.kind {
             TokKind::Int(n) => Ok(Expr::Int(n, tok.span)),
             TokKind::Str(s) => Ok(Expr::Str(s, tok.span)),
+            TokKind::LBracket => {
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = true;
+                if matches!(self.peek().kind, TokKind::RBracket) {
+                    self.bump();
+                    self.allow_struct_lit = prev_allow;
+                    return Ok(Expr::ArrayLit(Vec::new(), tok.span));
+                }
+                let first_res = self.parse_expr(0);
+                let first = match first_res {
+                    Ok(e) => e,
+                    Err(e) => {
+                        self.allow_struct_lit = prev_allow;
+                        return Err(e);
+                    }
+                };
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                    let len_tok = self.bump();
+                    self.allow_struct_lit = prev_allow;
+                    let len = match len_tok.kind {
+                        TokKind::Int(n) if n >= 0 => usize::try_from(n).unwrap_or(0),
+                        _ => {
+                            return Err(diag(
+                                "SYN_ARRAY_LEN",
+                                self.file,
+                                len_tok.span,
+                                "",
+                                "Expected non-negative integer array repeat length.",
+                                FixKind::Mechanical,
+                            ));
+                        }
+                    };
+                    self.expect_tok(&TokKind::RBracket)?;
+                    return Ok(Expr::ArrayRepeat {
+                        value: Box::new(first),
+                        len,
+                        span: tok.span,
+                    });
+                }
+                let mut elems = vec![first];
+                while matches!(self.peek().kind, TokKind::Comma) {
+                    self.bump();
+                    if matches!(self.peek().kind, TokKind::RBracket) {
+                        break;
+                    }
+                    match self.parse_expr(0) {
+                        Ok(e) => elems.push(e),
+                        Err(e) => {
+                            self.allow_struct_lit = prev_allow;
+                            return Err(e);
+                        }
+                    }
+                }
+                self.allow_struct_lit = prev_allow;
+                self.expect_tok(&TokKind::RBracket)?;
+                Ok(Expr::ArrayLit(elems, tok.span))
+            }
             TokKind::LParen => {
                 let prev_allow = self.allow_struct_lit;
                 self.allow_struct_lit = true;
@@ -1669,9 +1812,19 @@ impl<'a> Parser<'a> {
                 let mut arms = Vec::new();
                 while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
                     let pat_tok = self.bump();
-                    let pat = match pat_tok.kind {
-                        TokKind::Ident(s) => s,
-                        TokKind::Int(n) => n.to_string(),
+                    let (pat, binding) = match pat_tok.kind {
+                        TokKind::Ident(s) => {
+                            let bind = if matches!(self.peek().kind, TokKind::LParen) {
+                                self.bump();
+                                let (b, _) = self.expect_ident()?;
+                                self.expect_tok(&TokKind::RParen)?;
+                                Some(b)
+                            } else {
+                                None
+                            };
+                            (s, bind)
+                        }
+                        TokKind::Int(n) => (n.to_string(), None),
                         other => {
                             return Err(diag(
                                 "SYN_PATTERN",
@@ -1687,7 +1840,11 @@ impl<'a> Parser<'a> {
                     };
                     self.expect_tok(&TokKind::FatArrow)?;
                     let val = self.parse_expr(0)?;
-                    arms.push((pat, val));
+                    arms.push(MatchArm {
+                        pat,
+                        binding,
+                        expr: val,
+                    });
                     if !matches!(self.peek().kind, TokKind::Comma) {
                         break;
                     }
@@ -1919,6 +2076,22 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
                 fmt_expr(value, out, indent);
                 out.push('\n');
             }
+            Stmt::IndexAssign {
+                name,
+                index,
+                op,
+                value,
+                ..
+            } => {
+                out.push_str(name);
+                out.push('[');
+                fmt_expr(index, out, indent);
+                out.push_str("] ");
+                out.push_str(op.as_str());
+                out.push(' ');
+                fmt_expr(value, out, indent);
+                out.push('\n');
+            }
             Stmt::While { cond, body, .. } => {
                 out.push_str("while ");
                 fmt_expr(cond, out, indent);
@@ -2025,6 +2198,23 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             fmt_expr(index, out, indent);
             out.push(']');
         }
+        Expr::ArrayLit(elems, _) => {
+            out.push('[');
+            for (i, e) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                fmt_expr(e, out, indent);
+            }
+            out.push(']');
+        }
+        Expr::ArrayRepeat { value, len, .. } => {
+            out.push('[');
+            fmt_expr(value, out, indent);
+            out.push_str("; ");
+            out.push_str(&len.to_string());
+            out.push(']');
+        }
         Expr::StructLit { name, fields, .. } => {
             out.push_str(name);
             out.push_str(" { ");
@@ -2120,13 +2310,18 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             out.push_str("match ");
             fmt_expr(scrutinee, out, indent);
             out.push_str(" {\n");
-            for (pat, val) in arms {
+            for arm in arms {
                 for _ in 0..=indent {
                     out.push_str("    ");
                 }
-                out.push_str(pat);
+                out.push_str(&arm.pat);
+                if let Some(b) = &arm.binding {
+                    out.push('(');
+                    out.push_str(b);
+                    out.push(')');
+                }
                 out.push_str(" => ");
-                fmt_expr(val, out, indent + 1);
+                fmt_expr(&arm.expr, out, indent + 1);
                 out.push_str(",\n");
             }
             for _ in 0..indent {

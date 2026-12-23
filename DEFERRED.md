@@ -10,7 +10,7 @@ This register logs every live `v0.0.1` gap between Shulni specifications and cur
 
 | ID | Spec / Gate Ref | Target Version | Enforced By (When Closed) | Honest `v0.0.1` Status & Rationale |
 | :--- | :--- | :--- | :--- | :--- |
-| `SN-DEF-001` | `specs/sn.md` §3 | `v0.1.0` / `v0.2.0` | `t-v01-real-types`, `t-v02-generics` | `crates/srx-sn/src/ir.rs` currently lowers `Ty::Generic` and `Ty::Array` to `uint64_t` (`8 B`) and drops enum payloads. |
+| `SN-DEF-001` | `specs/sn.md` §3 | `v0.2.0` | `t-v02-generics` | `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` fixed arrays now lower with real C11 structs/unions (`t-v01-real-types`). Only user-defined parametric `Ty::Generic` types remain `uint64_t`-erased until `t-v02-generics`. |
 | `SN-DEF-002` | `specs/memory.md` | `v0.2.0` | `t-v02-borrows-handles` | Second-class non-storable `&`/`&mut` borrow escape checking and language-level `Handle<T>` syntax land in `v0.2.0`. |
 | `SN-DEF-003` | `specs/sn.md` §4 | `v0.1.0` | `t-v01-yield-hoisting` | `crates/srx-sn/src/c11.rs` emits a 1-step linear `switch (sn_frame.state)` stub with hardcoded `32 B` subframes instead of full basic-block suspension. |
 | `SN-DEF-005` | `specs/sn.md` §9–10 | `v0.2.0` | `t-v02-sn-stdlib` | `crates/sn-base` and `crates/sn-sys` are `#![no_std]` Rust crates today; `.sn`-native modules require `sn.toml` imports (`v0.2.0`). |

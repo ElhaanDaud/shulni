@@ -24,7 +24,7 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | Area | Live `v0.0.1` Status | Target Version |
 | :--- | :--- | :--- |
 | `frontend.rs` & `c11.rs` control flow | Supports `if`/`else if`, `loop`, `while`, `continue`, early `return`, bitwise ops, shift traps (`>= 64`). | Live (`v0.0.1`) |
-| `ir.rs` generics, arrays, tagged enums | `Ty::Generic` and `Ty::Array` currently lower to `uint64_t` (`8 B`); enum payloads dropped (`SN-DEF-001`). | `v0.1.0` / `v0.2.0` |
+| `ir.rs` generics, arrays, tagged enums | `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` lower with real C11 layouts (`t-v01-real-types`). User generics arrive in `v0.2.0` (`SN-DEF-001`). | `v0.1.0` done; `v0.2.0` generics |
 | `c11.rs` `Yield` state-machine hoisting | Currently emits a 1-step linear `switch (sn_frame.state)` stub; hardcoded `32 B` subframes (`SN-DEF-003`). | `v0.1.0` |
 | `guide.rs` `LLGUIDANCE_EBNF` | Synced 1:1 with `frontend.rs` (`t-v01-ebnf-sync` done; `::` paths staged with `t-v01-real-types` / `t-v02-modules`). | Live (`v0.0.1` -> `v0.1.0`) |
 | `sn-base` & `sn-sys` | Pure `#![no_std]` Rust crates today; `.sn`-native stdlib modules arrive in `v0.2.0` (`SN-DEF-005`). | `v0.2.0` |

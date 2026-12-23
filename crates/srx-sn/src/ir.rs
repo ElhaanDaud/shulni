@@ -108,6 +108,9 @@ pub enum IrTy {
     Str,
     Bytes,
     SecretHandle,
+    Option(Box<IrTy>),
+    Result(Box<IrTy>, Box<IrTy>),
+    Array(Box<IrTy>, usize),
     Named(String),
 }
 
@@ -133,10 +136,15 @@ impl IrTy {
                 other => Self::Named(other.to_owned()),
             },
             Ty::Generic(n, _) if n == "Secret" => Self::SecretHandle,
-            Ty::Generic(n, _) => Self::Named(n.clone()),
-            Ty::Array(inner, _) => {
-                Self::Named(format!("Arr_{}", Self::from_surface(inner).c_name()))
+            Ty::Generic(n, args) if n == "Option" && args.len() == 1 => {
+                Self::Option(Box::new(Self::from_surface(&args[0])))
             }
+            Ty::Generic(n, args) if n == "Result" && args.len() == 2 => Self::Result(
+                Box::new(Self::from_surface(&args[0])),
+                Box::new(Self::from_surface(&args[1])),
+            ),
+            Ty::Generic(n, _) => Self::Named(n.clone()),
+            Ty::Array(inner, len) => Self::Array(Box::new(Self::from_surface(inner)), *len),
         }
     }
 
@@ -155,7 +163,32 @@ impl IrTy {
             Self::F32 => "float",
             Self::F64 => "double",
             Self::Str | Self::Bytes => "srx_slice_t",
-            Self::Named(_) => "uint64_t",
+            Self::Option(_) | Self::Result(_, _) | Self::Array(_, _) | Self::Named(_) => "uint64_t",
+        }
+    }
+
+    /// Deterministic identifier-safe type mangling used for C typedefs and signature hashes.
+    pub fn mangle(&self) -> String {
+        match self {
+            Self::Unit => "unit".to_owned(),
+            Self::Bool => "bool".to_owned(),
+            Self::U8 => "u8".to_owned(),
+            Self::I8 => "i8".to_owned(),
+            Self::U16 => "u16".to_owned(),
+            Self::I16 => "i16".to_owned(),
+            Self::U32 => "u32".to_owned(),
+            Self::I32 => "i32".to_owned(),
+            Self::U64 => "u64".to_owned(),
+            Self::I64 => "i64".to_owned(),
+            Self::F32 => "f32".to_owned(),
+            Self::F64 => "f64".to_owned(),
+            Self::Str => "str".to_owned(),
+            Self::Bytes => "bytes".to_owned(),
+            Self::SecretHandle => "secret".to_owned(),
+            Self::Option(inner) => format!("opt_{}", inner.mangle()),
+            Self::Result(ok, err) => format!("res_{}_{}", ok.mangle(), err.mangle()),
+            Self::Array(inner, len) => format!("arr_{}_{len}", inner.mangle()),
+            Self::Named(n) => n.clone(),
         }
     }
 
@@ -167,12 +200,71 @@ impl IrTy {
             Self::U32 | Self::I32 | Self::F32 => 4,
             Self::U64 | Self::I64 | Self::F64 | Self::SecretHandle | Self::Named(_) => 8,
             Self::Str | Self::Bytes => 16,
+            Self::Option(_) | Self::Result(_, _) | Self::Array(_, _) => 8,
         }
     }
 
     pub fn align(&self) -> usize {
-        self.byte_size().clamp(1, 8)
+        match self {
+            Self::Str | Self::Bytes => 4,
+            _ => self.byte_size().clamp(1, 8),
+        }
     }
+
+    /// Computes exact ISO C11 `(size, align)` matching `c11.rs` typedef layouts.
+    pub fn layout_of(&self, type_layouts: &BTreeMap<String, (usize, usize)>) -> (usize, usize) {
+        match self {
+            Self::Named(n) => type_layouts
+                .get(n)
+                .copied()
+                .unwrap_or((self.byte_size(), self.align())),
+            Self::Array(inner, len) => {
+                if *len == 0 || matches!(inner.as_ref(), Self::Unit) {
+                    (1, 1)
+                } else {
+                    let (isz, ial) = inner.layout_of(type_layouts);
+                    let size = isz.saturating_mul(*len).max(1);
+                    (align_up(size, ial), ial)
+                }
+            }
+            Self::Option(inner) => {
+                if matches!(inner.as_ref(), Self::Unit) {
+                    (1, 1)
+                } else {
+                    let (isz, ial) = inner.layout_of(type_layouts);
+                    let off = align_up(1, ial);
+                    (align_up(off.saturating_add(isz), ial), ial)
+                }
+            }
+            Self::Result(ok, err) => {
+                let mut u_size = 0usize;
+                let mut u_align = 1usize;
+                if !matches!(ok.as_ref(), Self::Unit) {
+                    let (sz, al) = ok.layout_of(type_layouts);
+                    u_size = u_size.max(sz);
+                    u_align = u_align.max(al);
+                }
+                if !matches!(err.as_ref(), Self::Unit) {
+                    let (sz, al) = err.layout_of(type_layouts);
+                    u_size = u_size.max(sz);
+                    u_align = u_align.max(al);
+                }
+                if u_size == 0 {
+                    (1, 1)
+                } else {
+                    let off = align_up(1, u_align);
+                    (align_up(off.saturating_add(u_size), u_align), u_align)
+                }
+            }
+            other => (other.byte_size(), other.align()),
+        }
+    }
+}
+
+fn align_up(val: usize, align: usize) -> usize {
+    let a = align.max(1);
+    let rem = val % a;
+    if rem == 0 { val } else { val + (a - rem) }
 }
 
 /// SSA instruction (Wave 0 subset).
@@ -259,12 +351,23 @@ pub struct ExternIr {
     pub effects: EffectSet,
 }
 
-/// Lowered enum descriptor for C11 tag constant emission.
+/// Lowered enum variant descriptor (supports unit and payload variants).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumVariantIr {
+    pub name: String,
+    pub payload: Option<IrTy>,
+}
+
+/// Lowered enum descriptor for C11 tag enum or tagged-union struct emission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumIr {
     pub is_pub: bool,
     pub name: String,
-    pub variants: Vec<String>,
+    pub variants: Vec<EnumVariantIr>,
+    pub has_payloads: bool,
+    pub size: usize,
+    pub align: usize,
+    pub data_offset: usize,
 }
 
 /// Lowered module constant descriptor.
@@ -363,15 +466,30 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         });
     }
 
-    let enums: Vec<EnumIr> = module
-        .enums
-        .iter()
-        .map(|en| EnumIr {
-            is_pub: en.is_pub,
-            name: en.name.clone(),
-            variants: en.variants.iter().map(|v| v.name.clone()).collect(),
-        })
-        .collect();
+    let mut type_layouts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut enums = Vec::new();
+    // Payload-free enums keep 8-byte scalar layout for ABI backward compatibility.
+    for en in &module.enums {
+        if en.variants.iter().all(|v| v.payload.is_none()) {
+            type_layouts.insert(en.name.clone(), (8, 8));
+            enums.push(EnumIr {
+                is_pub: en.is_pub,
+                name: en.name.clone(),
+                variants: en
+                    .variants
+                    .iter()
+                    .map(|v| EnumVariantIr {
+                        name: v.name.clone(),
+                        payload: None,
+                    })
+                    .collect(),
+                has_payloads: false,
+                size: 8,
+                align: 8,
+                data_offset: 0,
+            });
+        }
+    }
 
     let consts: Vec<ConstIr> = module
         .consts
@@ -385,7 +503,6 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         .collect();
 
     let mut structs = Vec::new();
-    let mut struct_layouts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for s in &module.structs {
         let mut offset = 0usize;
         let mut max_align = 1usize;
@@ -405,18 +522,9 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                 ));
             }
             let ir_ty = IrTy::from_surface(&f.ty);
-            let (size, align) = match &ir_ty {
-                IrTy::Named(n) => struct_layouts
-                    .get(n)
-                    .copied()
-                    .unwrap_or((ir_ty.byte_size(), ir_ty.align())),
-                _ => (ir_ty.byte_size(), ir_ty.align()),
-            };
+            let (size, align) = ir_ty.layout_of(&type_layouts);
             max_align = max_align.max(align);
-            let rem = offset % align;
-            if rem != 0 {
-                offset += align - rem;
-            }
+            offset = align_up(offset, align);
             fields.push(StructFieldIr {
                 name: f.name.clone(),
                 ty: ir_ty,
@@ -424,18 +532,70 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
             });
             offset += size;
         }
-        let rem = offset % max_align;
-        if rem != 0 {
-            offset += max_align - rem;
-        }
+        offset = align_up(offset, max_align);
         let final_size = offset.max(1);
-        struct_layouts.insert(s.name.clone(), (final_size, max_align));
+        type_layouts.insert(s.name.clone(), (final_size, max_align));
         structs.push(StructIr {
             is_pub: s.is_pub,
             name: s.name.clone(),
             fields,
             size: final_size,
             align: max_align,
+        });
+    }
+
+    // Lower tagged enums (enums carrying at least one payload variant) after structs so struct payloads resolve cleanly.
+    for en in &module.enums {
+        if en.variants.iter().all(|v| v.payload.is_none()) {
+            continue;
+        }
+        let mut variants = Vec::new();
+        let mut u_size = 0usize;
+        let mut u_align = 1usize;
+        for v in &en.variants {
+            let payload_ir = v.payload.as_ref().map(|pty| {
+                if pty.contains_secret() {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        &module.file,
+                        en.span,
+                        &en.name,
+                        format!(
+                            "Enum '{}' variant '{}' stores Secret<T> plaintext directly.",
+                            en.name, v.name
+                        ),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+                let ir_ty = IrTy::from_surface(pty);
+                if !matches!(ir_ty, IrTy::Unit) {
+                    let (sz, al) = ir_ty.layout_of(&type_layouts);
+                    u_size = u_size.max(sz);
+                    u_align = u_align.max(al);
+                }
+                ir_ty
+            });
+            variants.push(EnumVariantIr {
+                name: v.name.clone(),
+                payload: payload_ir,
+            });
+        }
+        let struct_align = u_align.max(4);
+        let data_offset = align_up(4, u_align);
+        let size = if u_size == 0 {
+            4
+        } else {
+            align_up(data_offset.saturating_add(u_size), struct_align)
+        };
+        type_layouts.insert(en.name.clone(), (size, struct_align));
+        enums.push(EnumIr {
+            is_pub: en.is_pub,
+            name: en.name.clone(),
+            variants,
+            has_payloads: true,
+            size,
+            align: struct_align,
+            data_offset,
         });
     }
 
@@ -559,6 +719,52 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                             &f.name,
                             format!(
                                 "Reassigning or aliasing Secret<T> variable '{name}' is forbidden (SN-INV-01)."
+                            ),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
+                }
+                Stmt::IndexAssign {
+                    name,
+                    index,
+                    op: _,
+                    value,
+                    span,
+                } => {
+                    check_expr(
+                        index,
+                        &module.file,
+                        &f.name,
+                        &secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                    check_expr(
+                        value,
+                        &module.file,
+                        &f.name,
+                        &secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                    if secrets.contains(name) || expr_is_secret(value, &secrets) {
+                        errs.push(make_diag(
+                            "SN_INV_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            format!(
+                                "Indexing or assigning Secret<T> variable '{name}' is forbidden (SN-INV-01)."
                             ),
                             FixKind::PqcUnsafe,
                         ));
@@ -723,13 +929,13 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         }
 
         let sig_text = format!(
-            "{}:{:?}->{:?}:{}",
+            "{}:{:?}->{}:{}",
             f.name,
             params
                 .iter()
-                .map(|(_, t, _)| t.c_name())
+                .map(|(_, t, _)| t.mangle())
                 .collect::<Vec<_>>(),
-            IrTy::from_surface(&f.ret_ty).c_name(),
+            IrTy::from_surface(&f.ret_ty).mangle(),
             declared.0
         );
         let body_text = format!("{:?}", f.body);
@@ -915,6 +1121,52 @@ fn check_nested_stmts(
                         fn_name,
                         format!(
                             "Reassigning or aliasing Secret<T> variable '{name}' is forbidden (SN-INV-01)."
+                        ),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+            }
+            Stmt::IndexAssign {
+                name,
+                index,
+                op: _,
+                value,
+                span,
+            } => {
+                check_expr(
+                    index,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                check_expr(
+                    value,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                if secrets.contains(name) || expr_is_secret(value, secrets) {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Indexing or assigning Secret<T> variable '{name}' is forbidden (SN-INV-01)."
                         ),
                         FixKind::PqcUnsafe,
                     ));
@@ -1214,6 +1466,38 @@ fn check_expr(
                 errs,
             );
         }
+        Expr::ArrayLit(elems, _) => {
+            for e in elems {
+                check_expr(
+                    e,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => {
+            check_expr(
+                value,
+                file,
+                fn_name,
+                secrets,
+                active_locks,
+                extern_effects,
+                declared_map,
+                inferred,
+                callees,
+                subframe_unions,
+                errs,
+            );
+        }
         Expr::StructLit { fields, .. } => {
             for (_, v) in fields {
                 check_expr(
@@ -1398,9 +1682,9 @@ fn check_expr(
                 subframe_unions,
                 errs,
             );
-            for (_, v) in arms {
+            for arm in arms {
                 check_expr(
-                    v,
+                    &arm.expr,
                     file,
                     fn_name,
                     secrets,

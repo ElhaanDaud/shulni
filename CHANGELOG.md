@@ -10,6 +10,7 @@ All notable changes to Shulni are documented in this file. This project follows 
 
 ### Added
 
+* Implemented `t-v01-real-types`: real zero-erasure ISO C11 lowering for `Option<T>`, `Result<T, E>`, tagged enums with payloads (rejecting `Secret<T>` payloads under `SN-INV-01`), fixed arrays `[T; N]` (array/repeat literals, bounds-checked indexing, and element assignment), `match` payload bindings, and `?` propagation (`SN-DEF-001` narrowed to user-defined parametric generics in `t-v02-generics`).
 * Added `rust-toolchain.toml`, `rustfmt.toml`, `about.toml`, `.srx/allowed_signers`, and `.srx/ste-glossary.toml`.
 * Added `CHANGELOG.d/README.md`, `scripts/README.md`, and out-of-workspace `fuzz/` crate with five `libfuzzer-sys` targets (`lexer`, `parser`, `ir_check`, `cas_patch`, `c11_emit`).
 * Added `.github/workflows/{docs,miri,soak,release}.yml` for fast canon validation, nightly Miri, release soaking, and SSH-signed tag releases.

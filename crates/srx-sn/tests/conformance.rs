@@ -1831,6 +1831,254 @@ pub fn exercise(a: U64, b: U64, arr: [U64; 4], s: Pair) -> U64 ! {Alloc, Io} req
 }
 
 #[test]
+fn v01_real_types_option_result_tagged_enum_and_arrays_under_ubsan() -> Result<(), String> {
+    let raw_src = "\
+pub struct Pair {
+    hi: U32,
+    lo: U32,
+}
+
+pub struct ArrayHolder {
+    slots: [U32; 4],
+    tag: U8,
+}
+
+pub enum Packet {
+    Empty,
+    Byte(U8),
+    PairVal(Pair),
+}
+
+pub fn make_opt(present: Bool, v: U64) -> Option<U64> ! {} {
+    if present {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+pub fn opt_try_add(present: Bool, v: U64) -> Option<U64> ! {} {
+    let x = make_opt(present, v)?
+    Some(x + 10)
+}
+
+pub fn unwrap_opt_or(o: Option<U64>, fallback: U64) -> U64 ! {} {
+    match o {
+        Some(v) => v,
+        None => fallback,
+    }
+}
+
+pub fn make_res(ok_flag: Bool, v: U64, code: U32) -> Result<U64, U32> ! {} {
+    if ok_flag {
+        Ok(v)
+    } else {
+        Err(code)
+    }
+}
+
+pub fn res_try_mul(ok_flag: Bool, v: U64, code: U32) -> Result<U64, U32> ! {} {
+    let x = make_res(ok_flag, v, code)?
+    Ok(x * 3)
+}
+
+pub fn eval_res(r: Result<U64, U32>) -> U64 ! {} {
+    match r {
+        Ok(v) => v + 1,
+        Err(e) => e + 1000,
+    }
+}
+
+pub fn make_packet(kind: U64, b: U8, hi: U32, lo: U32) -> Packet ! {} {
+    if kind == 0 {
+        Empty
+    } else if kind == 1 {
+        Byte(b)
+    } else {
+        PairVal(Pair { hi: hi, lo: lo })
+    }
+}
+
+pub fn eval_packet(p: Packet) -> U64 ! {} {
+    match p {
+        Empty => 0,
+        Byte(b) => b + 10,
+        PairVal(pr) => pr.hi * 100 + pr.lo,
+    }
+}
+
+pub fn array_sum_and_mutate(idx: U64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[1] = 99
+    a[2] += 5
+    let r: [U64; 4] = [7; 4]
+    a[idx] + r[0] + r[3]
+}
+
+pub fn nested_opt_res(ok_flag: Bool, v: U64) -> U64 ! {} {
+    let inner: Result<U64, U32> = make_res(ok_flag, v, 9)
+    let outer: Option<Result<U64, U32>> = Some(inner)
+    match outer {
+        Some(res) => eval_res(res),
+        None => 0,
+    }
+}
+
+pub fn struct_array_sum(v: U32) -> U64 ! {} {
+    let h = ArrayHolder { slots: [v, v + 1, v + 2, v + 3], tag: 5 }
+    h.slots[0] + h.slots[3] + h.tag
+}
+";
+
+    let ast1 = parse_module("real_types.sn", raw_src).map_err(|e| format!("parse1: {e:?}"))?;
+    let formatted = format_module(&ast1);
+    let ast2 = parse_module("real_types.sn", &formatted).map_err(|e| format!("parse2: {e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+
+    let module = check_source("real_types.sn", &formatted).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "real_types").map_err(|e| format!("{e:?}"))?;
+
+    // Header must contain real typedefs, not uint64_t erasure.
+    assert!(
+        artifacts
+            .header_source
+            .contains("typedef struct srx_opt_u64")
+    );
+    assert!(
+        artifacts
+            .header_source
+            .contains("typedef struct srx_res_u64_u32")
+    );
+    assert!(
+        artifacts
+            .header_source
+            .contains("typedef struct srx_Packet")
+    );
+    assert!(
+        artifacts
+            .header_source
+            .contains("typedef struct srx_arr_u32_4")
+    );
+
+    // Negative SN_INV_01 check: enum variant payload storing Secret<T> must fail closed.
+    let bad_secret = "pub enum BadSecret { Leak(Secret<U64>) }\n";
+    let bad_res = check_source("bad_secret.sn", bad_secret);
+    assert!(
+        bad_res
+            .err()
+            .is_some_and(|errs| errs.iter().any(|d| d.code == "SN_INV_01")),
+        "expected SN_INV_01 for Secret<T> inside enum variant"
+    );
+
+    let driver_c = r#"
+#include "real_types.h"
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc > 1 && argv[1][0] == 'o') {
+        (void)sn_array_sum_and_mutate(4u);
+        return 0;
+    }
+    srx_opt_u64_t o1 = sn_opt_try_add(1u, 32u);
+    if (o1.is_some != 1u || o1.value != 42u) {
+        fprintf(stderr, "opt_try_add some mismatch\n");
+        return 1;
+    }
+    srx_opt_u64_t o0 = sn_opt_try_add(0u, 32u);
+    if (o0.is_some != 0u) {
+        fprintf(stderr, "opt_try_add none mismatch\n");
+        return 2;
+    }
+    if (sn_unwrap_opt_or(o1, 7u) != 42u || sn_unwrap_opt_or(o0, 7u) != 7u) {
+        fprintf(stderr, "unwrap_opt_or mismatch\n");
+        return 3;
+    }
+    srx_res_u64_u32_t r1 = sn_res_try_mul(1u, 11u, 9u);
+    if (r1.is_ok != 1u || r1.data.ok != 33u) {
+        fprintf(stderr, "res_try_mul ok mismatch\n");
+        return 4;
+    }
+    srx_res_u64_u32_t r0 = sn_res_try_mul(0u, 11u, 9u);
+    if (r0.is_ok != 0u || r0.data.err != 9u) {
+        fprintf(stderr, "res_try_mul err mismatch\n");
+        return 5;
+    }
+    if (sn_eval_res(r1) != 34u || sn_eval_res(r0) != 1009u) {
+        fprintf(stderr, "eval_res mismatch\n");
+        return 6;
+    }
+    if (sn_eval_packet(sn_make_packet(0u, 0u, 0u, 0u)) != 0u) {
+        fprintf(stderr, "packet empty mismatch\n");
+        return 7;
+    }
+    if (sn_eval_packet(sn_make_packet(1u, 5u, 0u, 0u)) != 15u) {
+        fprintf(stderr, "packet byte mismatch\n");
+        return 8;
+    }
+    if (sn_eval_packet(sn_make_packet(2u, 0u, 3u, 7u)) != 307u) {
+        fprintf(stderr, "packet pair mismatch\n");
+        return 9;
+    }
+    if (sn_array_sum_and_mutate(1u) != 113u || sn_array_sum_and_mutate(2u) != 49u) {
+        fprintf(stderr, "array_sum_and_mutate mismatch\n");
+        return 10;
+    }
+    if (sn_nested_opt_res(1u, 20u) != 21u || sn_nested_opt_res(0u, 20u) != 1009u) {
+        fprintf(stderr, "nested_opt_res mismatch\n");
+        return 11;
+    }
+    if (sn_struct_array_sum(10u) != 28u) {
+        fprintf(stderr, "struct_array_sum mismatch\n");
+        return 12;
+    }
+    return 0;
+}
+"#;
+
+    let dir = temp_dir("real-types-ubsan");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "real_types")?;
+    let driver_path = dir.join("driver.c");
+    fs::write(&driver_path, driver_c).map_err(|e| format!("write driver.c: {e}"))?;
+    let tc = C11Toolchain::detect();
+    let bin = dir.join(format!("real_types{}", std::env::consts::EXE_SUFFIX));
+    let c_path = out_dir.join("real_types.c");
+    tc.compile_and_link(
+        &dir,
+        &abi_dir,
+        &[&c_path, &driver_path],
+        &bin,
+        false,
+        false,
+        SanMode::Ubsan,
+    )?;
+
+    let ok_run = Command::new(&bin)
+        .output()
+        .map_err(|e| format!("run real_types: {e}"))?;
+    if !ok_run.status.success() {
+        let _ = fs::remove_dir_all(&dir);
+        return Err(format!(
+            "real_types failed (status {:?}): {}",
+            ok_run.status,
+            String::from_utf8_lossy(&ok_run.stderr)
+        ));
+    }
+
+    let oob_run = Command::new(&bin)
+        .arg("o")
+        .output()
+        .map_err(|e| format!("run real_types oob: {e}"))?;
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        !oob_run.status.success(),
+        "expected out-of-bounds array index a[4] to trap"
+    );
+    Ok(())
+}
+
+#[test]
 fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let parser_sn = manifest_dir.join("wave4/stage2/parser.sn");
