@@ -1,5 +1,7 @@
 //! Contract tests for pure `#![no_std]`, zero-alloc `sn-sys`.
 
+mod slhdsa_vec;
+
 use sn_base::{
     Aad, COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
     CryptoSuite, DomainTag, LeaseError, OID_MLDSA65_ED25519_SHA512, PQC_ENVELOPE_HEADER_BYTES,
@@ -13,10 +15,11 @@ use sn_sys::{
     ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ENTROPY_COMPLIANCE_LABEL,
     HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode, MAX_BYTES_PER_RESEED, MLDSA65_RND_BYTES,
     MLDSA65_SEED_BYTES, MLDSA65_SIG_BYTES, MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES,
-    MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError,
-    RepetitionCountTest, RingFull, SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES,
-    SHA512_DIGEST_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128, Shake256,
-    SiliconStepping, SpscRing, X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES,
+    MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, McuStaticVault, OID_SLHDSA_SHAKE_192S,
+    PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull, SHA3_256_DIGEST_BYTES,
+    SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SLHDSA_SHAKE_192S_PK_BYTES,
+    SLHDSA_SHAKE_192S_SIG_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128,
+    Shake256, SiliconStepping, SpscRing, X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES,
     chacha20_poly1305_open, chacha20_poly1305_seal, compsig_keypair_from_seed64,
     compsig_prehash_m_prime, compsig_sign_deterministic, compsig_verify, compsig_verify_with_oid,
     ed25519_public_key, ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20,
@@ -24,8 +27,9 @@ use sn_sys::{
     mldsa65_sign_deterministic, mldsa65_verify, mlkem768_decapsulate,
     mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, mlkem768_validate_ek,
     poly1305_mac, sha3_256_digest, sha3_512_digest, sha256_digest, sha512_digest, shake128_xof,
-    shake256_xof, x25519, x25519_basepoint, x25519_checked, xchacha20_poly1305_open,
-    xchacha20_poly1305_seal, xwing_combine,
+    shake256_xof, slhdsa_shake_192s_verify, slhdsa_shake_192s_verify_internal,
+    slhdsa_shake_192s_verify_with_oid, x25519, x25519_basepoint, x25519_checked,
+    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine,
 };
 
 #[test]
@@ -1719,4 +1723,131 @@ fn pqc_engine_trait_nine_verbs_and_ct_eq_on_mcu_static_vault() -> Result<(), Cry
         &seed32,
         McuStaticVault::export_compsig_vk,
     )
+}
+
+#[test]
+fn slhdsa_shake_192s_matches_openssl_fips205_oracle_and_pqc_engine_verify()
+-> Result<(), CryptoError> {
+    let pk = hex_decode::<SLHDSA_SHAKE_192S_PK_BYTES>(slhdsa_vec::SLHDSA_PK_HEX);
+    let sig = hex_decode::<SLHDSA_SHAKE_192S_SIG_BYTES>(slhdsa_vec::SLHDSA_SIG_CTX_HEX);
+    let msg = b"shulni-fips205-release-manifest";
+    let ctx = b"srx.firmware";
+    let domain = DomainTag::new("srx.firmware")?;
+
+    // Pure verify, OID-pinned verify, and internal M'-framed verify.
+    slhdsa_shake_192s_verify(&pk, msg, ctx, &sig)?;
+    slhdsa_shake_192s_verify_with_oid(OID_SLHDSA_SHAKE_192S, &pk, msg, ctx, &sig)?;
+
+    let mut m_prime = [0u8; 2 + 12 + 31];
+    m_prime[0] = 0x00;
+    m_prime[1] = ctx.len() as u8;
+    m_prime[2..14].copy_from_slice(ctx);
+    m_prime[14..].copy_from_slice(msg);
+    slhdsa_shake_192s_verify_internal(&pk, &m_prime, &sig)?;
+
+    // McuStaticVault helper and PqcEngine::verify dispatch.
+    let mut vault = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    vault.verify_slhdsa_192s(CryptoSuite::SlhDsaVerifyOnly, &pk, domain, msg, &sig)?;
+    vault.verify(CryptoSuite::SlhDsaVerifyOnly, &pk, domain, msg, &sig)?;
+
+    // Verify-only policy: keygen and sign remain forbidden.
+    assert_eq!(
+        vault
+            .keygen(CryptoSuite::SlhDsaVerifyOnly, TargetProfile::McuRp2350)
+            .err(),
+        Some(CryptoError::McuSuiteForbidden)
+    );
+    let (_, compsig_sk) = {
+        let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+        for (i, b) in samples.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(41).wrapping_add(9);
+        }
+        vault.entropy_mut().feed_raw_slice(&samples)?;
+        vault.keygen(CryptoSuite::MlDsa65Ed25519Sha512, TargetProfile::McuRp2350)?
+    };
+    let mut sig_out = [0u8; COMPSIG_SIG_BYTES];
+    assert_eq!(
+        vault.sign(
+            CryptoSuite::SlhDsaVerifyOnly,
+            &compsig_sk,
+            domain,
+            msg,
+            &mut sig_out
+        ),
+        Err(CryptoError::McuSuiteForbidden)
+    );
+
+    // Reject wrong context, wrong message, oversized context, and downgraded OIDs.
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, msg, b"other", &sig),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, b"tampered", ctx, &sig),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, msg, &[0u8; 256], &sig),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    for bad_oid in ["1.3.101.112", "2.16.840.1.101.3.4.3.26", ""] {
+        assert_eq!(
+            slhdsa_shake_192s_verify_with_oid(bad_oid, &pk, msg, ctx, &sig),
+            Err(CryptoError::DowngradeRejected)
+        );
+    }
+
+    // Reject wrong lengths, all-zero keys/signatures, and tampered R/FORS/HT bytes.
+    assert_eq!(
+        vault.verify(
+            CryptoSuite::SlhDsaVerifyOnly,
+            &pk[..SLHDSA_SHAKE_192S_PK_BYTES - 1],
+            domain,
+            msg,
+            &sig,
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        vault.verify(
+            CryptoSuite::SlhDsaVerifyOnly,
+            &pk,
+            domain,
+            msg,
+            &sig[..SLHDSA_SHAKE_192S_SIG_BYTES - 1],
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    let zero_pk = [0u8; SLHDSA_SHAKE_192S_PK_BYTES];
+    let zero_sig = [0u8; SLHDSA_SHAKE_192S_SIG_BYTES];
+    assert_eq!(
+        slhdsa_shake_192s_verify(&zero_pk, msg, ctx, &sig),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, msg, ctx, &zero_sig),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_r = sig;
+    bad_r[0] ^= 0x01;
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, msg, ctx, &bad_r),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_fors = sig;
+    bad_fors[24] ^= 0x01;
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, msg, ctx, &bad_fors),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_ht = sig;
+    bad_ht[SLHDSA_SHAKE_192S_SIG_BYTES - 1] ^= 0x01;
+    assert_eq!(
+        slhdsa_shake_192s_verify(&pk, msg, ctx, &bad_ht),
+        Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
 }

@@ -11,6 +11,7 @@ pub mod mldsa65;
 pub mod mlkem768;
 pub mod reactor;
 pub mod sha3;
+pub mod slhdsa;
 pub mod spsc;
 pub mod vault;
 pub mod x25519;
@@ -58,6 +59,11 @@ pub use sha3::{
     SHAKE128_RATE_BYTES, SHAKE256_RATE_BYTES, Sha3_256, Sha3_512, Shake128, Shake128Reader,
     Shake256, Shake256Reader, sha3_256_digest, sha3_512_digest, shake128_xof, shake256_xof,
     xwing_combine,
+};
+pub use slhdsa::{
+    OID_SLHDSA_SHAKE_192S, SLHDSA_MAX_CTX_BYTES, SLHDSA_SHAKE_192S_PK_BYTES,
+    SLHDSA_SHAKE_192S_SIG_BYTES, slhdsa_shake_192s_verify, slhdsa_shake_192s_verify_internal,
+    slhdsa_shake_192s_verify_with_oid,
 };
 pub use spsc::{RingFull, SpscRing};
 pub use vault::McuStaticVault;

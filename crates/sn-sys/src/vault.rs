@@ -29,6 +29,9 @@ use crate::mlkem768::{
     xwing_encapsulate_deterministic, xwing_keygen_deterministic,
 };
 use crate::sha3::{sha3_256_digest, xwing_combine};
+use crate::slhdsa::{
+    SLHDSA_SHAKE_192S_PK_BYTES, SLHDSA_SHAKE_192S_SIG_BYTES, slhdsa_shake_192s_verify,
+};
 use crate::x25519::{X25519_KEY_BYTES, x25519_basepoint, x25519_checked};
 
 const SLOT_SECRET_BYTES: usize = 32;
@@ -728,6 +731,22 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         zeroize_bytes(&mut seed);
         Ok(pk)
     }
+
+    /// Verifies a verify-only FIPS 205 `SLH-DSA-SHAKE-192s` signature (`ADR-0010`).
+    pub fn verify_slhdsa_192s(
+        &self,
+        suite: CryptoSuite,
+        vk: &[u8; SLHDSA_SHAKE_192S_PK_BYTES],
+        ctx: DomainTag<'_>,
+        msg: &[u8],
+        sig: &[u8; SLHDSA_SHAKE_192S_SIG_BYTES],
+    ) -> Result<(), CryptoError> {
+        validate_suite_for_profile(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::SlhDsaVerifyOnly) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        slhdsa_shake_192s_verify(vk, msg, ctx.as_str().as_bytes(), sig)
+    }
 }
 
 impl<const SLOTS: usize> PqcEngine for McuStaticVault<SLOTS> {
@@ -828,15 +847,25 @@ impl<const SLOTS: usize> PqcEngine for McuStaticVault<SLOTS> {
         sig: &[u8],
     ) -> Result<(), CryptoError> {
         validate_suite_for_profile(suite, self.profile)?;
-        if !matches!(suite, CryptoSuite::MlDsa65Ed25519Sha512) {
-            return Err(CryptoError::DowngradeRejected);
+        match suite {
+            CryptoSuite::MlDsa65Ed25519Sha512 => {
+                let vk_arr: &[u8; COMPSIG_VK_BYTES] =
+                    vk.try_into().map_err(|_| CryptoError::VerificationFailed)?;
+                let sig_arr: &[u8; COMPSIG_SIG_BYTES] = sig
+                    .try_into()
+                    .map_err(|_| CryptoError::VerificationFailed)?;
+                self.verify_compsig(suite, vk_arr, domain, msg, sig_arr)
+            }
+            CryptoSuite::SlhDsaVerifyOnly => {
+                let vk_arr: &[u8; SLHDSA_SHAKE_192S_PK_BYTES] =
+                    vk.try_into().map_err(|_| CryptoError::VerificationFailed)?;
+                let sig_arr: &[u8; SLHDSA_SHAKE_192S_SIG_BYTES] = sig
+                    .try_into()
+                    .map_err(|_| CryptoError::VerificationFailed)?;
+                self.verify_slhdsa_192s(suite, vk_arr, domain, msg, sig_arr)
+            }
+            _ => Err(CryptoError::DowngradeRejected),
         }
-        let vk_arr: &[u8; COMPSIG_VK_BYTES] =
-            vk.try_into().map_err(|_| CryptoError::VerificationFailed)?;
-        let sig_arr: &[u8; COMPSIG_SIG_BYTES] = sig
-            .try_into()
-            .map_err(|_| CryptoError::VerificationFailed)?;
-        self.verify_compsig(suite, vk_arr, domain, msg, sig_arr)
     }
 
     fn seal(

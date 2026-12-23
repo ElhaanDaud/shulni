@@ -59,7 +59,7 @@ helpers:
     - \"sha3: Sha3_256, Sha3_512, Shake128, Shake256, xwing_combine\"
     - \"reactor: CoreReactor<SLOTS>, BlockFfiPools, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
     - \"spsc: SpscRing<T, CAP>, RingFull\"
-    - \"tier1_excluded: aead, ed25519, mldsa65, mlkem768, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
+    - \"tier1_excluded: aead, ed25519, mldsa65, mlkem768, slhdsa, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
