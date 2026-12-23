@@ -7,6 +7,7 @@ pub mod aead;
 pub mod digest;
 pub mod ed25519;
 pub mod entropy;
+pub mod mldsa65;
 pub mod mlkem768;
 pub mod reactor;
 pub mod sha3;
@@ -32,6 +33,13 @@ pub use entropy::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, ConditionedEntropy, DEFAULT_APT_CUTOFF,
     DEFAULT_RCT_CUTOFF, ENTROPY_COMPLIANCE_LABEL, MAX_BYTES_PER_RESEED, RepetitionCountTest,
     STARTUP_HEALTH_SAMPLES, Sha256, SiliconStepping, sha256_digest,
+};
+pub use mldsa65::{
+    COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_SEED32_BYTES, COMPSIG_SIG_BYTES, COMPSIG_SIGN_RAND_BYTES,
+    COMPSIG_SK_BYTES, COMPSIG_VK_BYTES, MLDSA65_MAX_CTX_BYTES, MLDSA65_RND_BYTES,
+    MLDSA65_SEED_BYTES, MLDSA65_SIG_BYTES, MLDSA65_SK_BYTES, MLDSA65_VK_BYTES,
+    compsig_keypair_from_seed32, compsig_keypair_from_seed64, compsig_sign_deterministic,
+    compsig_verify, mldsa65_keygen_deterministic, mldsa65_sign_deterministic, mldsa65_verify,
 };
 pub use mlkem768::{
     MLKEM768_CT_BYTES, MLKEM768_DK_BYTES, MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES,

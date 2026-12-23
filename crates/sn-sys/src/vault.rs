@@ -20,6 +20,10 @@ use crate::ed25519::{
     ed25519_sign, ed25519_verify_compsig_leg,
 };
 use crate::entropy::{ConditionedEntropy, SiliconStepping};
+use crate::mldsa65::{
+    COMPSIG_SEED32_BYTES, COMPSIG_SIG_BYTES, COMPSIG_SIGN_RAND_BYTES, COMPSIG_VK_BYTES,
+    compsig_keypair_from_seed32, compsig_sign_deterministic, compsig_verify,
+};
 use crate::mlkem768::{
     XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, xwing_decapsulate,
     xwing_encapsulate_deterministic, xwing_keygen_deterministic,
@@ -38,6 +42,7 @@ enum SlotKind {
     KemDecapKey,
     SignKey,
     XWingSeed,
+    CompsigSeed,
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +278,63 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             return Err(CryptoError::DowngradeRejected);
         }
         ed25519_verify_compsig_leg(vk, ctx, r, msg, sig)
+    }
+
+    /// Generates a full hybrid `COMPSIG` (`ML-DSA-65` + `Ed25519`) keypair inside the vault.
+    pub fn generate_compsig_keypair(
+        &mut self,
+    ) -> Result<([u8; COMPSIG_VK_BYTES], Secret<SignKey>), CryptoError> {
+        let mut seed = [0u8; COMPSIG_SEED32_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        let (vk, mut sk) = compsig_keypair_from_seed32(&seed);
+        zeroize_bytes(&mut sk);
+        let res = self.alloc_slot(SlotKind::CompsigSeed, &seed);
+        zeroize_bytes(&mut seed);
+        res.map(|handle| (vk, handle))
+    }
+
+    /// Signs `msg` with context `ctx` using full hybrid `COMPSIG` stored in the vault.
+    pub fn sign_compsig(
+        &mut self,
+        suite: CryptoSuite,
+        sk: &Secret<SignKey>,
+        ctx: DomainTag<'_>,
+        msg: &[u8],
+    ) -> Result<[u8; COMPSIG_SIG_BYTES], CryptoError> {
+        self.check_compsig_suite(suite)?;
+        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::CompsigSeed)?;
+        let mut rand64 = [0u8; COMPSIG_SIGN_RAND_BYTES];
+        if let Err(err) = self.entropy.fill_conditioned_bytes(&mut rand64) {
+            zeroize_bytes(&mut seed);
+            return Err(err);
+        }
+        let (_, mut full_sk) = compsig_keypair_from_seed32(&seed);
+        zeroize_bytes(&mut seed);
+        let res = compsig_sign_deterministic(&full_sk, msg, ctx.as_str().as_bytes(), &rand64);
+        zeroize_bytes(&mut full_sk);
+        zeroize_bytes(&mut rand64);
+        res
+    }
+
+    /// Verifies a full hybrid `COMPSIG` signature (`r || mldsa_sig || ed_sig`).
+    pub fn verify_compsig(
+        &self,
+        suite: CryptoSuite,
+        vk: &[u8; COMPSIG_VK_BYTES],
+        ctx: DomainTag<'_>,
+        msg: &[u8],
+        sig: &[u8; COMPSIG_SIG_BYTES],
+    ) -> Result<(), CryptoError> {
+        validate_suite_for_profile(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::MlDsa65Ed25519Sha512) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        compsig_verify(vk, msg, ctx.as_str().as_bytes(), sig)
+    }
+
+    /// Revokes and zeroizes a full hybrid `COMPSIG` seed handle, advancing the slot generation.
+    pub fn revoke_compsig_key(&mut self, handle: Secret<SignKey>) -> Result<(), CryptoError> {
+        self.revoke_slot(handle.index(), handle.generation(), SlotKind::CompsigSeed)
     }
 
     /// Generates a full hybrid `X-Wing` (`ML-KEM-768` + `X25519`) keypair inside the vault.

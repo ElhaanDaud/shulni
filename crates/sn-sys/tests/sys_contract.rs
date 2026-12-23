@@ -7,17 +7,21 @@ use sn_base::{
     XWING_SS_M_BYTES, XWING_SS_X_BYTES,
 };
 use sn_sys::{
-    APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind, ConditionedEntropy,
-    CoreReactor, ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES,
-    ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode, MAX_BYTES_PER_RESEED,
-    MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES,
-    McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull,
-    SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
-    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128, Shake256, SiliconStepping, SpscRing,
-    X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES, chacha20_poly1305_open,
-    chacha20_poly1305_seal, compsig_prehash_m_prime, ed25519_public_key, ed25519_sign,
-    ed25519_verify, ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand, hkdf_sha256_extract,
-    hmac_sha256, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
+    APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind,
+    COMPSIG_KEYGEN_SEED_BYTES, COMPSIG_SIG_BYTES, COMPSIG_SIGN_RAND_BYTES, COMPSIG_SK_BYTES,
+    COMPSIG_VK_BYTES, ConditionedEntropy, CoreReactor, ED25519_PUBLIC_KEY_BYTES,
+    ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ENTROPY_COMPLIANCE_LABEL,
+    HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode, MAX_BYTES_PER_RESEED, MLDSA65_RND_BYTES,
+    MLDSA65_SEED_BYTES, MLDSA65_SIG_BYTES, MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES,
+    MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError,
+    RepetitionCountTest, RingFull, SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES,
+    SHA512_DIGEST_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128, Shake256,
+    SiliconStepping, SpscRing, X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES,
+    chacha20_poly1305_open, chacha20_poly1305_seal, compsig_keypair_from_seed64,
+    compsig_prehash_m_prime, compsig_sign_deterministic, compsig_verify, ed25519_public_key,
+    ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand,
+    hkdf_sha256_extract, hmac_sha256, mldsa65_keygen_deterministic, mldsa65_sign_deterministic,
+    mldsa65_verify, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
     mlkem768_keygen_deterministic, mlkem768_validate_ek, poly1305_mac, sha3_256_digest,
     sha3_512_digest, sha256_digest, sha512_digest, shake128_xof, shake256_xof, x25519,
     x25519_basepoint, x25519_checked, xchacha20_poly1305_open, xchacha20_poly1305_seal,
@@ -1242,6 +1246,236 @@ fn full_xwing_mlkem768_x25519_vault_to_xchacha_envelope_end_to_end() -> Result<(
     assert_eq!(
         bob.xwing_decapsulate(&stale, &ct).err(),
         Some(CryptoError::InvalidHandle)
+    );
+    Ok(())
+}
+
+#[test]
+fn mldsa65_matches_nist_acvp_keygen_and_sign_verify() -> Result<(), CryptoError> {
+    // Official NIST ACVP FIPS 204 ML-DSA-65 KeyGen tc_id 26 & 27.
+    let seed26 = hex_decode::<MLDSA65_SEED_BYTES>(
+        "89fa68c4fb91ef4b99881feec9c101b9b58387d20ac49067fcd0948ee63abdf7",
+    );
+    let (vk26, sk26) = mldsa65_keygen_deterministic(&seed26);
+    assert_eq!(
+        sha3_256_digest(&vk26),
+        hex_decode::<SHA3_256_DIGEST_BYTES>(
+            "d353e49a2d72452586aa17f6fb6d1679ba77baf1d8dd7664f619725674f97bb2"
+        )
+    );
+    assert_eq!(
+        sha3_256_digest(&sk26),
+        hex_decode::<SHA3_256_DIGEST_BYTES>(
+            "01b0c5a73f46a76a7e0a606647804ed74d7a89c2f75b50c328a5b45a5c5136a1"
+        )
+    );
+
+    let seed27 = hex_decode::<MLDSA65_SEED_BYTES>(
+        "27ccee12fe2bd8bb77367ecd5c81f479c095a190508fb17df51d0b1cb5454772",
+    );
+    let (vk27, sk27) = mldsa65_keygen_deterministic(&seed27);
+    assert_eq!(
+        sha3_256_digest(&vk27),
+        hex_decode::<SHA3_256_DIGEST_BYTES>(
+            "cf1bc0af78b394dac4856d026e824e7fb72dfb0464073b858b66456e34edd5c5"
+        )
+    );
+    assert_eq!(
+        sha3_256_digest(&sk27),
+        hex_decode::<SHA3_256_DIGEST_BYTES>(
+            "e0b47c3f90d4c4d99c9073412923e26a630ba09fa1b8a1b48c9eea3a91544b13"
+        )
+    );
+
+    // Deterministic (rnd = 0, kappa = 20) and hedged (rnd = 0..32, kappa = 10) FIPS 204 signing.
+    let msg = b"shulni-fips204";
+    let ctx = b"srx-acvp";
+    let rnd_zero = [0u8; MLDSA65_RND_BYTES];
+    let sig_det = mldsa65_sign_deterministic(&sk26, msg, ctx, &rnd_zero)?;
+    assert_eq!(sig_det.len(), MLDSA65_SIG_BYTES);
+    assert_eq!(
+        sha3_256_digest(&sig_det),
+        hex_decode::<SHA3_256_DIGEST_BYTES>(
+            "1a8acbed5508ba7865e2a98def72c781e202199466077628c9a4ecb12f9e6cd4"
+        )
+    );
+    mldsa65_verify(&vk26, msg, ctx, &sig_det)?;
+
+    let mut rnd_hedged = [0u8; MLDSA65_RND_BYTES];
+    for (i, b) in rnd_hedged.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let sig_hdg = mldsa65_sign_deterministic(&sk26, msg, ctx, &rnd_hedged)?;
+    assert_eq!(
+        sha3_256_digest(&sig_hdg),
+        hex_decode::<SHA3_256_DIGEST_BYTES>(
+            "1e8c1edb9ab870603eeb13cc45bc0f7f6b78f04801a5b54ba4247cb8ddf7d515"
+        )
+    );
+    mldsa65_verify(&vk26, msg, ctx, &sig_hdg)?;
+
+    // Reject wrong message, wrong context, oversized context, and tampered signature parts.
+    assert_eq!(
+        mldsa65_verify(&vk26, b"tampered", ctx, &sig_det),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        mldsa65_verify(&vk26, msg, b"other", &sig_det),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        mldsa65_sign_deterministic(&sk26, msg, &[0u8; 256], &rnd_zero),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    assert_eq!(
+        mldsa65_verify(&vk26, msg, &[0u8; 256], &sig_det),
+        Err(CryptoError::InvalidDomainTag)
+    );
+
+    let mut bad_c = sig_det;
+    bad_c[0] ^= 0x01;
+    assert_eq!(
+        mldsa65_verify(&vk26, msg, ctx, &bad_c),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_z = sig_det;
+    bad_z[48] ^= 0x01;
+    assert_eq!(
+        mldsa65_verify(&vk26, msg, ctx, &bad_z),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Non-canonical hint encoding: trailing nonzero byte after last used index.
+    let hint_off = 48 + 5 * 640;
+    let mut bad_hint_pad = sig_det;
+    bad_hint_pad[hint_off + 54] = 1;
+    assert_eq!(
+        mldsa65_verify(&vk26, msg, ctx, &bad_hint_pad),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Non-canonical hint encoding: non-monotonic indices in row 0.
+    let mut bad_hint_order = sig_det;
+    bad_hint_order[hint_off] = 10;
+    bad_hint_order[hint_off + 1] = 5;
+    bad_hint_order[hint_off + 55] = 2;
+    for r in 1..6 {
+        bad_hint_order[hint_off + 55 + r] = 2;
+    }
+    for j in 2..55 {
+        bad_hint_order[hint_off + j] = 0;
+    }
+    assert_eq!(
+        mldsa65_verify(&vk26, msg, ctx, &bad_hint_order),
+        Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}
+
+#[test]
+fn full_compsig_mldsa65_ed25519_and_vault_end_to_end() -> Result<(), CryptoError> {
+    let mut seed64 = [0u8; COMPSIG_KEYGEN_SEED_BYTES];
+    for (i, b) in seed64.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(11).wrapping_add(3);
+    }
+    let mut rand64 = [0u8; COMPSIG_SIGN_RAND_BYTES];
+    for (i, b) in rand64.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(7).wrapping_add(19);
+    }
+    let (vk, sk) = compsig_keypair_from_seed64(&seed64);
+    assert_eq!(vk.len(), COMPSIG_VK_BYTES);
+    assert_eq!(sk.len(), COMPSIG_SK_BYTES);
+
+    let msg = b"hybrid-compsig-mldsa65-ed25519-sha512";
+    let ctx = b"srx-compsig-v1";
+    let sig = compsig_sign_deterministic(&sk, msg, ctx, &rand64)?;
+    assert_eq!(sig.len(), COMPSIG_SIG_BYTES);
+    compsig_verify(&vk, msg, ctx, &sig)?;
+
+    // Tampering r, the ML-DSA-65 leg, or the Ed25519 leg fails closed.
+    let mut bad_r = sig;
+    bad_r[0] ^= 0x01;
+    assert_eq!(
+        compsig_verify(&vk, msg, ctx, &bad_r),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_mldsa = sig;
+    bad_mldsa[COMPSIG_RAND_BYTES + 10] ^= 0x01;
+    assert_eq!(
+        compsig_verify(&vk, msg, ctx, &bad_mldsa),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_ed = sig;
+    bad_ed[COMPSIG_SIG_BYTES - 1] ^= 0x01;
+    assert_eq!(
+        compsig_verify(&vk, msg, ctx, &bad_ed),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    assert_eq!(
+        compsig_verify(&vk, msg, b"wrong-ctx", &sig),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // All-zero keys and signatures fail closed.
+    let zero_sk = [0u8; COMPSIG_SK_BYTES];
+    let zero_vk = [0u8; COMPSIG_VK_BYTES];
+    let zero_sig = [0u8; COMPSIG_SIG_BYTES];
+    assert_eq!(
+        compsig_sign_deterministic(&zero_sk, msg, ctx, &rand64),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        compsig_verify(&zero_vk, msg, ctx, &sig),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        compsig_verify(&vk, msg, ctx, &zero_sig),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // End-to-end McuStaticVault full hybrid COMPSIG lifecycle.
+    let mut vault = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+    for (i, b) in samples.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(31).wrapping_add(13);
+    }
+    vault.entropy_mut().feed_raw_slice(&samples)?;
+
+    let (v_vk, v_sk) = vault.generate_compsig_keypair()?;
+    let (_ed_vk, ed_sk) = vault.generate_ed25519_keypair()?;
+    let tag = DomainTag::new("srx.release")?;
+    let v_sig = vault.sign_compsig(CryptoSuite::MlDsa65Ed25519Sha512, &v_sk, tag, msg)?;
+    vault.verify_compsig(CryptoSuite::MlDsa65Ed25519Sha512, &v_vk, tag, msg, &v_sig)?;
+
+    // SLH-DSA verify-only policy rejects signing.
+    assert_eq!(
+        vault.sign_compsig(CryptoSuite::SlhDsaVerifyOnly, &v_sk, tag, msg),
+        Err(CryptoError::McuSuiteForbidden)
+    );
+
+    // Cross-handle isolation: CompsigSeed vs pure Ed25519 SignKey.
+    assert_eq!(
+        vault.sign_compsig(CryptoSuite::MlDsa65Ed25519Sha512, &ed_sk, tag, msg),
+        Err(CryptoError::InvalidHandle)
+    );
+    assert_eq!(
+        vault.sign_ed25519(&v_sk, msg),
+        Err(CryptoError::InvalidHandle)
+    );
+
+    // Revocation bumps generation and invalidates stale handle.
+    let old_idx = v_sk.index();
+    let old_gen = v_sk.generation();
+    vault.revoke_compsig_key(v_sk)?;
+    let stale: Secret<_> =
+        Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
+    assert_eq!(
+        vault.sign_compsig(CryptoSuite::MlDsa65Ed25519Sha512, &stale, tag, msg),
+        Err(CryptoError::InvalidHandle)
     );
     Ok(())
 }

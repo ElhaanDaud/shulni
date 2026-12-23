@@ -5427,7 +5427,7 @@ fn cp3_guide_single_source_and_crate_export_parity() -> Result<(), String> {
     let sys_mods = parse_pub_mods("../sn-sys/src/lib.rs")?;
     assert!(!base_mods.is_empty() && !sys_mods.is_empty());
 
-    let excluded = ["aead", "ed25519", "mlkem768", "vault", "x25519"];
+    let excluded = ["aead", "ed25519", "mldsa65", "mlkem768", "vault", "x25519"];
     for m in base_mods.into_iter().chain(sys_mods) {
         if excluded.contains(&m.as_str()) {
             assert!(
