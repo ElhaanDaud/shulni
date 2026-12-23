@@ -1435,7 +1435,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
         (
             "social-preview.png",
             "GitHub Social Preview",
-            "gallery-img--wide",
+            "gallery-img--banner",
         ),
     ] {
         let url = resolver.asset(&format!("brand/{file}"));
