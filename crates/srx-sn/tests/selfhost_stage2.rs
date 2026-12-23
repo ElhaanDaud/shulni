@@ -154,6 +154,7 @@ fn selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity() -> Re
 
         let driver = out_dir.join("driver.c");
         let driver_src = r#"
+#define _CRT_SECURE_NO_WARNINGS 1
 #include "stage2_core.h"
 #include <stdio.h>
 #include <stdlib.h>
