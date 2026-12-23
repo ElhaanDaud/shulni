@@ -32,6 +32,9 @@ fn print_usage() {
     println!(
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );
+    println!(
+        "  release <subcmd>        Build, smoke-test, assemble, and verify Shulni release bundles"
+    );
     println!("  sn-diff [flags]         Run stateless host C11 + UBSan differential equivalence");
     println!(
         "  g2 [flags]              Run pure-Rust G2 local-LLM benchmark and BPE checks via Ollama"
@@ -81,6 +84,7 @@ fn run() -> Result<(), String> {
             Some("check") => sn_xtask::site::check(&root),
             other => Err(format!("Unknown site subcommand: {other:?}")),
         },
+        "release" => sn_xtask::release::run(&root, &args[1..]),
         "sn-diff" => sn_xtask::sn_diff::run(&root, &args[1..]),
         "g2" => sn_xtask::g2::run(&root, &args[1..]),
         "install-hooks" => sn_xtask::hook::install_hooks(&root),
