@@ -3,6 +3,9 @@ use std::process::ExitCode;
 fn print_usage() {
     println!("Usage: cargo xtask <command> [args]");
     println!(
+        "  docs sync               Regenerate synced blocks from brand/messaging.yaml and Cargo.toml"
+    );
+    println!(
         "  docs check [--strict]   Validate headers, links, ASD-STE100 rules, Mermaid, dossiers, and versions"
     );
     println!(
@@ -45,6 +48,7 @@ fn run() -> Result<(), String> {
     let root = sn_xtask::detect_repo_root()?;
     match cmd {
         "docs" => match args.get(1).map(String::as_str) {
+            Some("sync") => sn_xtask::docs::sync(&root),
             Some("check") => {
                 let strict = args.iter().skip(2).any(|a| a == "--strict");
                 sn_xtask::docs::check_with_options(&root, strict)

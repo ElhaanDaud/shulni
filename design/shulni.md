@@ -91,7 +91,7 @@ Audited Rust `Foundation` crates remain behind **coarse-grained handle-batched `
 | `crates/sn-sys` | Member | `#![no_std]`, zero-alloc | `RCT`/`APT` entropy monitor, tickless `CoreReactor`, `BlockFfiPools`, `SpscRing`. |
 | `crates/srx-sn` | Member | Pure Rust `std` | `Stage 1` bootstrap compiler (`fmt`, `check`, `emit-c11`, `cas-*`, `map-trap`, `graph`, `budget`, `fix-plan`). |
 | `crates/sn-xtask` | Excluded | Pure Rust `std`, zero deps | `docs/plan/agents/gates/site check`, `plan sync`, `agents render`, `install-hooks`. |
-| `crates/sn-site` | Excluded | Pure Rust | Static generator for `shulni.sharbh.dev` and `gh-pages` mirror. |
+| `crates/sn-site` | Excluded | Pure Rust | Static generator for `shulni.dev` and `gh-pages` mirror. |
 | `crates/sn-arcade` & `sn-arcade-sys` | Excluded | Rust / `wasm32` | Procedural 3D WebGL2 arcade (`EFFECT: BREAKER`) per [arcade.md](./arcade.md). |
 
 ## 9. Critical User Journeys (CUJs)

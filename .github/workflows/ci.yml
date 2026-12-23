@@ -213,7 +213,7 @@ jobs:
           cp crates/sn-arcade-sys/target/wasm32-unknown-unknown/release/sn_arcade_sys.wasm target/arcade/sn_arcade.wasm
           cargo run --release --manifest-path crates/sn-arcade/Cargo.toml --bin sn-arcade-boot -- --out target/arcade/boot.js
 
-      - name: Build Shulni website (shulni.sharbh.dev)
+      - name: Build Shulni website (shulni.dev)
         env:
           SRX_GIT_SHA: ${{ github.sha }}
         run: |
@@ -221,7 +221,7 @@ jobs:
             --target website \
             --repo . \
             --out dist/website \
-            --origin https://shulni.sharbh.dev \
+            --origin https://shulni.dev \
             --base-path / \
             --arcade-dir target/arcade
 
@@ -255,7 +255,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: website
-      url: https://shulni.sharbh.dev/
+      url: https://shulni.dev/
     permissions:
       contents: read
     steps:
@@ -281,11 +281,11 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID; skipping live Cloudflare Pages deploy to shulni.sharbh.dev."
+            echo "::warning::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID; skipping live Cloudflare Pages deploy to shulni.dev."
             {
               echo "### Cloudflare Pages deploy skipped"
               echo ""
-              echo "Configure \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as \`SharbhDev\` organization secrets to enable automated deploys to https://shulni.sharbh.dev/."
+              echo "Configure \`CLOUDFLARE_API_TOKEN\` and \`CLOUDFLARE_ACCOUNT_ID\` as \`SharbhDev\` organization secrets to enable automated deploys to https://shulni.dev/."
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -302,11 +302,11 @@ jobs:
             --branch main \
             --commit-hash "${GITHUB_SHA}"
 
-      - name: Verify deployed shulni.sharbh.dev git_sha, routes, and CSP headers
+      - name: Verify deployed shulni.dev git_sha, routes, redirects, and CSP headers
         if: steps.cf.outputs.configured == 'true'
         run: |
           set -euo pipefail
-          base="https://shulni.sharbh.dev"
+          base="https://shulni.dev"
           matched=false
           for attempt in $(seq 1 18); do
             manifest=$(curl -fsSL -H "Cache-Control: no-cache" --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json?t=${GITHUB_SHA}-${attempt}")
@@ -348,6 +348,12 @@ jobs:
               echo "ERROR: Cloudflare email obfuscation leaked into ${route}"
               exit 1
             fi
+          done
+          for alias in "https://www.shulni.dev" "https://shulni.com" "https://www.shulni.com" "https://shulni.sharbh.dev"; do
+            resp=$(curl -sSI --max-time 15 --retry 3 --retry-delay 2 "${alias}/learn/?q=1")
+            echo "$resp" | head -n 1 | grep -q "301"
+            echo "$resp" | grep -iq "^location: https://shulni\.dev/learn/?q=1"
+            echo "Verified 301 ${alias}/learn/?q=1 -> https://shulni.dev/learn/?q=1"
           done
 
   build-pages:

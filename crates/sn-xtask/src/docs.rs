@@ -68,6 +68,85 @@ const BANNED_CONTRACTIONS: &[&str] = &[
     "shouldn't",
 ];
 
+const BANNED_DRIFT_PHRASES: &[(&str, &str)] = &[
+    (
+        "Pure-Rust display IR",
+        "Prangri targets Shulni (.sn) exclusively per ADR-0003.",
+    ),
+    (
+        "pure-Rust GPU GUI toolkit",
+        "Prangri targets Shulni (.sn) exclusively per ADR-0003.",
+    ),
+    (
+        "pure-Rust GPU and low-memory",
+        "Prangri targets Shulni (.sn) exclusively per ADR-0003.",
+    ),
+];
+
+const BANNED_LICENSE_DRIFT_APACHE: &[&str] = &["License-MIT", "MIT License", "clean-room `MIT`"];
+
+const SYNC_TARGETS: &[&str] = &["README.md", "design/gtm.md"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessagingConfig {
+    pub canonical_url: String,
+    pub title: String,
+    pub meta_description: String,
+    pub github_description: String,
+    pub hero_eyebrow: String,
+    pub hero_h1: String,
+    pub hero_lead: String,
+    pub maturity: String,
+    pub nav_maturity: String,
+    pub backends: String,
+    pub trinity_sharbh: String,
+    pub trinity_shulni: String,
+    pub trinity_prangri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceCrateInfo {
+    pub name: String,
+    pub rel_path: String,
+    pub no_std: bool,
+    pub license: String,
+    pub description: String,
+}
+
+pub fn sync(repo_root: &Path) -> Result<(), String> {
+    let version = read_version(repo_root)?;
+    let messaging = load_messaging(repo_root)?;
+    let (ws_license, crates) = load_workspace_crates(repo_root)?;
+    let license_summary = format_license_summary(&ws_license, &crates);
+
+    let mut updated = 0usize;
+    for rel in SYNC_TARGETS {
+        let path = repo_root.join(rel);
+        if !path.is_file() {
+            continue;
+        }
+        let current =
+            fs::read_to_string(&path).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        let next = apply_sync_blocks(
+            &current,
+            &version,
+            &messaging,
+            &ws_license,
+            &license_summary,
+            &crates,
+        )?;
+        if next != current {
+            fs::write(&path, next).map_err(|e| format!("Failed writing '{rel}': {e}"))?;
+            updated += 1;
+        }
+    }
+    println!(
+        "OK: docs sync completed ({updated} file(s) updated, {} workspace crates, VERSION={version}).",
+        crates.len()
+    );
+    Ok(())
+}
+
 pub fn check(repo_root: &Path) -> Result<(), String> {
     check_with_options(repo_root, false)
 }
@@ -80,6 +159,7 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
     check_root_configs(repo_root, &mut errors);
     check_no_shell_scripts(repo_root, &mut errors)?;
     check_research_artifacts(repo_root, &mut errors);
+    check_messaging_and_drift(repo_root, &version, &mut errors)?;
 
     let mut files = Vec::new();
     for rel in ROOT_DOCS {
@@ -517,5 +597,439 @@ pub fn validate_dossier_frameworks(
         if !content.contains(heading) {
             errors.push(format!("{rel}: missing required framework '{heading}'."));
         }
+    }
+}
+
+fn unquote_yaml_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, String> {
+    let mut top = std::collections::BTreeMap::new();
+    let mut trinity = std::collections::BTreeMap::new();
+    let mut in_trinity = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            if trimmed == "trinity:" {
+                in_trinity = true;
+                continue;
+            }
+            in_trinity = false;
+            if let Some((k, v)) = trimmed.split_once(':') {
+                top.insert(k.trim().to_owned(), unquote_yaml_value(v));
+            }
+        } else if in_trinity && let Some((k, v)) = trimmed.split_once(':') {
+            trinity.insert(k.trim().to_owned(), unquote_yaml_value(v));
+        }
+    }
+
+    let req = |map: &std::collections::BTreeMap<String, String>, key: &str| {
+        map.get(key)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .ok_or_else(|| format!("brand/messaging.yaml missing required key '{key}'."))
+    };
+
+    Ok(MessagingConfig {
+        canonical_url: req(&top, "canonical_url")?,
+        title: req(&top, "title")?,
+        meta_description: req(&top, "meta_description")?,
+        github_description: req(&top, "github_description")?,
+        hero_eyebrow: req(&top, "hero_eyebrow")?,
+        hero_h1: req(&top, "hero_h1")?,
+        hero_lead: req(&top, "hero_lead")?,
+        maturity: req(&top, "maturity")?,
+        nav_maturity: req(&top, "nav_maturity")?,
+        backends: req(&top, "backends")?,
+        trinity_sharbh: req(&trinity, "sharbh")?,
+        trinity_shulni: req(&trinity, "shulni")?,
+        trinity_prangri: req(&trinity, "prangri")?,
+    })
+}
+
+pub fn load_messaging(repo_root: &Path) -> Result<MessagingConfig, String> {
+    let path = repo_root.join("brand/messaging.yaml");
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+    parse_messaging_yaml(&raw)
+}
+
+pub fn load_workspace_crates(
+    repo_root: &Path,
+) -> Result<(String, Vec<WorkspaceCrateInfo>), String> {
+    let root_text = fs::read_to_string(repo_root.join("Cargo.toml"))
+        .map_err(|e| format!("Failed reading Cargo.toml: {e}"))?;
+    let mut section = String::new();
+    let mut in_members = false;
+    let mut members: Vec<String> = Vec::new();
+    let mut ws_license = String::new();
+
+    for line in root_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            section = sec.trim().to_owned();
+            in_members = false;
+            continue;
+        }
+        if section == "workspace" && trimmed.starts_with("members") && trimmed.contains('[') {
+            in_members = !trimmed.contains(']');
+            extract_quoted_strings(trimmed, &mut members);
+            continue;
+        }
+        if in_members {
+            extract_quoted_strings(trimmed, &mut members);
+            if trimmed.contains(']') {
+                in_members = false;
+            }
+            continue;
+        }
+        if section == "workspace.package"
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "license"
+        {
+            ws_license = unquote_yaml_value(v);
+        }
+    }
+    if ws_license.is_empty() {
+        return Err("Cargo.toml missing [workspace.package].license.".to_owned());
+    }
+
+    let mut crates = Vec::new();
+    for rel in members {
+        let cargo_path = repo_root.join(&rel).join("Cargo.toml");
+        if !cargo_path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&cargo_path)
+            .map_err(|e| format!("Failed reading '{rel}/Cargo.toml': {e}"))?;
+        let mut pkg_sec = String::new();
+        let mut name = String::new();
+        let mut license = ws_license.clone();
+        let mut description = String::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                pkg_sec = sec.trim().to_owned();
+                continue;
+            }
+            if pkg_sec == "package"
+                && let Some((k, v)) = trimmed.split_once('=')
+            {
+                match k.trim() {
+                    "name" => name = unquote_yaml_value(v),
+                    "license" => license = unquote_yaml_value(v),
+                    "description" => description = unquote_yaml_value(v),
+                    _ => {}
+                }
+            }
+        }
+        let lib_path = repo_root.join(&rel).join("src/lib.rs");
+        let no_std = fs::read_to_string(&lib_path)
+            .map(|src| src.lines().take(20).any(|l| l.contains("#![no_std]")))
+            .unwrap_or(false);
+        if name.is_empty() {
+            name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
+        }
+        crates.push(WorkspaceCrateInfo {
+            name,
+            rel_path: rel,
+            no_std,
+            license,
+            description,
+        });
+    }
+    Ok((ws_license, crates))
+}
+
+fn extract_quoted_strings(line: &str, out: &mut Vec<String>) {
+    let mut rest = line;
+    while let Some(start) = rest.find('"') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        out.push(after[..end].to_owned());
+        rest = &after[end + 1..];
+    }
+}
+
+fn format_license_summary(ws_license: &str, crates: &[WorkspaceCrateInfo]) -> String {
+    let exceptions: Vec<String> = crates
+        .iter()
+        .filter(|c| c.license != ws_license)
+        .map(|c| format!("`{}`: `{}`", c.name, c.license))
+        .collect();
+    if exceptions.is_empty() {
+        format!("`{ws_license}`")
+    } else {
+        format!("`{ws_license}` ({})", exceptions.join(", "))
+    }
+}
+
+fn badge_escape(s: &str) -> String {
+    s.replace('-', "--").replace(' ', "_")
+}
+
+fn render_sync_block(
+    id: &str,
+    version: &str,
+    m: &MessagingConfig,
+    ws_license: &str,
+    license_summary: &str,
+    crates: &[WorkspaceCrateInfo],
+) -> Option<String> {
+    match id {
+        "badges" => Some(format!(
+            "<p align=\"center\">\n  <a href=\"./LICENSE\"><img src=\"https://img.shields.io/badge/License-{}-059669?style=flat-square\" alt=\"License: {ws_license}\" /></a>\n  <a href=\"./specs/wasm.md\"><img src=\"https://img.shields.io/badge/Backends-ISO_C11_%C2%B7_WASI_0.3-120A16?style=flat-square\" alt=\"Backends: {}\" /></a>\n  <a href=\"./design/roadmap.md\"><img src=\"https://img.shields.io/badge/Status-v{}_%C2%B7_{}-065F46?style=flat-square\" alt=\"Status: v{version} {maturity}\" /></a>\n  <a href=\"./Cargo.toml\"><img src=\"https://img.shields.io/badge/Safety-forbid(unsafe__code)_%C2%B7_SN--INV--01-0F766E?style=flat-square\" alt=\"Safety: forbid unsafe_code and SN-INV-01\" /></a>\n  <a href=\"https://github.com/SharbhDev/shulni/actions/workflows/ci.yml\"><img src=\"https://github.com/SharbhDev/shulni/actions/workflows/ci.yml/badge.svg\" alt=\"CI status\" /></a>\n</p>",
+            badge_escape(ws_license),
+            m.backends,
+            badge_escape(version),
+            badge_escape(&m.maturity),
+            maturity = m.maturity,
+        )),
+        "one_liner" => Some(format!(
+            "<p align=\"center\">\n  <strong>{}</strong><br />\n  {}\n</p>",
+            m.hero_h1, m.hero_lead
+        )),
+        "workspace_crates" => {
+            let mut s = String::from(
+                "| Crate | Environment | License | Purpose |\n| :--- | :--- | :--- | :--- |\n",
+            );
+            for c in crates {
+                let env = if c.no_std {
+                    "`#![no_std]`, zero-alloc"
+                } else {
+                    "Pure Rust `std`"
+                };
+                s.push_str(&format!(
+                    "| [`{}`](./{}) | {env} | `{}` | {} |\n",
+                    c.name, c.rel_path, c.license, c.description
+                ));
+            }
+            Some(s.trim_end().to_owned())
+        }
+        "trinity_matrix" => Some(format!(
+            "| Pillar | Prefix | Role |\n| :--- | :--- | :--- |\n| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | {} |\n| [**Shulni**]({}) | `sn` / `.sn` | {} |\n| [**Prangri**](https://prangri.sharbh.dev/) | `pn` | {} |",
+            m.trinity_sharbh, m.canonical_url, m.trinity_shulni, m.trinity_prangri
+        )),
+        "license_footer" => Some(format!(
+            "{license_summary} — Copyright 2026 Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE))."
+        )),
+        _ => None,
+    }
+}
+
+pub fn apply_sync_blocks(
+    content: &str,
+    version: &str,
+    m: &MessagingConfig,
+    ws_license: &str,
+    license_summary: &str,
+    crates: &[WorkspaceCrateInfo],
+) -> Result<String, String> {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    let start_prefix = "<!-- srx:sync:start:";
+
+    while let Some(pos) = rest.find(start_prefix) {
+        out.push_str(&rest[..pos]);
+        let after_prefix = &rest[pos + start_prefix.len()..];
+        let Some(end_tag) = after_prefix.find(" -->") else {
+            return Err("Unclosed srx:sync:start marker.".to_owned());
+        };
+        let id = after_prefix[..end_tag].trim();
+        let body_start = end_tag + 4;
+        let end_marker = format!("<!-- srx:sync:end:{id} -->");
+        let after_start = &after_prefix[body_start..];
+        let Some(end_pos) = after_start.find(&end_marker) else {
+            return Err(format!("Missing closing marker '{end_marker}'."));
+        };
+        out.push_str(start_prefix);
+        out.push_str(id);
+        out.push_str(" -->\n");
+        if let Some(rendered) =
+            render_sync_block(id, version, m, ws_license, license_summary, crates)
+        {
+            out.push_str(&rendered);
+            out.push('\n');
+        } else {
+            out.push_str(after_start[..end_pos].trim_start_matches('\n'));
+        }
+        out.push_str(&end_marker);
+        rest = &after_start[end_pos + end_marker.len()..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn check_messaging_and_drift(
+    repo_root: &Path,
+    version: &str,
+    errors: &mut Vec<String>,
+) -> Result<(), String> {
+    let messaging_path = repo_root.join("brand/messaging.yaml");
+    if !messaging_path.is_file() {
+        errors.push("Missing required canonical file 'brand/messaging.yaml'.".to_owned());
+        return Ok(());
+    }
+    let messaging = match load_messaging(repo_root) {
+        Ok(m) => m,
+        Err(e) => {
+            errors.push(e);
+            return Ok(());
+        }
+    };
+    let (ws_license, crates) = match load_workspace_crates(repo_root) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(e);
+            return Ok(());
+        }
+    };
+    let license_summary = format_license_summary(&ws_license, &crates);
+
+    let license_path = repo_root.join("LICENSE");
+    if let Ok(license_text) = fs::read_to_string(&license_path)
+        && ws_license == "Apache-2.0"
+        && !license_text.contains("Apache License")
+    {
+        errors.push("LICENSE file does not match Cargo.toml license 'Apache-2.0'.".to_owned());
+    }
+
+    for rel in SYNC_TARGETS {
+        let p = repo_root.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let current = fs::read_to_string(&p).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        match apply_sync_blocks(
+            &current,
+            version,
+            &messaging,
+            &ws_license,
+            &license_summary,
+            &crates,
+        ) {
+            Ok(expected) if expected != current => {
+                errors.push(format!("{rel}: out of sync. Run `cargo xtask docs sync`."));
+            }
+            Err(e) => errors.push(format!("{rel}: {e}")),
+            _ => {}
+        }
+    }
+
+    for rel in [
+        "README.md",
+        "design/gtm.md",
+        "design/vision.md",
+        "design/shulni.md",
+        "design/roadmap.md",
+        "design/portal.md",
+    ] {
+        let p = repo_root.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let content = fs::read_to_string(&p).map_err(|e| format!("Failed reading '{rel}': {e}"))?;
+        if ws_license == "Apache-2.0" {
+            for bad in BANNED_LICENSE_DRIFT_APACHE {
+                if content.contains(bad) {
+                    errors.push(format!(
+                        "{rel}: stale license phrase '{bad}' found in Apache-2.0 repository."
+                    ));
+                }
+            }
+        }
+        for &(bad, reason) in BANNED_DRIFT_PHRASES {
+            if content.contains(bad) {
+                errors.push(format!("{rel}: stale phrase '{bad}' — {reason}"));
+            }
+        }
+        if rel == "README.md" && content.contains("Active Scaffold") {
+            errors.push(
+                "README.md: stale label 'Active Scaffold'. Use brand/messaging.yaml maturity."
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_MSG: &str = r#"canonical_url: "https://shulni.dev"
+title: "Shulni (.sn) — Explicit Systems and UI Language"
+meta_description: "Meta."
+github_description: "GH."
+hero_eyebrow: "EYEBROW"
+hero_h1: "Explicit systems code with zero hidden state."
+hero_lead: "Shulni lead."
+maturity: "Language Preview"
+nav_maturity: "Preview"
+backends: "ISO C11 · WASI 0.3"
+trinity:
+  sharbh: "Sharbh desc."
+  shulni: "Shulni desc."
+  prangri: "Prangri desc."
+"#;
+
+    #[test]
+    fn parses_messaging_and_syncs_markers() -> Result<(), String> {
+        let msg = parse_messaging_yaml(SAMPLE_MSG)?;
+        assert_eq!(msg.canonical_url, "https://shulni.dev");
+        assert_eq!(msg.trinity_prangri, "Prangri desc.");
+
+        let crates = vec![WorkspaceCrateInfo {
+            name: "sn-base".to_owned(),
+            rel_path: "crates/sn-base".to_owned(),
+            no_std: true,
+            license: "Apache-2.0 WITH LLVM-exception".to_owned(),
+            description: "Core stdlib.".to_owned(),
+        }];
+        let input = "<!-- srx:sync:start:one_liner -->\nold\n<!-- srx:sync:end:one_liner -->\n";
+        let out = apply_sync_blocks(
+            input,
+            "0.0.1",
+            &msg,
+            "Apache-2.0",
+            "`Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`)",
+            &crates,
+        )?;
+        assert!(out.contains("Explicit systems code with zero hidden state."));
+        assert!(!out.contains("\nold\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unclosed_sync_marker() -> Result<(), String> {
+        let msg = parse_messaging_yaml(SAMPLE_MSG)?;
+        let input = "<!-- srx:sync:start:one_liner -->\nold\n";
+        assert!(
+            apply_sync_blocks(input, "0.0.1", &msg, "Apache-2.0", "`Apache-2.0`", &[]).is_err()
+        );
+        Ok(())
     }
 }

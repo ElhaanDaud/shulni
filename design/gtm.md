@@ -8,7 +8,15 @@
 
 ## 1. Strategic Positioning Statement
 
-> For systems engineers, embedded builders, and local-agent teams hitting memory bloat (`741+ MiB` Electron), lifetime friction (`'a` loops in local `7B`–`14B` models), or unverified C11 footguns, **Shulni (`sn` / `.sn`)** is the clean-room `Apache-2.0` systems language (`sn-base`: `Apache-2.0 WITH LLVM-exception`) that compiles deterministically to strict ISO C11 and `WASI 0.3` with zero GC, zero `'a` lifetimes, compile-time `Secret<T>` opacity, and hash-free `@fn:k` `edit-CAS` patching.
+> For systems engineers, embedded builders, and local-agent teams hitting lifetime friction (`'a` loops in local `7B`–`14B` models) or unverified C11 footguns, **Shulni (`sn` / `.sn`)** replaces lifetimes and macros with lexical arenas and explicit effects. The compiler emits strict ISO C11 and `WASI 0.3` with opaque `Secret<T>` values, contracts, and atomic `@fn:k` `edit-CAS` patches.
+
+<!-- srx:sync:start:trinity_matrix -->
+| Pillar | Prefix | Role |
+| :--- | :--- | :--- |
+| [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | Sharbh runs local code agents across six native surfaces with Cedar policies and OS sandboxes. Track A stays permanently in stable Rust per ADR-0009. |
+| [**Shulni**](https://shulni.dev) | `sn` / `.sn` | Shulni compiles explicit effects and lexical arenas to strict ISO C11 and WASI 0.3. It powers Prangri UIs, constrained boards, MCUs, and local AI workflows. |
+| [**Prangri**](https://prangri.sharbh.dev/) | `pn` | Prangri renders UI for desktop, web, TV, and 512 MiB boards behind StranglerSeam. All runtime code targets Shulni (.sn) exclusively per ADR-0003. |
+<!-- srx:sync:end:trinity_matrix -->
 
 **Anti-hype rule:** Do not market Shulni as a "Rust killer" or cite unmeasured speed claims. Lead with reproducible benchmarks, tracked `abi/*.h` drop-in C11 compatibility, and real production dogfooding in `Prangri` and `Sharbh`.
 
@@ -28,8 +36,8 @@ flowchart LR
 
 ### Phase 1 — Trinity Dogfooding (`v0.2.0`–`v0.3.0`)
 * **Objective:** Prove Shulni can build real software, not toy Fibonacci demos.
-* **Artifacts:** All `10` `Prangri` GUI crates (`srx-sbc`, Desktop, `pn-web` `<= 2.0 MiB` gzip) and `Sharbh` ADE core (`srx-lint`, `srxd`, `srx-pty`, `srx-editor`, `srx-agent`).
-* **Story:** Every bug discovered in `Prangri` or `Sharbh` hardens the compiler before external adopters arrive.
+* **Artifacts:** All `10` `Prangri` GUI crates (`srx-sbc`, Desktop, `pn-web` `<= 2.0 MiB` gzip) and opt-in Sharbh leaf modules (`srx-lint`, `srx-proto` non-crypto, `srx-sbc`). Per Sharbh `ADR-0009`, Sharbh Track A host crates (`srxd`, `srx-kernel`, `srx-sandbox`, `srx-pty`, `srx-mobile`) stay permanently in stable Rust.
+* **Story:** Every bug discovered in `Prangri` or opt-in leaf seams hardens the compiler before external adopters arrive.
 
 ### Phase 2 — C11 Leaf Drop-In Wedge (`v0.3.0`–`v0.4.0`)
 * **Objective:** Lower adoption friction from "rewrite your app" to "add one `.sn` leaf module."
@@ -39,7 +47,7 @@ flowchart LR
 ### Phase 3 — Public `v1.0.0` Ecosystem Launch
 * **Objective:** Open external package publishing, IDE ergonomics, and community adoption.
 * **Launch Assets:**
-  * Zero-JS interactive site (`shulni.sharbh.dev`) with live compiler-backed drills and `EFFECT: BREAKER` arcade.
+  * Zero-JS interactive site (`shulni.dev`) with live compiler-backed drills and six WebGL2 arcade labs (`0 B` JS on docs and core routes).
   * Machine-readable agent kits: `/llms.txt`, `/llms-full.txt`, `/spec/stdlib-index.yaml` (`<= 2,000` tokens), `/spec/grammar.lark`, and portable `SKILL.md` packs.
   * Incremental `sn-lsp` with VS Code, Zed, Neovim, and Sharbh extensions.
   * `SHA-256`-verified package manifest (`sn.toml`) and minimal registry.
@@ -49,7 +57,7 @@ flowchart LR
 | Channel | Audience | Primary Asset |
 | :--- | :--- | :--- |
 | **GitHub (`SharbhDev/shulni`)** | Rust, C, and embedded contributors | Reproducible `G2`/`G5`/`G14` harnesses, `plan/` backlog, clean `Apache-2.0` source. |
-| **Website (`shulni.sharbh.dev`)** | Evaluators and AI coding agents | Zero-JS docs, negative-invariant proofs, `stdlib-index.yaml`, `grammar.lark`. |
+| **Website (`shulni.dev`)** | Evaluators and AI coding agents | Zero-JS docs, compile-fail tests, `stdlib-index.yaml`, `grammar.lark`. |
 | **HN / r/rust / r/programming / Systems Blogs** | Senior systems engineers | Post-mortems on 3-Stratum memory, `G2` 3-arm results, `RP2350` SRAM breakdown. |
 | **Agent Ecosystems (`agentlanguages.dev`, `SKILL.md`)** | Agent-harness builders | `edit-CAS` JSONL protocol spec + `llguidance` EBNF pack. |
 | **Embedded Communities (`RP2350`, Pi Zero 2 W)** | Firmware and SBC builders | Zero-heap static `.su`/`.stack_sizes` demos and `DRM_FORMAT_C8` blitter. |

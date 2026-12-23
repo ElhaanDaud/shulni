@@ -13,22 +13,24 @@ This document defines the dual-target pure-Rust static portal (`crates/sn-site`)
 ```mermaid
 flowchart LR
     Repo["Shulni Repo Docs, Gates, and .sn Waves"] --> Gen["crates/sn-site (Pure Rust)"]
-    Gen --> Web["dist/website (shulni.sharbh.dev)"]
+    Gen --> Web["dist/website (shulni.dev)"]
     Gen --> Gh["dist/gh-pages (sharbhdev.github.io/shulni)"]
-    Arcade["sn-arcade-sys (wasm32) + sn-arcade-boot"] --> Airlock["/learn/effects/ CSP Airlock"]
+    Arcade["sn-arcade-sys (wasm32) + sn-arcade-boot"] --> Airlock["/learn/* CSP Airlock (6 routes)"]
     Airlock --> Web
 ```
 
 | Target | Host | Origin and Base Path | Special Files |
 | :--- | :--- | :--- | :--- |
-| `website` | Cloudflare Pages (`shulni-web`) | `https://shulni.sharbh.dev/` | `_headers`, `_redirects`, optional `/learn/effects/` airlock |
+| `website` | Cloudflare Pages (`shulni-web`) | `https://shulni.dev/` | `_headers`, `_redirects`, optional 6-route `/learn/*` airlock |
 | `gh-pages` | GitHub Pages mirror | `https://sharbhdev.github.io/shulni` | `.nojekyll`, `0 B` JS, `0 B` WASM |
+
+Cloudflare Zone Dynamic Redirect Rules send permanent `301` redirects (with path and query preserved) to `https://shulni.dev` from: `www.shulni.dev`, `shulni.com`, `www.shulni.com`, and `shulni.sharbh.dev`.
 
 ## 2. Zero-JS Default and Airlock Security
 
 * Track zero `.js` files in Git (`git ls-files "*.js"` stays empty).
 * Emit `script-src 'none'` CSP headers on all standard documentation and explorer routes.
-* Confine the interactive `sn-arcade` WebGL2/WASM build strictly to `/learn/effects/` on the `website` target with `'wasm-unsafe-eval'` and SHA-384 Subresource Integrity.
+* Confine the interactive `sn-arcade` WebGL2/WASM build strictly to `/learn/{effects,arena,secrets,cas,ffi,pqc}/` on the `website` target with `'wasm-unsafe-eval'` and SHA-256 Subresource Integrity.
 * Emit `<!--email_off-->` around contact addresses so Cloudflare email obfuscation never injects scripts.
 
 ## 3. Hard Verification Budgets (`crates/sn-site/src/verify.rs`)

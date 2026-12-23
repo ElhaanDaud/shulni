@@ -2,7 +2,7 @@ use crate::error::SiteError;
 use crate::pages_deploy::DeployOptions;
 use std::path::PathBuf;
 
-pub const CANONICAL_ORIGIN: &str = "https://shulni.sharbh.dev";
+pub const CANONICAL_ORIGIN: &str = "https://shulni.dev";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SiteTarget {
@@ -30,7 +30,7 @@ impl SiteTarget {
 
     pub fn default_origin(self) -> &'static str {
         match self {
-            Self::Website => "https://shulni.sharbh.dev",
+            Self::Website => "https://shulni.dev",
             Self::GhPages => "https://sharbhdev.github.io",
         }
     }

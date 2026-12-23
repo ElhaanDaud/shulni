@@ -31,7 +31,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         target: SiteTarget::Website,
         repo,
         out: out.clone(),
-        origin: "https://shulni.sharbh.dev".to_owned(),
+        origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
     })
@@ -90,9 +90,29 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     );
     assert!(
         home_html.contains(
-            "<meta property=\"og:image\" content=\"https://shulni.sharbh.dev/assets/brand/social-banner.jpg?v="
+            "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/social-banner.jpg?v="
         ),
         "index.html missing cache-busted og:image URL"
+    );
+    assert!(
+        home_html.contains("<title>Shulni (.sn) — Explicit Systems and UI Language</title>"),
+        "index.html missing exact canonical <title>"
+    );
+    assert!(
+        home_html.contains("Explicit systems code with zero hidden state."),
+        "index.html missing canonical hero H1"
+    );
+    assert!(
+        home_html.contains("Language Preview"),
+        "index.html missing Language Preview badge"
+    );
+    assert!(
+        home_html.contains("Apache-2.0"),
+        "index.html missing Apache-2.0 license summary"
+    );
+    assert!(
+        !home_html.contains("Active Scaffold"),
+        "index.html must not contain stale Active Scaffold label"
     );
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
     for url in ["https://sharbh.dev/", "https://prangri.sharbh.dev/"] {
@@ -194,6 +214,7 @@ flowchart TD
 #[test]
 fn ingest_validates_expected_counts() -> Result<(), String> {
     let data = ingest_repo(&repo_root()).map_err(|e| e.to_string())?;
+    assert_eq!(data.crates.len(), 5);
     assert_eq!(data.gates.primary.len(), 18);
     assert_eq!(data.gates.pqc.len(), 7);
     assert_eq!(data.g2.tasks.len(), 30);
@@ -262,7 +283,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         target: SiteTarget::Website,
         repo: repo.clone(),
         out: web_out.clone(),
-        origin: "https://shulni.sharbh.dev".to_owned(),
+        origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: Some(stage.clone()),
     })

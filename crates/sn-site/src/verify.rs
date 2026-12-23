@@ -259,6 +259,33 @@ pub fn verify_site_with_arcade(
                     "{rel_out}: forbidden legacy prefix 'prx' in visible UI copy."
                 )));
             }
+            for stale in ["Active Scaffold", "MIT License", "Pure-Rust display IR"] {
+                if visible.contains(stale) {
+                    return Err(SiteError::SecurityViolation(format!(
+                        "{rel_out}: stale narrative drift phrase '{stale}' in visible UI copy."
+                    )));
+                }
+            }
+        }
+        if target == SiteTarget::Website
+            && rel_out == "index.html"
+            && !html.contains("<link rel=\"canonical\" href=\"https://shulni.dev/\">")
+        {
+            return Err(SiteError::SecurityViolation(
+                "index.html missing canonical link 'https://shulni.dev/'.".to_owned(),
+            ));
+        }
+    }
+
+    let llms_txt_path = out_dir.join("llms.txt");
+    if llms_txt_path.is_file() {
+        let llms_txt = fs::read_to_string(&llms_txt_path)?;
+        for stale in ["Active Scaffold", "MIT License", "Pure-Rust display IR"] {
+            if llms_txt.contains(stale) {
+                return Err(SiteError::SecurityViolation(format!(
+                    "llms.txt: stale narrative drift phrase '{stale}'."
+                )));
+            }
         }
     }
 

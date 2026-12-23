@@ -60,10 +60,28 @@ pub struct G2Manifest {
 }
 
 #[derive(Debug, Clone)]
+pub struct MessagingConfig {
+    pub canonical_url: String,
+    pub title: String,
+    pub meta_description: String,
+    pub github_description: String,
+    pub hero_eyebrow: String,
+    pub hero_h1: String,
+    pub hero_lead: String,
+    pub maturity: String,
+    pub nav_maturity: String,
+    pub backends: String,
+    pub trinity_sharbh: String,
+    pub trinity_shulni: String,
+    pub trinity_prangri: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct CrateSummary {
     pub name: String,
     pub path: String,
     pub no_std: bool,
+    pub license: String,
     pub modules: Vec<String>,
     pub summary: String,
 }
@@ -82,6 +100,9 @@ pub struct DocPage {
 #[derive(Debug, Clone)]
 pub struct SiteData {
     pub version: String,
+    pub license: String,
+    pub license_summary: String,
+    pub messaging: MessagingConfig,
     pub changelog_md: String,
     pub theme: ShulniTheme,
     pub brand_dims: BTreeMap<String, (u32, u32)>,
@@ -100,6 +121,8 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
     let version = fs::read_to_string(repo_root.join("VERSION"))?
         .trim()
         .to_owned();
+    let messaging_raw = fs::read_to_string(repo_root.join("brand/messaging.yaml"))?;
+    let messaging = parse_messaging_yaml(&messaging_raw)?;
     let changelog_md = fs::read_to_string(repo_root.join("CHANGELOG.md"))?;
     let toml_raw = fs::read_to_string(repo_root.join("brand/themes/shulni.toml"))?;
     let theme = parse_shulni_toml(&toml_raw)?;
@@ -141,11 +164,24 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
     let ebnf_rule_count =
         guide::validate_ebnf_grammar(&ebnf_grammar).map_err(SiteError::CompilerError)?;
 
-    let crates = collect_workspace_crates(repo_root)?;
+    let (license, crates) = collect_workspace_crates(repo_root)?;
+    let license_exceptions: Vec<String> = crates
+        .iter()
+        .filter(|c| c.license != license)
+        .map(|c| format!("{}: {}", c.name, c.license))
+        .collect();
+    let license_summary = if license_exceptions.is_empty() {
+        format!("{license} License")
+    } else {
+        format!("{license} License ({})", license_exceptions.join(", "))
+    };
     let docs = collect_docs(repo_root)?;
 
     Ok(SiteData {
         version,
+        license,
+        license_summary,
+        messaging,
         changelog_md,
         theme,
         brand_dims,
@@ -161,30 +197,160 @@ pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
     })
 }
 
-fn collect_workspace_crates(repo_root: &Path) -> Result<Vec<CrateSummary>, SiteError> {
-    let defs: &[(&str, &str, bool, &str)] = &[
-        (
-            "sn-base",
-            "crates/sn-base",
-            true,
-            "Pure #![no_std], zero-alloc core standard library: checked math, FrameArena, SlabPool, and Secret<T> crypto contracts.",
-        ),
-        (
-            "sn-sys",
-            "crates/sn-sys",
-            true,
-            "Pure #![no_std], zero-alloc system primitives: SP 800-90B entropy monitor, tickless CoreReactor, and bounded SPSC ring.",
-        ),
-        (
-            "srx-sn",
-            "crates/srx-sn",
-            false,
-            "Zero-dependency Stage 1 bootstrap compiler: frontend lexer/parser, typed SSA IR, strict ISO C11 emitter, edit-CAS sidecars, and G2/G15 exporters.",
-        ),
-    ];
-    let mut out = Vec::with_capacity(defs.len());
-    for &(name, rel, no_std, summary) in defs {
-        let src_dir = repo_root.join(rel).join("src");
+fn unquote_value(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
+    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn parse_messaging_yaml(text: &str) -> Result<MessagingConfig, SiteError> {
+    let mut top = BTreeMap::new();
+    let mut trinity = BTreeMap::new();
+    let mut in_trinity = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if indent == 0 {
+            if trimmed == "trinity:" {
+                in_trinity = true;
+                continue;
+            }
+            in_trinity = false;
+            if let Some((k, v)) = trimmed.split_once(':') {
+                top.insert(k.trim().to_owned(), unquote_value(v));
+            }
+        } else if in_trinity && let Some((k, v)) = trimmed.split_once(':') {
+            trinity.insert(k.trim().to_owned(), unquote_value(v));
+        }
+    }
+    let req = |map: &BTreeMap<String, String>, key: &str| {
+        map.get(key)
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .ok_or_else(|| {
+                SiteError::InvalidManifest(format!("brand/messaging.yaml missing '{key}'."))
+            })
+    };
+    Ok(MessagingConfig {
+        canonical_url: req(&top, "canonical_url")?,
+        title: req(&top, "title")?,
+        meta_description: req(&top, "meta_description")?,
+        github_description: req(&top, "github_description")?,
+        hero_eyebrow: req(&top, "hero_eyebrow")?,
+        hero_h1: req(&top, "hero_h1")?,
+        hero_lead: req(&top, "hero_lead")?,
+        maturity: req(&top, "maturity")?,
+        nav_maturity: req(&top, "nav_maturity")?,
+        backends: req(&top, "backends")?,
+        trinity_sharbh: req(&trinity, "sharbh")?,
+        trinity_shulni: req(&trinity, "shulni")?,
+        trinity_prangri: req(&trinity, "prangri")?,
+    })
+}
+
+fn extract_quoted_items(line: &str, out: &mut Vec<String>) {
+    let mut rest = line;
+    while let Some(start) = rest.find('"') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        out.push(after[..end].to_owned());
+        rest = &after[end + 1..];
+    }
+}
+
+fn collect_workspace_crates(repo_root: &Path) -> Result<(String, Vec<CrateSummary>), SiteError> {
+    let root_text = fs::read_to_string(repo_root.join("Cargo.toml"))?;
+    let mut section = String::new();
+    let mut in_members = false;
+    let mut members = Vec::new();
+    let mut ws_license = String::new();
+
+    for line in root_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            section = sec.trim().to_owned();
+            in_members = false;
+            continue;
+        }
+        if section == "workspace" && trimmed.starts_with("members") && trimmed.contains('[') {
+            in_members = !trimmed.contains(']');
+            extract_quoted_items(trimmed, &mut members);
+            continue;
+        }
+        if in_members {
+            extract_quoted_items(trimmed, &mut members);
+            if trimmed.contains(']') {
+                in_members = false;
+            }
+            continue;
+        }
+        if section == "workspace.package"
+            && let Some((k, v)) = trimmed.split_once('=')
+            && k.trim() == "license"
+        {
+            ws_license = unquote_value(v);
+        }
+    }
+    if ws_license.is_empty() {
+        return Err(SiteError::InvalidManifest(
+            "Cargo.toml missing [workspace.package].license.".to_owned(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(members.len());
+    for rel in members {
+        let cargo_path = repo_root.join(&rel).join("Cargo.toml");
+        if !cargo_path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&cargo_path)?;
+        let mut pkg_sec = String::new();
+        let mut name = String::new();
+        let mut license = ws_license.clone();
+        let mut summary = String::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(sec) = trimmed.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+                pkg_sec = sec.trim().to_owned();
+                continue;
+            }
+            if pkg_sec == "package"
+                && let Some((k, v)) = trimmed.split_once('=')
+            {
+                match k.trim() {
+                    "name" => name = unquote_value(v),
+                    "license" => license = unquote_value(v),
+                    "description" => summary = unquote_value(v),
+                    _ => {}
+                }
+            }
+        }
+        if name.is_empty() {
+            name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
+        }
+        let lib_path = repo_root.join(&rel).join("src/lib.rs");
+        let no_std = fs::read_to_string(&lib_path)
+            .map(|src| src.lines().take(20).any(|l| l.contains("#![no_std]")))
+            .unwrap_or(false);
+        let src_dir = repo_root.join(&rel).join("src");
         let mut modules = Vec::new();
         if src_dir.is_dir() {
             let mut entries: Vec<_> = fs::read_dir(&src_dir)?.filter_map(Result::ok).collect();
@@ -201,14 +367,15 @@ fn collect_workspace_crates(repo_root: &Path) -> Result<Vec<CrateSummary>, SiteE
             }
         }
         out.push(CrateSummary {
-            name: name.to_owned(),
-            path: rel.to_owned(),
+            name,
+            path: rel,
             no_std,
+            license,
             modules,
-            summary: summary.to_owned(),
+            summary,
         });
     }
-    Ok(out)
+    Ok((ws_license, out))
 }
 
 fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {

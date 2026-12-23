@@ -42,6 +42,12 @@ terms = [
   "SRX_ABI_VERSION",
   "ML-KEM-1024",
   "ML-DSA-87",
+  "ML-KEM-768",
+  "ML-DSA-65",
+  "X25519MLKEM768",
+  "XChaCha20-Poly1305",
+  "sn-lsp",
+  "sn-bridge",
   "LLGuidance",
   "llms.txt",
 ]

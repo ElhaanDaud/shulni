@@ -10,7 +10,7 @@ rust-version = "1.92.0"
 license = "Apache-2.0"
 repository = "https://github.com/SharbhDev/shulni"
 authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
-description = "Pure-Rust zero-JS static site generator for Shulni (shulni.sharbh.dev)."
+description = "Pure-Rust zero-JS static site generator for Shulni (shulni.dev)."
 
 [dependencies]
 srx-sn = { path = "../srx-sn", version = "0.0.1" }

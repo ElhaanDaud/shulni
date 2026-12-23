@@ -8,7 +8,7 @@
 
 ## 1. Overview and Long-Term Thesis
 
-**Shulni (`sn` / `.sn`)** is a Trinity-first systems and AI-native programming language (`MIT`, pure-Rust bootstrap compiler `srx-sn`). Across `v0.1.0` to `v0.4.0`, Shulni evolves strictly to host **all `10` `Prangri` runtime crates** (`pn-core`, `pn-diff`, `pn-layout`, `pn-platform`, `pn-render`, `pn-sbc`, `pn-seam`, `pn-shell`, `pn-web`, `pn-widgets`) and the **`Sharbh` app/ADE core** (`srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`) while keeping audited `Foundation` crates (`rustls`, `rusqlite`, `cedar-policy`, `tree-sitter`, `ropey`, `loro`, `alacritty_terminal`, `iroh`) behind coarse-grained `FoundationBridge` FFI seams (`SRX_ABI_VERSION`). At `v1.0.0`, Shulni freezes its grammar, IR, ABI, and package tooling for public adoption.
+**Shulni (`sn` / `.sn`)** is a Trinity-first systems and UI programming language (`Apache-2.0`, `sn-base`: `Apache-2.0 WITH LLVM-exception`, pure-Rust bootstrap compiler `srx-sn`). Across `v0.1.0` to `v0.4.0`, Shulni evolves to host **all `10` `Prangri` runtime crates** (`pn-core`, `pn-diff`, `pn-layout`, `pn-platform`, `pn-render`, `pn-sbc`, `pn-seam`, `pn-shell`, `pn-web`, `pn-widgets`), constrained SBC/MCU targets, and opt-in Sharbh leaf modules (`srx-lint`, `srx-proto` non-crypto, `srx-sbc`) behind coarse-grained `FoundationBridge` FFI seams (`SRX_ABI_VERSION`). Track A host ADE crates (`srxd`, `srx-kernel`, `srx-sandbox`, `srx-pty`, `srx-mobile`) stay permanently in stable Rust per Sharbh `ADR-0009`. At `v1.0.0`, Shulni freezes its grammar, IR, ABI, and package tooling for public adoption.
 
 ## 2. Honest `MultiPL-E` Counter-Strategy
 
@@ -23,7 +23,7 @@ Peer-reviewed evidence ([`10.1109/TSE.2023.3267446`](https://doi.org/10.1109/TSE
 
 | Quadrant | Evidence-Backed Assessment |
 | :--- | :--- |
-| **Strengths** | Co-designed with two real flagship consumers (`Prangri` + `Sharbh`); `MIT` zero-dep pure-Rust compiler; dual hardware floor (`<= 32 MiB` SBC and `<= 256 KiB` `RP2350` SRAM); compile-time `SN-INV-01` `Secret<T>` opacity; portable strict ISO C11 (`Backend Tier 1`) plus planned `WASI 0.3` (`Backend Tier 2`). |
+| **Strengths** | Co-designed with `Prangri` and opt-in Sharbh leaf seams; `Apache-2.0` zero-dep pure-Rust compiler (`sn-base`: `LLVM-exception`); dual hardware floor (`<= 32 MiB` SBC and `<= 256 KiB` `RP2350` SRAM); compile-time `SN-INV-01` `Secret<T>` opacity; portable strict ISO C11 (`Backend Tier 1`) plus `WASI 0.3` (`Backend Tier 2`). |
 | **Weaknesses** | Current `v0.0.1` `srx-sn` is a POD/integer scaffold (erased generics/enums, 1-step yield stub, no `sn.toml` modules yet); zero pretraining corpus (`MultiPL-E` penalty); small maintainer bus factor; no public package registry before `v1.0.0`. |
 | **Opportunities** | Fill the gap between heavy GPU/GC toolchains (`MoonBit`, `Mojo`) and unverified/preview agentic languages (`Rattle`, `Zero`, `Fire`); offer drop-in C11 leaf modules with tracked `abi/*.h` headers; capture local `7B`–`14B` agent coding workflows. |
 | **Threats** | Rust + `Verus`/`Kani` improving ergonomics faster than Shulni ships `v0.4.0`; `Zero` or `With` winning mindshare with stronger backing; `G2`/`G14` hardware probes failing thresholds; spec-to-compiler drift stalling adoption. |
@@ -42,7 +42,7 @@ Peer-reviewed evidence ([`10.1109/TSE.2023.3267446`](https://doi.org/10.1109/TSE
 
 | Dimension | Shulni (`sn` / `.sn`) | Rust + `Verus` | ISO C11 | `MoonBit` | `Mojo 1.0` | `Rattle` | `Zero` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **License (Compiler)** | `MIT` | `MIT`/`Apache-2.0` | Open std | Relaxed SSPL | `Apache-2.0 + LLVM` | `Apache-2.0` (exc.) | `Apache-2.0` |
+| **License (Compiler)** | `Apache-2.0` | `MIT`/`Apache-2.0` | Open std | Relaxed SSPL | `Apache-2.0 + LLVM` | `Apache-2.0` (exc.) | `Apache-2.0` |
 | **Hardware Floor** | `<= 32 MiB` SBC; `256 KiB` MCU | `#![no_std]` subset | Bare metal | WasmGC / host | CPU/GPU/MLIR | Linux x86-64 only | Tiny native |
 | **Memory Model** | 3-Stratum (no GC, no `'a`) | Ownership + `'a` | Manual | Tracing GC | Ownership + value | Polonius + dep. | Capability types |
 | **Effect Rows** | Single-shot `! { ... }` | Async/trait split | None | `!` error annot. | None | Dependent types | Effect-visible |

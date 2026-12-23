@@ -95,6 +95,8 @@ struct ShellCtx<'a> {
     target: SiteTarget,
     resolver: &'a UrlResolver,
     version: &'a str,
+    nav_maturity: &'a str,
+    license_summary: &'a str,
     git_sha: &'a str,
     dark_theme_color: String,
     light_theme_color: String,
@@ -143,8 +145,8 @@ fn page_shell(
             "<meta http-equiv=\"Content-Security-Policy\" content=\"{GH_PAGES_CSP}\">\n<meta name=\"robots\" content=\"noindex\">\n"
         ),
     };
-    let page_title = if title == "Shulni" {
-        "Shulni (.sn) — Systems & AI-Native Language for the Sharbh Trinity".to_owned()
+    let page_title = if route == "/" {
+        title.to_owned()
     } else {
         format!("{title} — Shulni")
     };
@@ -186,7 +188,7 @@ fn page_shell(
 <input class=\"theme-radio\" type=\"checkbox\" id=\"sn-cvd\">\n\
 <div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
-<a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--warn nav-pill-hide\">v{} &middot; Scaffold</span></a>\n\
+<a class=\"brand-link\" href=\"{}\"><img src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
@@ -224,7 +226,7 @@ fn page_shell(
 </ul></div>\
 <div class=\"footer-col\"><h4>Sharbh Trinity</h4><ul>\
 <li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (sr)</a></li>\
-<li><a href=\"https://shulni.sharbh.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
+<li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
 <li><a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">Prangri (pn)</a></li>\
 <li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
@@ -236,7 +238,7 @@ fn page_shell(
 <li><a href=\"{}\">rss.xml</a></li>\
 </ul></div>\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
-<span><strong>SHULNI</strong> v{} &middot; Apache-2.0 License &middot; ASD-STE100 Issue 9</span>\
+<span><strong>SHULNI</strong> v{} &middot; {}</span>\
 <span class=\"nowrap\">{runtime_label} &middot; Commit <code>{}</code></span>\
 </div></div><!--/email_off--></footer>\n{extra_script}</body>\n</html>\n",
         html_escape(&ctx.dark_theme_color),
@@ -253,6 +255,7 @@ fn page_shell(
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(ctx.version),
+        html_escape(ctx.nav_maturity),
         icon("sun"),
         icon("sun-moon"),
         icon("moon"),
@@ -276,6 +279,7 @@ fn page_shell(
         html_escape(&ctx.resolver.href("/build-manifest.json")),
         html_escape(&ctx.resolver.href("/rss.xml")),
         html_escape(ctx.version),
+        html_escape(ctx.license_summary),
         html_escape(&short_sha),
     )
 }
@@ -343,6 +347,8 @@ pub fn emit_site(
         target,
         resolver,
         version: &data.version,
+        nav_maturity: &data.messaging.nav_maturity,
+        license_summary: &data.license_summary,
         git_sha,
         dark_theme_color,
         light_theme_color,
@@ -382,11 +388,12 @@ pub fn emit_site(
     }
 
     // Home page
-    let home = render_home(data, bundle, resolver);
+    let arcade_enabled = arcade.is_some();
+    let home = render_home(data, bundle, drills.len(), arcade_enabled, resolver);
     insert(
         "/",
-        "Shulni",
-        "Pure-Rust bootstrap compiler, strict ISO C11 backend, and typed effect language in the Sharbh Trinity.",
+        &data.messaging.title,
+        &data.messaging.meta_description,
         &home,
     );
 
@@ -449,13 +456,13 @@ pub fn emit_site(
         insert(&route, &doc.title, &doc.summary, &body);
     }
 
-    // Learn hub + 6 pure-CSS drill / scoped WebGL2 arcade routes
+    // Learn hub + pure-CSS drill / scoped WebGL2 arcade routes
     let href_fn = |r: &str| resolver.href(r);
     insert(
         "/learn/",
-        "Arcade Hub & Zero-JS Drills",
-        "Six compiler-grounded WebGL2 games and pure-CSS self-check exercises for Shulni.",
-        &render_learn_hub(drills, resolver),
+        "Interactive Labs and Zero-JS Drills",
+        "Compiler-grounded WebGL2 games and pure-CSS drills for Shulni.",
+        &render_learn_hub(drills, arcade_enabled, resolver),
     );
     let mut pending_arcade_pages: Vec<(String, String)> = Vec::new();
     for d in drills {
@@ -686,7 +693,13 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
     )
 }
 
-fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+fn render_home(
+    data: &SiteData,
+    bundle: &WaveBundle,
+    drill_count: usize,
+    arcade_enabled: bool,
+    resolver: &UrlResolver,
+) -> String {
     let blood = bundle.modules.first();
     let (blood_sn, blood_sidecar, blood_c11) = match blood {
         Some(m) => {
@@ -706,19 +719,31 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
         None => (String::new(), String::new(), String::new()),
     };
 
-    let gate_total = data.gates.primary.len() + data.gates.pqc.len();
-    let stage2_count = bundle.modules.iter().filter(|m| m.wave == "4").count();
+    let m = &data.messaging;
+    let runtime_lbl = if arcade_enabled {
+        format!("Docs and Core &middot; {drill_count} Arcade Labs")
+    } else {
+        "0 B WASM".to_owned()
+    };
+    let runtime_note = if arcade_enabled {
+        format!(
+            "Documentation and core routes ship 0 B JS and 0 B WASM under <code>script-src 'none'</code>. {drill_count} arcade routes under <code>/learn/</code> load SRI-pinned WebGL2 WASM."
+        )
+    } else {
+        "This build ships 0 B JS and 0 B WASM on every route under <code>script-src 'none'</code>."
+            .to_owned()
+    };
 
     format!(
         "<section class=\"hero-center\">\n\
 <img class=\"hero-mark\" src=\"{}\" alt=\"Shulni geometric mark\" width=\"76\" height=\"76\">\n\
-<div class=\"hero-pills\"><span class=\"eyebrow\">SHULNI (.SN) &middot; RIGHT WING OF SHARBH</span><span class=\"status-pill status-pill--warn\"><span class=\"beacon-dot\"></span>v{} &middot; Active Scaffold</span></div>\n\
-<h1 class=\"gradient-text\">Explicit effects, static memory, strict ISO C11.</h1>\n\
-<p class=\"lead\">A zero-dependency pure-Rust bootstrap compiler targeting constrained ARM SBCs, no-MMU RP2350 microcontrollers, and local 7B-14B coding models.</p>\n\
+<div class=\"hero-pills\"><span class=\"eyebrow\">{}</span><span class=\"status-pill status-pill--info\"><span class=\"beacon-dot\"></span>v{} &middot; {}</span></div>\n\
+<h1 class=\"gradient-text\">{}</h1>\n\
+<p class=\"lead\">{}</p>\n\
 <div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"{}\">{} Explore {} Wave Modules {}</a>\
-<a class=\"btn\" href=\"{}\">{} Grammar &amp; Stdlib</a>\
-<a class=\"btn\" href=\"{}\">Gates &amp; Benchmarks</a>\
+<a class=\"btn btn-primary\" href=\"#quick-start\">{} Quick Start {}</a>\
+<a class=\"btn\" href=\"{}\">{} Inspect Compiled Examples</a>\
+<a class=\"btn\" href=\"{}\">Play {drill_count} Interactive Labs</a>\
 </div>\n\
 <div class=\"forge-beam\"><div class=\"stage-card\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
@@ -734,138 +759,93 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <div class=\"stage-pane stage-pane-1\">{blood_sn}</div>\
 <div class=\"stage-pane stage-pane-2\">{blood_sidecar}</div>\
 <div class=\"stage-pane stage-pane-3\">{blood_c11}</div>\
-<p class=\"stage-note\">Build-time verified snapshot compiled directly by <code>srx-sn</code> (read-only, 0 B JS).</p>\
+<p class=\"stage-note\">Build-time verified snapshot from <code>srx-sn</code>. {runtime_note}</p>\
 </div></div>\n\
 </section>\n\
 <section class=\"telemetry-rail\"><div class=\"rail-grid\">\
-<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Zero-Dep Crates</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Workspace Crates</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">2</span><span class=\"rail-lbl\">Backends ({})</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">0</span><span class=\"rail-lbl\">unsafe Blocks</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Wave .sn Modules</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{gate_total}</span><span class=\"rail-lbl\">Tracked Gates</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">G2 Spec Tasks</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">0 B</span><span class=\"rail-lbl\">JS / WASM</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">{drill_count}</span><span class=\"rail-lbl\">Interactive Labs</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">0 B JS</span><span class=\"rail-lbl\">{runtime_lbl}</span></div>\
 </div></section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Two Deterministic Outputs</h2><p class=\"muted\">Hover any stage below. Stage 1 emits strict ISO C11 for target hardware and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Negative Proofs {}</a></div>\
+<div class=\"section-head\"><div><div class=\"eyebrow\">WHY SHULNI</div><h2>Four Guarantees for Edge, UI, and Local AI</h2></div><a class=\"btn\" href=\"{}\">{} Language Reference</a></div>\
+<div class=\"grid grid-2\">\
+<div class=\"card\"><div class=\"eyebrow\">01 &middot; MEMORY AND EFFECTS</div><h3>Arenas and Explicit Effects</h3><p class=\"muted\">Lexical arenas and <code>Handle&lt;T&gt;</code> slots replace lifetimes and garbage collectors. Public functions declare all side effects.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">02 &middot; DUAL BACKENDS</div><h3>ISO C11 and WASI 0.3 Backends</h3><p class=\"muted\">The compiler emits strict ISO C11 with tracked <code>abi/*.h</code> headers and WASI 0.3 modules with differential parity.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">03 &middot; SECURITY</div><h3>Contracts and Secret Opacity</h3><p class=\"muted\">Opt-in <code>requires</code> and <code>ensures</code> clauses check pure functions. <code>SN-INV-01</code> isolates <code>Secret&lt;T&gt;</code> values inside non-LTO PQC archives.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">04 &middot; DEVELOPER AND AGENT UX</div><h3>Agent-Ready Patches and LSP</h3><p class=\"muted\">Local 7B-14B models patch functions via <code>@fn:k</code> leases and JSONL diagnostics. The <code>sn-lsp</code> server adds editor support.</p></div>\
+</div>\n\
+</section>\n\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Deterministic Outputs</h2><p class=\"muted\">Hover any stage below. The compiler emits ISO C11, WASI 0.3 modules, and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Compile-Fail Tests {}</a></div>\
 <div class=\"pipe-wrap\">{}</div>\n\
 </section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">MISERY FLOOR BUDGETS</div><h2>Design Targets vs. Conventional Runtimes</h2></div><a class=\"btn\" href=\"{}\">View All Gates {}</a></div>\
+<div class=\"section-head\"><div><div class=\"eyebrow\">HARDWARE AND VERIFICATION CEILINGS</div><h2>Bounded Targets and Open Gaps</h2></div><a class=\"btn\" href=\"{}\">Budgets and Benchmarks {}</a></div>\
 <div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">TARGET MEMORY CEILINGS (PRE-GA)</div>\
+<div class=\"card\"><div class=\"eyebrow\">TARGET BUDGETS</div>\
 <div class=\"bar-list\">\
 <div class=\"bar-row\"><span>RP2350 Static SRAM</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--ok bar-w-4\"></div></div><span class=\"bar-num\">&le; 256 KiB</span></div>\
 <div class=\"bar-row\"><span>ARM SBC Idle VmRSS</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--info bar-w-14\"></div></div><span class=\"bar-num\">&le; 32 MiB</span></div>\
-<div class=\"bar-row\"><span>Desktop ADE (srx-ui)</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--accent bar-w-25\"></div></div><span class=\"bar-num\">&le; 180 MiB</span></div>\
-<div class=\"bar-row\"><span>Electron ADE Baseline</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--danger bar-w-100\"></div></div><span class=\"bar-num\">741+ MiB</span></div>\
+<div class=\"bar-row\"><span>Static Check (10k LOC)</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--accent bar-w-25\"></div></div><span class=\"bar-num\">p99 &le; 100 ms</span></div>\
+<div class=\"bar-row\"><span>Stdlib Index Budget</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--ok bar-w-42\"></div></div><span class=\"bar-num\">&le; 2,000 tok</span></div>\
 </div></div>\
-<div class=\"card\"><div class=\"eyebrow\">CORE GUARANTEES</div>\
-<h3>Built for Constrained Targets</h3>\
-<p>No lifetimes, no macros, no hidden exceptions, and zero <code>setjmp</code>/<code>longjmp</code>. Public exports declare sorted effect rows and optional contracts.</p>\
-<p>Wave 0-4 includes <strong>{stage2_count} Stage 2 self-host modules</strong> with tracked C-ABI headers checked byte-for-byte on every build.</p>\
+<div class=\"card\"><div class=\"eyebrow\">OPEN VERIFICATION STATUS</div>\
+<h3>Honest Pre-GA Progress</h3>\
+<p class=\"muted\">Five workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/SharbhDev/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
+<p class=\"muted\">{runtime_note}</p>\
 </div></div>\n\
 </section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">BUILD MATURITY LEDGER (v{})</div><h2>Built Today vs. Scaffold &amp; Planned</h2></div><a class=\"btn\" href=\"{}\">Read Spec {}</a></div>\
-<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Component</th><th>Status</th><th>Evidence</th></tr></thead><tbody>\
-<tr><td><code>srx-sn</code> bootstrap compiler</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td>Zero external deps, <code>#![forbid(unsafe_code)]</code>, strict ISO C11 backend</td></tr>\
-<tr><td><code>sn-base</code> &amp; <code>sn-sys</code> crates</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td><code>#![no_std]</code> checked math, arenas, crypto handles, SP 800-90B entropy, tickless reactor</td></tr>\
-<tr><td>Wave 4 Stage 2 (5 modules)</td><td><span class=\"status-pill status-pill--ok\">Built Today</span></td><td>Lexer, parser, checker, emitter, and edit-CAS checked with tracked <code>abi/*.h</code></td></tr>\
-<tr><td>C11 toolchain SHA-256 lock</td><td><span class=\"status-pill status-pill--warn\">Unpinned (Dev)</span></td><td>All 6 targets in <code>.srx/c11-toolchains.yaml</code> use <code>unpinned-host-dev</code></td></tr>\
-<tr><td>G2 30-task LLM benchmark</td><td><span class=\"status-pill status-pill--warn\">Spec Only</span></td><td>Manifest ready in <code>tasks.yaml</code>; zero recorded model runs yet</td></tr>\
-<tr><td>Wave 2 (<code>srx-sbc</code> KMS GUI)</td><td><span class=\"status-pill status-pill--info\">External Repo</span></td><td>Tracked separately at <a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">prangri.sharbh.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>)</td></tr>\
-</tbody></table></div>\n\
-</section>\n\
-<section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">{} 10-SECOND CONCEPT CHECK</div><h2>Test Three Core Shulni Rules</h2></div><a class=\"btn\" href=\"{}\">All 3 Drills {}</a></div>\
-<div class=\"stage-card\">\
-<input class=\"tab-radio\" type=\"radio\" name=\"mp\" id=\"mp-1\" checked>\
-<input class=\"tab-radio\" type=\"radio\" name=\"mp\" id=\"mp-2\">\
-<input class=\"tab-radio\" type=\"radio\" name=\"mp\" id=\"mp-3\">\
-<div class=\"stage-bar\"><div class=\"stage-tabs\">\
-<label class=\"stage-tab\" for=\"mp-1\">01 &middot; Effects</label>\
-<label class=\"stage-tab\" for=\"mp-2\">02 &middot; Secret&lt;T&gt;</label>\
-<label class=\"stage-tab\" for=\"mp-3\">03 &middot; edit-CAS</label>\
-</div></div>\
-<div class=\"stage-pane stage-pane-1\">\
-<p><strong>A <code>pub fn</code> calls <code>io_emit()</code> (<code>! {{Io}}</code>) while declaring <code>! {{}}</code>. Result?</strong></p>\
-<input class=\"choice-input\" type=\"radio\" name=\"mp-ex\" id=\"mp-ex-ok\">\
-<input class=\"choice-input\" type=\"radio\" name=\"mp-ex\" id=\"mp-ex-bad\">\
-<div class=\"paddle-row paddle-row--2\">\
-<label class=\"choice-label\" for=\"mp-ex-ok\">Rejected with EFF_LEAK</label>\
-<label class=\"choice-label\" for=\"mp-ex-bad\">Inferred silently</label>\
-</div>\
-<div class=\"pg-result pg-r-ok\"><strong>PASS:</strong> SN-IR-01 fails closed on undeclared effects in public signatures. <a href=\"{}\">Open Effects Drill &rarr;</a></div>\
-<div class=\"pg-result pg-r-bad\"><strong>TRY AGAIN:</strong> Only private functions infer intra-module effect rows. Public seams must stay explicit.</div>\
-</div>\
-<div class=\"stage-pane stage-pane-2\">\
-<p><strong>How do you compare two <code>Secret&lt;Bytes&gt;</code> tags safely?</strong></p>\
-<input class=\"choice-input\" type=\"radio\" name=\"mp-sec\" id=\"mp-sec-ok\">\
-<input class=\"choice-input\" type=\"radio\" name=\"mp-sec\" id=\"mp-sec-bad\">\
-<div class=\"paddle-row paddle-row--2\">\
-<label class=\"choice-label\" for=\"mp-sec-ok\">ct_eq(a, b)</label>\
-<label class=\"choice-label\" for=\"mp-sec-bad\">a == b</label>\
-</div>\
-<div class=\"pg-result pg-r-ok\"><strong>PASS:</strong> <code>==</code> is blocked under SN-INV-01. Use <code>ct_eq</code> for constant-time compare. <a href=\"{}\">Open Secrets Drill &rarr;</a></div>\
-<div class=\"pg-result pg-r-bad\"><strong>TRY AGAIN:</strong> Standard equality fails Tier 0 check with <code>SN_INV_01</code>.</div>\
-</div>\
-<div class=\"stage-pane stage-pane-3\">\
-<p><strong>Which exit code fires when an <code>@fn:k</code> edit-CAS handle is stale?</strong></p>\
-<input class=\"choice-input\" type=\"radio\" name=\"mp-cas\" id=\"mp-cas-ok\">\
-<input class=\"choice-input\" type=\"radio\" name=\"mp-cas\" id=\"mp-cas-bad\">\
-<div class=\"paddle-row paddle-row--2\">\
-<label class=\"choice-label\" for=\"mp-cas-ok\">Exit code 2</label>\
-<label class=\"choice-label\" for=\"mp-cas-bad\">Exit code 0 (auto-merge)</label>\
-</div>\
-<div class=\"pg-result pg-r-ok\"><strong>PASS:</strong> Stale leases roll back and exit with code <code>2</code>. <a href=\"{}\">Open edit-CAS Drill &rarr;</a></div>\
-<div class=\"pg-result pg-r-bad\"><strong>TRY AGAIN:</strong> Stale handles fail closed with exit code <code>2</code>.</div>\
-</div>\
-</div>\n\
+<div class=\"card\"><div class=\"section-head\"><div><div class=\"eyebrow\">{} INTERACTIVE LABS</div><h2>Test {drill_count} Core Shulni Rules</h2><p class=\"muted\">Play browser-isolated WebGL2 labs on <code>shulni.dev</code> or run pure-CSS self-checks with zero JavaScript.</p></div><a class=\"btn btn-primary\" href=\"{}\">Open {drill_count} Labs {}</a></div></div>\n\
 </section>\n\
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY</div><h2>Three Repositories, Clear Boundaries</h2></div><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div>\n\
 <div class=\"grid grid-3\">\
-<a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">Local-first pure-Rust runtime, PTY multiplexer, OS sandbox, and Cedar policy gate.</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
-<a class=\"card-link\" href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">GUI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">Pure-Rust display IR, software compositor, hostile-input quarantine, and 512 MiB SBC framebuffer engine.</p></div><span class=\"card-foot\">prangri.sharbh.dev {}</span></a>\
-<div class=\"card card--active\"><div><div class=\"eyebrow\">COMPILER &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">Zero-dependency pure-Rust bootstrap compiler and strict ISO C11 systems language.</p></div><span class=\"card-foot\">shulni.sharbh.dev</span></div>\
+<a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">UI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">prangri.sharbh.dev {}</span></a>\
+<div class=\"card card--active\"><div><div class=\"eyebrow\">LANGUAGE &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">shulni.dev</span></div>\
 </div>\n\
 </section>\n\
-<section class=\"repro-section\"><div class=\"card\"><h2>Reproduce Locally</h2>\
-<p class=\"muted\">Verify the zero-dependency compiler workspace and this static site with Rust stable (no Node/npm required).</p>\
+<section id=\"quick-start\" class=\"repro-section\"><div class=\"card\"><h2>Quick Start</h2>\
+<p class=\"muted\">Build the compiler workspace and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
 <span class=\"cli-line\"><span class=\"cli-cmd\">cargo test --workspace &amp;&amp; cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo .</span></span></code></pre></div>\
 </div></section>\n",
         html_escape(&resolver.asset("brand/mark.svg")),
+        html_escape(&m.hero_eyebrow),
         html_escape(&data.version),
+        html_escape(&m.maturity),
+        html_escape(&m.hero_h1),
+        html_escape(&m.hero_lead),
+        icon("terminal"),
+        icon("arrow-right"),
         resolver.href("/waves/"),
         icon("code"),
-        bundle.modules.len(),
-        icon("arrow-right"),
+        resolver.href("/learn/"),
+        data.crates.len(),
+        html_escape(&m.backends),
         resolver.href("/reference/"),
         icon("book-open"),
-        resolver.href("/gates/"),
-        data.crates.len(),
-        bundle.modules.len(),
-        data.g2.tasks.len(),
         icon("cpu"),
         resolver.href("/waves/invariants/"),
         icon("arrow-right"),
         render_compiler_pipeline_svg(),
         resolver.href("/gates/"),
         icon("arrow-right"),
-        html_escape(&data.version),
-        resolver.href("/docs/specs/sn/"),
-        icon("arrow-right"),
+        resolver.href("/gates/"),
         icon("sparkles"),
         resolver.href("/learn/"),
         icon("arrow-right"),
-        resolver.href("/learn/effects/"),
-        resolver.href("/learn/secrets/"),
-        resolver.href("/learn/cas/"),
         icon("arrow-right"),
+        html_escape(&m.trinity_sharbh),
         icon("arrow-right"),
+        html_escape(&m.trinity_prangri),
         icon("arrow-right"),
+        html_escape(&m.trinity_shulni),
     )
 }
 
@@ -1346,13 +1326,23 @@ fn render_doc_article(
     )
 }
 
-fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
+fn render_learn_hub(drills: &[Drill], arcade_enabled: bool, resolver: &UrlResolver) -> String {
     let total_rounds: usize = drills.iter().map(|d| d.rounds.len()).sum();
+    let count = drills.len();
+    let lead = if arcade_enabled {
+        format!(
+            "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. Open any title below for the scoped WebGL2 3D arcade on <code>shulni.dev</code>, with pure-HTML/CSS fallback on every route."
+        )
+    } else {
+        format!(
+            "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. This build ships pure-HTML/CSS self-checks with 0 B JS and 0 B WASM."
+        )
+    };
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
-<div class=\"eyebrow\">{} 4 SHULNI WEBGL2 GAMES &amp; DRILLS &middot; {total_rounds} ROUNDS</div>\n\
+<div class=\"eyebrow\">{} {count} SHULNI INTERACTIVE LABS &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
-<p class=\"lead\">Four interactive games backed by real <code>srx-sn</code> diagnostics. Open any title below for the scoped WebGL2 3D arcade on <code>shulni.sharbh.dev</code>, with pure-HTML/CSS fallback everywhere.</p>\n\
+<p class=\"lead\">{lead}</p>\n\
 <div class=\"grid grid-2\">\n",
         resolver.href("/"),
         icon("compass"),
@@ -1363,6 +1353,8 @@ fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
             "arena" => "Open ARENA: FLOOR".to_owned(),
             "secrets" => "Open SECRET: OPAQUE".to_owned(),
             "cas" => "Open CAS: LEASE".to_owned(),
+            "ffi" => "Open C11: STRICT".to_owned(),
+            "pqc" => "Open PQC: XWING".to_owned(),
             _ => format!("Start {} Rounds", d.rounds.len()),
         };
         s.push_str(&format!(
@@ -1578,9 +1570,13 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 }
 
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
+    let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> Zero-dependency pure-Rust bootstrap compiler and strict ISO C11 systems language in the Sharbh Trinity. Version: {}.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Wave Gallery]({})\n- [Negative-Invariant Proofs]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Docs Hub]({})\n",
+        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes ship 0 B JS and 0 B WASM under script-src 'none'. Six arcade routes under /learn/ load SRI-pinned WebGL2 WASM.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Docs Hub]({})\n",
+        m.meta_description,
         data.version,
+        m.maturity,
+        data.license_summary,
         resolver.canonical("/spec/stdlib-index.yaml"),
         resolver.canonical("/spec/grammar.lark"),
         resolver.canonical("/build-manifest.json"),
@@ -1589,9 +1585,13 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/waves/invariants/"),
         resolver.canonical("/reference/"),
         resolver.canonical("/gates/"),
+        resolver.canonical("/learn/"),
         resolver.canonical("/docs/"),
     );
-    s.push_str("\n## Sharbh Trinity\n- [Sharbh (sharbh.dev)](https://sharbh.dev/)\n- [Prangri (prangri.sharbh.dev)](https://prangri.sharbh.dev/)\n- [Shulni (shulni.sharbh.dev)](https://shulni.sharbh.dev/)\n");
+    s.push_str(&format!(
+        "\n## Sharbh Trinity\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.sharbh.dev)](https://prangri.sharbh.dev/): {}\n",
+        m.trinity_sharbh, m.trinity_shulni, m.trinity_prangri
+    ));
     s.push_str("\n## Documentation\n");
     for d in &data.docs {
         s.push_str(&format!(
