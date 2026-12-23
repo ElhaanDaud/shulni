@@ -131,8 +131,12 @@ fn page_shell(
         nav_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
         mobile_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
     }
+    nav_links
+        .push_str("<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Market</a>");
     mobile_links.push_str(
-        "<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
+        "<a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a>\
+<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a>\
+<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
 <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (GUI)</a>",
     );
     mobile_links.push_str(
@@ -239,6 +243,7 @@ fn page_shell(
 </ul></div>\
 <div class=\"footer-col\"><h4>Machine Specs</h4><ul>\
 <li><a href=\"{}\">llms.txt</a></li>\
+<li><a href=\"{}\">llms-full.txt</a></li>\
 <li><a href=\"{}\">stdlib-index.yaml</a></li>\
 <li><a href=\"{}\">grammar.lark</a></li>\
 <li><a href=\"{}\">build-manifest.json</a></li>\
@@ -281,6 +286,7 @@ fn page_shell(
         html_escape(&ctx.resolver.href("/brand/")),
         html_escape(&ctx.resolver.href("/waves/invariants/")),
         html_escape(&ctx.resolver.href("/llms.txt")),
+        html_escape(&ctx.resolver.href("/llms-full.txt")),
         html_escape(&ctx.resolver.href("/spec/stdlib-index.yaml")),
         html_escape(&ctx.resolver.href("/spec/grammar.lark")),
         html_escape(&ctx.resolver.href("/build-manifest.json")),
@@ -587,7 +593,8 @@ pub fn emit_site(
 }
 
 fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
-    let mut switcher = String::from("<nav class=\"arcade-switcher\" aria-label=\"Switch arcade game\">");
+    let mut switcher =
+        String::from("<nav class=\"arcade-switcher\" aria-label=\"Switch arcade game\">");
     for (s, lbl) in [
         ("effects", "EFFECT: BREAKER"),
         ("arena", "ARENA: FLOOR"),
