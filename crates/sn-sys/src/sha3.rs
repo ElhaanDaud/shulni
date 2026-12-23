@@ -10,6 +10,7 @@ pub const SHA3_256_RATE_BYTES: usize = 136;
 pub const SHA3_256_DIGEST_BYTES: usize = 32;
 pub const SHA3_512_RATE_BYTES: usize = 72;
 pub const SHA3_512_DIGEST_BYTES: usize = 64;
+pub const SHAKE128_RATE_BYTES: usize = 168;
 pub const SHAKE256_RATE_BYTES: usize = 136;
 
 const SHA3_DOMAIN_SEP: u8 = 0x06;
@@ -297,6 +298,60 @@ pub fn sha3_512_digest(data: &[u8]) -> [u8; SHA3_512_DIGEST_BYTES] {
     let mut h = Sha3_512::new();
     h.update(data);
     h.finalize()
+}
+
+/// Incremental pure `#![no_std]` FIPS 202 `SHAKE128` extendable-output function.
+#[derive(Clone)]
+pub struct Shake128 {
+    sponge: KeccakSponge<SHAKE128_RATE_BYTES>,
+}
+
+impl Shake128 {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            sponge: KeccakSponge::new(),
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.sponge.update(data);
+    }
+
+    #[must_use]
+    pub fn finalize_xof(mut self) -> Shake128Reader {
+        self.sponge.finalize_pad(SHAKE_DOMAIN_SEP);
+        Shake128Reader {
+            sponge: self.sponge,
+        }
+    }
+}
+
+impl Default for Shake128 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Streaming reader produced by [`Shake128::finalize_xof`].
+#[derive(Clone)]
+pub struct Shake128Reader {
+    sponge: KeccakSponge<SHAKE128_RATE_BYTES>,
+}
+
+impl Shake128Reader {
+    /// Squeezes `out.len()` bytes from the `SHAKE128` sponge.
+    pub fn squeeze(&mut self, out: &mut [u8]) {
+        self.sponge.squeeze_bytes(out);
+    }
+}
+
+/// Computes one-shot FIPS 202 `SHAKE128` output into `out`.
+pub fn shake128_xof(data: &[u8], out: &mut [u8]) {
+    let mut xof = Shake128::new();
+    xof.update(data);
+    let mut reader = xof.finalize_xof();
+    reader.squeeze(out);
 }
 
 /// Computes one-shot FIPS 202 `SHAKE256` output into `out`.

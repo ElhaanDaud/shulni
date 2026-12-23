@@ -10,14 +10,18 @@ use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind, ConditionedEntropy,
     CoreReactor, ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES,
     ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode, MAX_BYTES_PER_RESEED,
+    MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES,
     McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull,
     SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
-    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, X25519_BASEPOINT,
-    chacha20_poly1305_open, chacha20_poly1305_seal, compsig_prehash_m_prime, ed25519_public_key,
-    ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand,
-    hkdf_sha256_extract, hmac_sha256, poly1305_mac, sha3_256_digest, sha3_512_digest,
-    sha256_digest, sha512_digest, shake256_xof, x25519, x25519_basepoint, x25519_checked,
-    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine,
+    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128, Shake256, SiliconStepping, SpscRing,
+    X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES, chacha20_poly1305_open,
+    chacha20_poly1305_seal, compsig_prehash_m_prime, ed25519_public_key, ed25519_sign,
+    ed25519_verify, ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand, hkdf_sha256_extract,
+    hmac_sha256, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
+    mlkem768_keygen_deterministic, mlkem768_validate_ek, poly1305_mac, sha3_256_digest,
+    sha3_512_digest, sha256_digest, sha512_digest, shake128_xof, shake256_xof, x25519,
+    x25519_basepoint, x25519_checked, xchacha20_poly1305_open, xchacha20_poly1305_seal,
+    xwing_combine,
 };
 
 #[test]
@@ -1056,6 +1060,187 @@ fn vault_ed25519_and_compsig_prehash_signing_end_to_end() -> Result<(), CryptoEr
         vault
             .sign_compsig_ed25519_leg(CryptoSuite::MlDsa65Ed25519Sha512, &stale_sk, ctx, msg)
             .err(),
+        Some(CryptoError::InvalidHandle)
+    );
+    Ok(())
+}
+
+#[test]
+fn shake128_and_mlkem768_match_nist_fips202_and_acvp_fips203_vectors() -> Result<(), CryptoError> {
+    // FIPS 202 SHAKE128 vectors (64-byte output)
+    let shake128_empty = hex_decode::<64>(
+        "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26\
+         3cb1eea988004b93103cfb0aeefd2a686e01fa4a58e8a3639ca8a1e3f9ae57e2",
+    );
+    let shake128_abc = hex_decode::<64>(
+        "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8\
+         44c50af32acd3f2cdd066568706f509bc1bdde58295dae3f891a9a0fca578378",
+    );
+    let mut out64 = [0u8; 64];
+    shake128_xof(b"", &mut out64);
+    assert_eq!(out64, shake128_empty);
+    shake128_xof(b"abc", &mut out64);
+    assert_eq!(out64, shake128_abc);
+
+    // Multi-block streaming squeeze (200 B > 168 B rate) matches one-shot.
+    let mut one_shot = [0u8; 200];
+    shake128_xof(b"shulni-shake128-stream", &mut one_shot);
+    let mut xof = Shake128::new();
+    xof.update(b"shulni-");
+    xof.update(b"shake128-stream");
+    let mut reader = xof.finalize_xof();
+    let mut streamed = [0u8; 200];
+    reader.squeeze(&mut streamed[..13]);
+    reader.squeeze(&mut streamed[13..170]);
+    reader.squeeze(&mut streamed[170..200]);
+    assert_eq!(streamed, one_shot);
+
+    // Official NIST ACVP FIPS 203 ML-KEM-768 KeyGen vectors (tc_id 26 and 27).
+    let d26 = hex_decode::<32>("662f991d44c84d2580dd89393968ec2ddd33b905195c3596ec5293cd714f78cb");
+    let z26 = hex_decode::<32>("c843f5583d31b7593c28859da3a127764d124352b6a7cc5b87d74ffc22894e05");
+    let mut seed26 = [0u8; MLKEM768_SEED_BYTES];
+    seed26[..32].copy_from_slice(&d26);
+    seed26[32..].copy_from_slice(&z26);
+    let (ek26, dk26) = mlkem768_keygen_deterministic(&seed26);
+    assert_eq!(
+        sha3_256_digest(&ek26),
+        hex_decode::<32>("fc9cb40f71a8c3d42287012fa224bba234ce4ca619b72a9a5641e610ebb871e5")
+    );
+    assert_eq!(
+        sha3_256_digest(&dk26),
+        hex_decode::<32>("9a9ad7b1d349aebd64272a4a9a7deca30d83b4be65ce0468f87295025bfb4def")
+    );
+
+    let d27 = hex_decode::<32>("114f6e375c8201cc037e3ce2d216cf42f6a7735c4658375fe5ac3c697d487073");
+    let z27 = hex_decode::<32>("2c8bf6441a8488118b48fe0c8ec4bd4cd0d10f69642d41089488bbe5948d1402");
+    let mut seed27 = [0u8; MLKEM768_SEED_BYTES];
+    seed27[..32].copy_from_slice(&d27);
+    seed27[32..].copy_from_slice(&z27);
+    let (ek27, dk27) = mlkem768_keygen_deterministic(&seed27);
+    assert_eq!(
+        sha3_256_digest(&ek27),
+        hex_decode::<32>("6bc5f350636641e895ddf9f34702762571dd6800d1020560b2a27eebce3d7c86")
+    );
+    assert_eq!(
+        sha3_256_digest(&dk27),
+        hex_decode::<32>("94b3cdf50be7f0ad62b8ab57cc9b821f622ecd187c0799f3f4e8acb29f934cac")
+    );
+
+    // Deterministic smoke round-trip + implicit rejection check.
+    let mut seed = [0u8; MLKEM768_SEED_BYTES];
+    for (i, slot) in seed.iter_mut().enumerate() {
+        *slot = i as u8;
+    }
+    let mut m = [0u8; MLKEM768_ENCAP_SEED_BYTES];
+    for (i, slot) in m.iter_mut().enumerate() {
+        *slot = (0x40 + i) as u8;
+    }
+    let (ek, dk) = mlkem768_keygen_deterministic(&seed);
+    assert!(mlkem768_validate_ek(&ek));
+    let (ct, ss_enc) = mlkem768_encapsulate_deterministic(&ek, &m)?;
+    let ss_dec = mlkem768_decapsulate(&dk, &ct);
+    let expected_ss = hex_decode::<MLKEM768_SS_BYTES>(
+        "9cddd089ffe70e3996e76f7c8d06746df34d07e8657bc0fcf2bb0e1c3084aea1",
+    );
+    assert_eq!(ss_enc, expected_ss);
+    assert_eq!(ss_dec, expected_ss);
+
+    let mut bad_ct = ct;
+    bad_ct[0] ^= 0x01;
+    let ss_rej = mlkem768_decapsulate(&dk, &bad_ct);
+    let expected_rej = hex_decode::<MLKEM768_SS_BYTES>(
+        "dcfc80c6db46ff7028e3a4398651c063ae7a42c107a6dc8cb07141861698ab92",
+    );
+    assert_eq!(ss_rej, expected_rej);
+
+    // Non-canonical encapsulation key (coefficient 0x0FFF >= 3329) fails closed.
+    let mut bad_ek: [u8; MLKEM768_EK_BYTES] = ek;
+    bad_ek[0] = 0xFF;
+    bad_ek[1] = 0x0F;
+    assert!(!mlkem768_validate_ek(&bad_ek));
+    assert_eq!(
+        mlkem768_encapsulate_deterministic(&bad_ek, &m),
+        Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}
+
+#[test]
+fn full_xwing_mlkem768_x25519_vault_to_xchacha_envelope_end_to_end() -> Result<(), CryptoError> {
+    let mut alice = McuStaticVault::<16>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut bob = McuStaticVault::<16>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+
+    let mut samples_a = [0u8; STARTUP_HEALTH_SAMPLES];
+    let mut samples_b = [0u8; STARTUP_HEALTH_SAMPLES];
+    for i in 0..STARTUP_HEALTH_SAMPLES {
+        samples_a[i] = (i as u8).wrapping_mul(19).wrapping_add(5);
+        samples_b[i] = (i as u8).wrapping_mul(43).wrapping_add(23);
+    }
+    alice.entropy_mut().feed_raw_slice(&samples_a)?;
+    bob.entropy_mut().feed_raw_slice(&samples_b)?;
+
+    let (bob_pk, bob_sk) = bob.generate_xwing_keypair()?;
+    assert_eq!(bob_pk.len(), XWING_PK_BYTES);
+    let (ct, alice_ss) = alice.xwing_encapsulate(&bob_pk)?;
+    assert_eq!(ct.len(), XWING_CT_BYTES);
+    let bob_ss = bob.xwing_decapsulate(&bob_sk, &ct)?;
+
+    let salt = b"srx-full-xwing-salt-v1";
+    let info = b"srx-full-xwing-aead-v1";
+    let alice_key = alice.derive_aead_key_from_shared(&alice_ss, salt, info)?;
+    let bob_key = bob.derive_aead_key_from_shared(&bob_ss, salt, info)?;
+
+    let aad = Aad::new(b"xwing-full-99");
+    let msg = b"pure-no-std-mlkem768-plus-x25519-xwing-envelope";
+    let mut env = [0u8; 256];
+    let elen = alice.seal_envelope(
+        CryptoSuite::XChaCha20Poly1305,
+        99,
+        &alice_key,
+        aad,
+        msg,
+        &mut env,
+    )?;
+
+    let mut plain = [0u8; 128];
+    let (hdr, plen) = bob.open_envelope(&bob_key, aad, &env[..elen], &mut plain)?;
+    assert_eq!(hdr.key_id, 99);
+    assert_eq!(plen, msg.len());
+    assert_eq!(&plain[..plen], msg);
+
+    // Tampering either the ML-KEM-768 leg or the X25519 leg fails closed.
+    let mut bad_mlkem = ct;
+    bad_mlkem[0] ^= 0x01;
+    let bad_ss_m = bob.xwing_decapsulate(&bob_sk, &bad_mlkem)?;
+    let bad_key_m = bob.derive_aead_key_from_shared(&bad_ss_m, salt, info)?;
+    assert_eq!(
+        bob.open_envelope(&bad_key_m, aad, &env[..elen], &mut plain),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let mut bad_x = ct;
+    bad_x[1088] ^= 0x01;
+    let bad_ss_x = bob.xwing_decapsulate(&bob_sk, &bad_x)?;
+    let bad_key_x = bob.derive_aead_key_from_shared(&bad_ss_x, salt, info)?;
+    assert_eq!(
+        bob.open_envelope(&bad_key_x, aad, &env[..elen], &mut plain),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Domain separation: XWingSeed handle cannot be used as X25519 KemDecapKey.
+    assert_eq!(
+        bob.x25519_dh(&bob_sk, &X25519_BASEPOINT).err(),
+        Some(CryptoError::InvalidHandle)
+    );
+
+    // Revocation invalidates stale handle.
+    let old_idx = bob_sk.index();
+    let old_gen = bob_sk.generation();
+    bob.revoke_xwing_key(bob_sk)?;
+    let stale: Secret<_> =
+        Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
+    assert_eq!(
+        bob.xwing_decapsulate(&stale, &ct).err(),
         Some(CryptoError::InvalidHandle)
     );
     Ok(())

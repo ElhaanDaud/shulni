@@ -20,6 +20,10 @@ use crate::ed25519::{
     ed25519_sign, ed25519_verify_compsig_leg,
 };
 use crate::entropy::{ConditionedEntropy, SiliconStepping};
+use crate::mlkem768::{
+    XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, xwing_decapsulate,
+    xwing_encapsulate_deterministic, xwing_keygen_deterministic,
+};
 use crate::sha3::xwing_combine;
 use crate::x25519::{X25519_KEY_BYTES, x25519_basepoint, x25519_checked};
 
@@ -33,6 +37,7 @@ enum SlotKind {
     SharedSecret,
     KemDecapKey,
     SignKey,
+    XWingSeed,
 }
 
 #[derive(Clone, Copy)]
@@ -268,6 +273,52 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             return Err(CryptoError::DowngradeRejected);
         }
         ed25519_verify_compsig_leg(vk, ctx, r, msg, sig)
+    }
+
+    /// Generates a full hybrid `X-Wing` (`ML-KEM-768` + `X25519`) keypair inside the vault.
+    pub fn generate_xwing_keypair(
+        &mut self,
+    ) -> Result<([u8; XWING_PK_BYTES], Secret<KemDecapKey>), CryptoError> {
+        let mut seed = [0u8; XWING_SEED_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        let pk = xwing_keygen_deterministic(&seed);
+        let res = self.alloc_slot(SlotKind::XWingSeed, &seed);
+        zeroize_bytes(&mut seed);
+        res.map(|handle| (pk, handle))
+    }
+
+    /// Encapsulates a full hybrid `X-Wing` ciphertext and stores the shared secret in the vault.
+    pub fn xwing_encapsulate(
+        &mut self,
+        peer_pk: &[u8; XWING_PK_BYTES],
+    ) -> Result<([u8; XWING_CT_BYTES], Secret<SharedSecret>), CryptoError> {
+        let mut eseed = [0u8; XWING_ENCAP_SEED_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut eseed)?;
+        let enc_res = xwing_encapsulate_deterministic(peer_pk, &eseed);
+        zeroize_bytes(&mut eseed);
+        let (ct, mut ss) = enc_res?;
+        let res = self.alloc_slot(SlotKind::SharedSecret, &ss);
+        zeroize_bytes(&mut ss);
+        res.map(|handle| (ct, handle))
+    }
+
+    /// Decapsulates a full hybrid `X-Wing` ciphertext using a vault-stored seed handle.
+    pub fn xwing_decapsulate(
+        &mut self,
+        sk: &Secret<KemDecapKey>,
+        ct: &[u8; XWING_CT_BYTES],
+    ) -> Result<Secret<SharedSecret>, CryptoError> {
+        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::XWingSeed)?;
+        let mut ss = xwing_decapsulate(&seed, ct);
+        zeroize_bytes(&mut seed);
+        let res = self.alloc_slot(SlotKind::SharedSecret, &ss);
+        zeroize_bytes(&mut ss);
+        res
+    }
+
+    /// Revokes and zeroizes an `X-Wing` seed handle, advancing the slot generation.
+    pub fn revoke_xwing_key(&mut self, handle: Secret<KemDecapKey>) -> Result<(), CryptoError> {
+        self.revoke_slot(handle.index(), handle.generation(), SlotKind::XWingSeed)
     }
 
     /// Generates an `X25519` keypair storing the private scalar inside the vault.

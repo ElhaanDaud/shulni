@@ -7,6 +7,7 @@ pub mod aead;
 pub mod digest;
 pub mod ed25519;
 pub mod entropy;
+pub mod mlkem768;
 pub mod reactor;
 pub mod sha3;
 pub mod spsc;
@@ -32,14 +33,22 @@ pub use entropy::{
     DEFAULT_RCT_CUTOFF, ENTROPY_COMPLIANCE_LABEL, MAX_BYTES_PER_RESEED, RepetitionCountTest,
     STARTUP_HEALTH_SAMPLES, Sha256, SiliconStepping, sha256_digest,
 };
+pub use mlkem768::{
+    MLKEM768_CT_BYTES, MLKEM768_DK_BYTES, MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES,
+    MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES,
+    XWING_SEED_BYTES, XWING_SS_BYTES, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
+    mlkem768_keygen_deterministic, mlkem768_validate_ek, xwing_decapsulate,
+    xwing_encapsulate_deterministic, xwing_keygen_deterministic,
+};
 pub use reactor::{
     BlockFfiPools, BlockPoolKind, CoreReactor, IdleWaitMode, PERIODIC_IDLE_TIMERS, ReactorError,
     SQPOLL_ENABLED,
 };
 pub use sha3::{
     SHA3_256_DIGEST_BYTES, SHA3_256_RATE_BYTES, SHA3_512_DIGEST_BYTES, SHA3_512_RATE_BYTES,
-    SHAKE256_RATE_BYTES, Sha3_256, Sha3_512, Shake256, Shake256Reader, sha3_256_digest,
-    sha3_512_digest, shake256_xof, xwing_combine,
+    SHAKE128_RATE_BYTES, SHAKE256_RATE_BYTES, Sha3_256, Sha3_512, Shake128, Shake128Reader,
+    Shake256, Shake256Reader, sha3_256_digest, sha3_512_digest, shake128_xof, shake256_xof,
+    xwing_combine,
 };
 pub use spsc::{RingFull, SpscRing};
 pub use vault::McuStaticVault;

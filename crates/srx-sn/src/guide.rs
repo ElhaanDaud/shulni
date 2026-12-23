@@ -48,10 +48,10 @@ helpers:
     - \"stdlib/sn-sys (sn_sys::{spsc,entropy,reactor}, zero-Alloc, sn.lock)\"
     - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
     - \"digest: Sha512, sha512_digest, hmac_sha256, hkdf_sha256_extract, hkdf_sha256_expand\"
-    - \"sha3: Sha3_256, Sha3_512, Shake256, xwing_combine\"
+    - \"sha3: Sha3_256, Sha3_512, Shake128, Shake256, xwing_combine\"
     - \"reactor: CoreReactor<SLOTS>, BlockFfiPools, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
     - \"spsc: SpscRing<T, CAP>, RingFull\"
-    - \"tier1_excluded: aead, ed25519, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
+    - \"tier1_excluded: aead, ed25519, mlkem768, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
