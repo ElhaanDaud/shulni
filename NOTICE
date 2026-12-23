@@ -1,5 +1,6 @@
-Shulni (`sn` / `.sn`)
-Copyright (c) 2026 Sarvex ☠ Jatasra
+Shulni (sn / .sn)
+Copyright 2026 Sarvex Jatasra
 
-This project is part of the Sharbh Trinity (`Sharbh -> Prangri -> Shulni`).
-Core source code and original documentation are licensed under the MIT License (see LICENSE).
+This project is part of the Sharbh Trinity (Sharbh, Prangri, Shulni).
+Core source code and original documentation are licensed under the Apache License, Version 2.0 (LICENSE).
+The linked runtime library crate (crates/sn-base) is licensed under Apache-2.0 WITH LLVM-exception.

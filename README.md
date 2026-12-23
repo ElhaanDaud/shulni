@@ -113,7 +113,7 @@ Modern systems toolchains create five bottlenecks for local-first Agentic Develo
 1. **GUI lifetime and observer friction in Rust:** Cyclic widget trees push Rust UIs toward `Rc<RefCell<...>>` or `Entity<T>` graphs and observer leaks. Slow incremental UI rebuilds delay agent edit cycles.
 2. **Hardware and power floor mismatch:** Desktop GPU stacks require Metal, Vulkan, DirectX, or Mesa `Lavapipe`. That footprint fails on a `512 MiB` Linux ARM SBC (`<= 32 MiB` idle `VmRSS`) and cannot emit static no-MMU binaries for `RP2350` (`520 KiB` SRAM).
 3. **Local `7B`-`14B` model friction on Rust:** Small local models spend extra tokens and retries on explicit lifetimes, macros, split sync/async functions, and long compiler errors. Gate `G2` tests this hypothesis against harness-matched constrained Rust.
-4. **Divergent external research languages:** Experimental languages explore effects, AST hashing, and contracts, but none pairs syntax, capability seams, and Misery Floor targets under a clean-room `MIT` license.
+4. **Divergent external research languages:** Experimental languages explore effects, AST hashing, and contracts, but none pairs syntax, capability seams, and Misery Floor targets under a clean-room `Apache-2.0` license (`sn-base` `LLVM-exception`).
 5. **Full-rewrite stall risk:** Halting Track A (`Sharbh` on stable Rust and `gpui`) to build a new compiler stops product delivery. Shulni runs in an isolated Track B repository behind pass/fail gates.
 
 ### How Shulni Compares
@@ -124,7 +124,7 @@ Modern systems toolchains create five bottlenecks for local-first Agentic Develo
 | **Constrained hardware floor** | `<= 32 MiB` SBC; `<= 256 KiB` `RP2350` SRAM | Needs careful `#![no_std]` subset | Strong floor; weak safety | Rare bare-metal or no-MMU support |
 | **Algebraic effects** | Explicit single-shot `! { ... }` rows | Separate sync/async and trait stacks | None | Often multi-shot or runtime-heavy |
 | **`7B`-`14B` local LLM edits** | Sidecar `edit-CAS` `@fn:k` handles (`G15`) | Macros and long lifetime errors | Unsafe footguns without proofs | Unproven on local agent loops |
-| **Clean-room `MIT` + PQC opacity** | `MIT` core; `SN-INV-01` affine `Secret<T>` | Library-level secrecy conventions | No compiler-enforced opacity | Unaudited or incompatible licenses |
+| **Clean-room `Apache-2.0` + PQC opacity** | `Apache-2.0` core (`sn-base` `LLVM-exception`); `SN-INV-01` affine `Secret<T>` | Library-level secrecy conventions | No compiler-enforced opacity | Unaudited or incompatible licenses |
 
 ---
 
@@ -276,7 +276,7 @@ Explore the full Trinity: [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, cente
 
 ## License and Author
 
-MIT License — Copyright (c) 2026 Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE)).
+Apache-2.0 License (`sn-base` `Apache-2.0 WITH LLVM-exception`) — Copyright 2026 Sarvex Jatasra (`sarvex.jatasra@gmail.com`). Zero CLA required. Permissive Cargo dependencies only ([LICENSE](./LICENSE)).
 
 * **Community:** [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
 * **Writing standard:** Version `0.0.1` · Active Scaffold · Simplified Technical English (`ASD-STE100 Issue 9`).

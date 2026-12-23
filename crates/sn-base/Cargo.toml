@@ -4,7 +4,7 @@ description = "Pure no_std zero-alloc core stdlib for Shulni (slices, arenas, le
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 WITH LLVM-exception"
 repository.workspace = true
 authors.workspace = true
 

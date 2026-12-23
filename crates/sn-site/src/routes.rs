@@ -236,7 +236,7 @@ fn page_shell(
 <li><a href=\"{}\">rss.xml</a></li>\
 </ul></div>\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
-<span><strong>SHULNI</strong> v{} &middot; MIT License &middot; ASD-STE100 Issue 9</span>\
+<span><strong>SHULNI</strong> v{} &middot; Apache-2.0 License &middot; ASD-STE100 Issue 9</span>\
 <span class=\"nowrap\">{runtime_label} &middot; Commit <code>{}</code></span>\
 </div></div><!--/email_off--></footer>\n{extra_script}</body>\n</html>\n",
         html_escape(&ctx.dark_theme_color),
