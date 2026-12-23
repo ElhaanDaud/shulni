@@ -72,6 +72,7 @@ pub struct LoadedPackage {
 enum ItemKind {
     Struct,
     Enum,
+    Interface,
     Const,
     Fn,
 }
@@ -394,9 +395,17 @@ fn collect_qualified_paths_in_expr(expr: &Expr, out: &mut Vec<(Vec<String>, Span
             out.push((n.split("::").map(str::to_owned).collect(), *s));
         }
         Expr::Ident(_, _) => {}
-        Expr::Call { callee, args, span } => {
+        Expr::Call {
+            callee,
+            type_args,
+            args,
+            span,
+        } => {
             if callee.contains("::") {
                 out.push((callee.split("::").map(str::to_owned).collect(), *span));
+            }
+            for ta in type_args {
+                collect_qualified_paths_in_ty(ta, out, *span);
             }
             for a in args {
                 collect_qualified_paths_in_expr(a, out);
@@ -419,9 +428,17 @@ fn collect_qualified_paths_in_expr(expr: &Expr, out: &mut Vec<(Vec<String>, Span
             }
         }
         Expr::ArrayRepeat { value, .. } => collect_qualified_paths_in_expr(value, out),
-        Expr::StructLit { name, fields, span } => {
+        Expr::StructLit {
+            name,
+            type_args,
+            fields,
+            span,
+        } => {
             if name.contains("::") {
                 out.push((name.split("::").map(str::to_owned).collect(), *span));
+            }
+            for ta in type_args {
+                collect_qualified_paths_in_ty(ta, out, *span);
             }
             for (_, v) in fields {
                 collect_qualified_paths_in_expr(v, out);
@@ -508,6 +525,30 @@ fn collect_module_refs(ast: &Module) -> Vec<(Vec<String>, Span)> {
             if let Some(p) = &v.payload {
                 collect_qualified_paths_in_ty(p, &mut out, en.span);
             }
+        }
+    }
+    for iface in &ast.interfaces {
+        for m in &iface.methods {
+            for p in &m.params {
+                collect_qualified_paths_in_ty(&p.ty, &mut out, m.span);
+            }
+            collect_qualified_paths_in_ty(&m.ret_ty, &mut out, m.span);
+        }
+    }
+    for imp in &ast.impls {
+        if imp.interface_name.contains("::") {
+            out.push((
+                imp.interface_name.split("::").map(str::to_owned).collect(),
+                imp.span,
+            ));
+        }
+        collect_qualified_paths_in_ty(&imp.target_ty, &mut out, imp.span);
+        for m in &imp.methods {
+            for p in &m.params {
+                collect_qualified_paths_in_ty(&p.ty, &mut out, m.span);
+            }
+            collect_qualified_paths_in_ty(&m.ret_ty, &mut out, m.span);
+            collect_qualified_paths_in_stmts(&m.body, &mut out);
         }
     }
     for c in &ast.consts {
@@ -816,6 +857,21 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
                 },
             );
         }
+        for iface in &lm.ast.interfaces {
+            let mangled = format!("{prefix}{}", iface.name);
+            rewriter
+                .type_map
+                .insert(iface.name.clone(), mangled.clone());
+            exports.items.insert(
+                iface.name.clone(),
+                ExportEntry {
+                    is_pub: iface.is_pub,
+                    kind: ItemKind::Interface,
+                    mangled,
+                    variants: BTreeMap::new(),
+                },
+            );
+        }
         for c in &lm.ast.consts {
             let mangled = format!("{prefix}{}", c.name);
             rewriter.value_map.insert(c.name.clone(), mangled.clone());
@@ -930,7 +986,7 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
                 }
             } else {
                 match entry.kind {
-                    ItemKind::Struct | ItemKind::Enum => {
+                    ItemKind::Struct | ItemKind::Enum | ItemKind::Interface => {
                         rewriter
                             .type_map
                             .insert(full.clone(), entry.mangled.clone());
@@ -972,6 +1028,17 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             }
             merged.enums.push(en2);
         }
+        for iface in &lm.ast.interfaces {
+            let mut i2 = iface.clone();
+            i2.name = format!("{prefix}{}", iface.name);
+            for m in &mut i2.methods {
+                for p in &mut m.params {
+                    rewriter.rewrite_ty(&mut p.ty);
+                }
+                rewriter.rewrite_ty(&mut m.ret_ty);
+            }
+            merged.interfaces.push(i2);
+        }
         for c in &lm.ast.consts {
             let mut c2 = c.clone();
             c2.name = format!("{prefix}{}", c.name);
@@ -1006,6 +1073,26 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             rewriter.rewrite_stmts(&mut f2.body);
             rewriter.local_scopes.pop();
             merged.functions.push(f2);
+        }
+        for imp in &lm.ast.impls {
+            let mut imp2 = imp.clone();
+            if let Some(mapped) = rewriter.type_map.get(&imp2.interface_name) {
+                imp2.interface_name = mapped.clone();
+            }
+            rewriter.rewrite_ty(&mut imp2.target_ty);
+            for m in &mut imp2.methods {
+                rewriter.local_scopes.push(BTreeSet::new());
+                for p in &mut m.params {
+                    rewriter.rewrite_ty(&mut p.ty);
+                    if let Some(sc) = rewriter.local_scopes.last_mut() {
+                        sc.insert(p.name.clone());
+                    }
+                }
+                rewriter.rewrite_ty(&mut m.ret_ty);
+                rewriter.rewrite_stmts(&mut m.body);
+                rewriter.local_scopes.pop();
+            }
+            merged.impls.push(imp2);
         }
 
         exports_map.insert(mod_path.clone(), exports);
@@ -1095,7 +1182,7 @@ fn lookup_export<'a>(
 
 fn register_import_binding(rewriter: &mut AstRewriter, local_name: &str, entry: &ExportEntry) {
     match entry.kind {
-        ItemKind::Struct | ItemKind::Enum => {
+        ItemKind::Struct | ItemKind::Enum | ItemKind::Interface => {
             rewriter
                 .type_map
                 .insert(local_name.to_owned(), entry.mangled.clone());
@@ -1274,7 +1361,15 @@ impl AstRewriter {
                     }
                 }
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee,
+                type_args,
+                args,
+                ..
+            } => {
+                for ta in type_args {
+                    self.rewrite_ty(ta);
+                }
                 for a in args {
                     self.rewrite_expr(a);
                 }
@@ -1301,7 +1396,15 @@ impl AstRewriter {
                 }
             }
             Expr::ArrayRepeat { value, .. } => self.rewrite_expr(value),
-            Expr::StructLit { name, fields, .. } => {
+            Expr::StructLit {
+                name,
+                type_args,
+                fields,
+                ..
+            } => {
+                for ta in type_args {
+                    self.rewrite_ty(ta);
+                }
                 if let Some(mapped) = self.type_map.get(name) {
                     *name = mapped.clone();
                 }

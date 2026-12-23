@@ -54,14 +54,18 @@ Wave 0 implements a minimal expression-oriented grammar with zero macros, zero i
 
 ```text
 module        := item*
-item          := use_decl | const_decl | struct_decl | enum_decl | extern_decl | fn_decl
+item          := use_decl | const_decl | struct_decl | enum_decl | interface_decl | impl_decl | extern_decl | fn_decl
 use_decl      := "pub"? "use" IDENT ("::" IDENT)+ ("as" IDENT)? ";"?
 path_ident    := IDENT ("::" IDENT)*
+expr_path     := IDENT ("::" ("<" type ("," type)* ","? ">" | IDENT))*
+type_params   := "<" IDENT (":" path_ident)? ("," IDENT (":" path_ident)?)* ","? ">"
 const_decl    := "pub"? "const" IDENT ":" type "=" expr ";"?
-struct_decl   := "pub"? "struct" IDENT "{" (IDENT ":" type ("," IDENT ":" type)* ","?)? "}"
-enum_decl     := "pub"? "enum" IDENT "{" (IDENT ("(" type ")")? ("," ...)* ","?)? "}"
+struct_decl   := "pub"? "struct" IDENT type_params? "{" (IDENT ":" type ("," IDENT ":" type)* ","?)? "}"
+enum_decl     := "pub"? "enum" IDENT type_params? "{" (IDENT ("(" type ")")? ("," ...)* ","?)? "}"
+interface_decl := "pub"? "interface" IDENT "{" ("fn" IDENT "(" params? ")" ("->" type)? effect_row? ";"?)* "}"
+impl_decl     := "impl" path_ident "for" type "{" fn_decl* "}"
 extern_decl   := "extern" "fn" IDENT "(" params? ")" ("->" type)? effect_row? ";"?
-fn_decl       := ("@" "crypto_leaf")? "pub"? "fn" IDENT "(" params? ")" ("->" type)? effect_row? contract* block
+fn_decl       := ("@" "crypto_leaf")? "pub"? "fn" IDENT type_params? "(" params? ")" ("->" type)? effect_row? contract* block
 effect_row    := "!" "{" (EFFECT ("," EFFECT)* ","?)? "}"
 contract      := ("requires" | "ensures") expr
 type          := "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
@@ -86,7 +90,7 @@ match_expr    := "match" expr "{" (pattern "=>" expr ("," pattern "=>" expr)* ",
 pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 ```
 
-`sn.toml` manifests, deterministic multi-file module graphs, visibility checks, `::` paths, and `SHA-256` `sn.lock` lockfiles are implemented by `t-v02-modules` (`pkg-check`, `pkg-lock`, `pkg-emit-c11`). `guide.rs` `LLGUIDANCE_EBNF` mirrors this exact `frontend.rs` grammar (`SN-DEF-004` closed by `t-v01-ebnf-sync`; `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` lowering implemented in `t-v01-real-types`).
+`t-v02-generics` closes `SN-DEF-001` with monomorphized generic `struct`/`enum`/`fn` lowering, turbofish `::<T>` syntax, and zero-vtable closed static `interface`/`impl` dispatch (`mono.rs`). `sn.toml` manifests, deterministic multi-file module graphs, visibility checks, `::` paths, and `SHA-256` `sn.lock` lockfiles are implemented by `t-v02-modules` (`pkg-check`, `pkg-lock`, `pkg-emit-c11`). `guide.rs` `LLGUIDANCE_EBNF` mirrors this exact `frontend.rs` grammar (`SN-DEF-004` closed by `t-v01-ebnf-sync`; `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` lowering implemented in `t-v01-real-types`).
 
 * **Primitive types:** `Unit`, `Bool`, `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`, `F32`, `F64`, `Str`, `Bytes`.
 * **Effect identifiers:** `Io`, `Timer`, `Task`, `Alloc`, `BlockFfi`, `PqcKem`, `PqcSign`, `Entropy`.

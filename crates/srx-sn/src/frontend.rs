@@ -368,6 +368,7 @@ pub enum Expr {
     Ident(String, Span),
     Call {
         callee: String,
+        type_args: Vec<Ty>,
         args: Vec<Expr>,
         span: Span,
     },
@@ -395,6 +396,7 @@ pub enum Expr {
     },
     StructLit {
         name: String,
+        type_args: Vec<Ty>,
         fields: Vec<(String, Expr)>,
         span: Span,
     },
@@ -451,12 +453,48 @@ impl Expr {
     }
 }
 
+/// Generic type parameter with optional single closed-interface bound (`T: Bound`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeParam {
+    pub name: String,
+    pub bound: Option<String>,
+}
+
+/// Method signature inside a closed static `interface` declaration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceMethod {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret_ty: Ty,
+    pub effects: Option<Vec<Effect>>,
+    pub span: Span,
+}
+
+/// Closed static interface declaration (`interface Name { fn ... }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InterfaceDecl {
+    pub is_pub: bool,
+    pub name: String,
+    pub methods: Vec<InterfaceMethod>,
+    pub span: Span,
+}
+
+/// Interface implementation block (`impl Interface for Type { fn ... }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImplDecl {
+    pub interface_name: String,
+    pub target_ty: Ty,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
 /// Top-level function declaration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FnDecl {
     pub is_pub: bool,
     pub is_crypto_leaf: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret_ty: Ty,
     pub effects: Option<Vec<Effect>>,
@@ -470,6 +508,7 @@ pub struct FnDecl {
 pub struct StructDecl {
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<Field>,
     pub span: Span,
 }
@@ -479,6 +518,7 @@ pub struct StructDecl {
 pub struct EnumDecl {
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<Variant>,
     pub span: Span,
 }
@@ -519,9 +559,11 @@ pub struct Module {
     pub uses: Vec<UseDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
+    pub interfaces: Vec<InterfaceDecl>,
     pub consts: Vec<ConstDecl>,
     pub externs: Vec<ExternDecl>,
     pub functions: Vec<FnDecl>,
+    pub impls: Vec<ImplDecl>,
 }
 
 const FORBIDDEN_KEYWORDS: &[&str] = &[
@@ -1115,6 +1157,161 @@ impl<'a> Parser<'a> {
         Ok((out, last_span))
     }
 
+    fn parse_expr_path_tail(
+        &mut self,
+        first: String,
+        first_span: Span,
+    ) -> Result<(String, Vec<Ty>, Span), Diagnostic> {
+        let mut out = first;
+        let mut type_args = Vec::new();
+        let mut last_span = first_span;
+        while self.eat_colon_colon() {
+            if matches!(self.peek().kind, TokKind::Lt) {
+                self.bump();
+                while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
+                    type_args.push(self.parse_ty()?);
+                    if !matches!(self.peek().kind, TokKind::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                let gt_span = self.peek().span;
+                self.expect_ty_gt()?;
+                last_span = gt_span;
+            } else {
+                let (seg, span) = self.expect_ident()?;
+                out.push_str("::");
+                out.push_str(&seg);
+                last_span = span;
+            }
+        }
+        Ok((out, type_args, last_span))
+    }
+
+    fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, Diagnostic> {
+        if !matches!(self.peek().kind, TokKind::Lt) {
+            return Ok(Vec::new());
+        }
+        self.bump();
+        let mut params = Vec::new();
+        while !matches!(self.peek().kind, TokKind::Gt | TokKind::Shr | TokKind::Eof) {
+            let (name, _) = self.expect_ident()?;
+            let bound = if matches!(self.peek().kind, TokKind::Colon) {
+                self.bump();
+                let (bfirst, bspan) = self.expect_ident()?;
+                let (bfull, _) = self.parse_path_tail(bfirst, bspan)?;
+                Some(bfull)
+            } else {
+                None
+            };
+            params.push(TypeParam { name, bound });
+            if !matches!(self.peek().kind, TokKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect_ty_gt()?;
+        Ok(params)
+    }
+
+    fn parse_interface(&mut self, is_pub: bool) -> Result<InterfaceDecl, Diagnostic> {
+        let (name, start) = self.expect_ident()?;
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            if !self.eat_kw("fn") {
+                let tok = self.peek().clone();
+                return Err(diag(
+                    "SYN_IFACE_METHOD",
+                    self.file,
+                    tok.span,
+                    "",
+                    "Expected 'fn' inside interface block.",
+                    FixKind::Mechanical,
+                ));
+            }
+            let (mname, mspan) = self.expect_ident()?;
+            let params = self.parse_params()?;
+            let ret_ty = if matches!(self.peek().kind, TokKind::Arrow) {
+                self.bump();
+                self.parse_ty()?
+            } else {
+                Ty::Named("Unit".to_owned())
+            };
+            let effects = if matches!(self.peek().kind, TokKind::Bang) {
+                Some(self.parse_effect_row()?)
+            } else {
+                None
+            };
+            if matches!(self.peek().kind, TokKind::Semi) {
+                self.bump();
+            }
+            methods.push(InterfaceMethod {
+                name: mname,
+                params,
+                ret_ty,
+                effects,
+                span: mspan,
+            });
+        }
+        let end = self.expect_tok(&TokKind::RBrace)?;
+        Ok(InterfaceDecl {
+            is_pub,
+            name,
+            methods,
+            span: Span {
+                line: start.line,
+                col: start.col,
+                end_line: end.span.line,
+            },
+        })
+    }
+
+    fn parse_impl(&mut self) -> Result<ImplDecl, Diagnostic> {
+        let (ifirst, start) = self.expect_ident()?;
+        let (interface_name, _) = self.parse_path_tail(ifirst, start)?;
+        if !self.eat_kw("for") {
+            let tok = self.peek().clone();
+            return Err(diag(
+                "SYN_IMPL_FOR",
+                self.file,
+                tok.span,
+                "",
+                "Expected 'for' in impl declaration.",
+                FixKind::Mechanical,
+            ));
+        }
+        let target_ty = self.parse_ty()?;
+        self.expect_tok(&TokKind::LBrace)?;
+        let mut methods = Vec::new();
+        while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let is_pub = self.eat_kw("pub");
+            if !self.eat_kw("fn") {
+                let tok = self.peek().clone();
+                return Err(diag(
+                    "SYN_IMPL_METHOD",
+                    self.file,
+                    tok.span,
+                    "",
+                    "Expected 'fn' inside impl block.",
+                    FixKind::Mechanical,
+                ));
+            }
+            methods.push(self.parse_fn(is_pub, false)?);
+        }
+        let end = self.expect_tok(&TokKind::RBrace)?;
+        Ok(ImplDecl {
+            interface_name,
+            target_ty,
+            methods,
+            span: Span {
+                line: start.line,
+                col: start.col,
+                end_line: end.span.line,
+            },
+        })
+    }
+
     fn parse_use(&mut self, is_pub: bool) -> Result<UseDecl, Diagnostic> {
         let (first, start) = self.expect_ident()?;
         let mut path = vec![first];
@@ -1205,6 +1402,22 @@ impl<'a> Parser<'a> {
                         self.sync_item();
                     }
                 }
+            } else if self.eat_kw("interface") {
+                match self.parse_interface(is_pub) {
+                    Ok(iface) => m.interfaces.push(iface),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else if !is_pub && self.eat_kw("impl") {
+                match self.parse_impl() {
+                    Ok(imp) => m.impls.push(imp),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
             } else if self.eat_kw("const") {
                 match self.parse_const(is_pub) {
                     Ok(c) => m.consts.push(c),
@@ -1241,7 +1454,15 @@ impl<'a> Parser<'a> {
             if let TokKind::Ident(ref s) = self.peek().kind
                 && matches!(
                     s.as_str(),
-                    "pub" | "use" | "fn" | "struct" | "enum" | "const" | "extern"
+                    "pub"
+                        | "use"
+                        | "fn"
+                        | "struct"
+                        | "enum"
+                        | "interface"
+                        | "impl"
+                        | "const"
+                        | "extern"
                 )
             {
                 break;
@@ -1339,6 +1560,7 @@ impl<'a> Parser<'a> {
 
     fn parse_fn(&mut self, is_pub: bool, is_crypto_leaf: bool) -> Result<FnDecl, Diagnostic> {
         let (name, start) = self.expect_ident()?;
+        let type_params = self.parse_type_params()?;
         let params = self.parse_params()?;
         let ret_ty = if matches!(self.peek().kind, TokKind::Arrow) {
             self.bump();
@@ -1372,6 +1594,7 @@ impl<'a> Parser<'a> {
             is_pub,
             is_crypto_leaf,
             name,
+            type_params,
             params,
             ret_ty,
             effects,
@@ -1424,6 +1647,7 @@ impl<'a> Parser<'a> {
 
     fn parse_struct(&mut self, is_pub: bool) -> Result<StructDecl, Diagnostic> {
         let (name, start) = self.expect_ident()?;
+        let type_params = self.parse_type_params()?;
         self.expect_tok(&TokKind::LBrace)?;
         let mut fields = Vec::new();
         while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
@@ -1440,6 +1664,7 @@ impl<'a> Parser<'a> {
         Ok(StructDecl {
             is_pub,
             name,
+            type_params,
             fields,
             span: Span {
                 line: start.line,
@@ -1451,6 +1676,7 @@ impl<'a> Parser<'a> {
 
     fn parse_enum(&mut self, is_pub: bool) -> Result<EnumDecl, Diagnostic> {
         let (name, start) = self.expect_ident()?;
+        let type_params = self.parse_type_params()?;
         self.expect_tok(&TokKind::LBrace)?;
         let mut variants = Vec::new();
         while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
@@ -1476,6 +1702,7 @@ impl<'a> Parser<'a> {
         Ok(EnumDecl {
             is_pub,
             name,
+            type_params,
             variants,
             span: Span {
                 line: start.line,
@@ -1947,13 +2174,15 @@ impl<'a> Parser<'a> {
                 })
             }
             TokKind::Ident(name) => {
-                let (full_name, last_span) = self.parse_path_tail(name, tok.span)?;
+                let (full_name, type_args, last_span) =
+                    self.parse_expr_path_tail(name, tok.span)?;
                 if matches!(self.peek().kind, TokKind::LParen)
                     && self.peek().span.line == last_span.line
                 {
                     let args = self.parse_args()?;
                     Ok(Expr::Call {
                         callee: full_name,
+                        type_args,
                         args,
                         span: tok.span,
                     })
@@ -1980,6 +2209,7 @@ impl<'a> Parser<'a> {
                     self.expect_tok(&TokKind::RBrace)?;
                     Ok(Expr::StructLit {
                         name: full_name,
+                        type_args,
                         fields,
                         span: tok.span,
                     })
@@ -2042,6 +2272,7 @@ pub fn format_module(m: &Module) -> String {
         }
         out.push_str("struct ");
         out.push_str(&s.name);
+        fmt_type_params(&s.type_params, &mut out);
         out.push_str(" {\n");
         for f in &s.fields {
             out.push_str("    ");
@@ -2058,6 +2289,7 @@ pub fn format_module(m: &Module) -> String {
         }
         out.push_str("enum ");
         out.push_str(&e.name);
+        fmt_type_params(&e.type_params, &mut out);
         out.push_str(" {\n");
         for v in &e.variants {
             out.push_str("    ");
@@ -2068,6 +2300,26 @@ pub fn format_module(m: &Module) -> String {
                 out.push(')');
             }
             out.push_str(",\n");
+        }
+        out.push_str("}\n\n");
+    }
+    for iface in &m.interfaces {
+        if iface.is_pub {
+            out.push_str("pub ");
+        }
+        out.push_str("interface ");
+        out.push_str(&iface.name);
+        out.push_str(" {\n");
+        for meth in &iface.methods {
+            out.push_str("    fn ");
+            out.push_str(&meth.name);
+            fmt_params(&meth.params, &mut out);
+            out.push_str(" -> ");
+            out.push_str(&meth.ret_ty.to_string());
+            if let Some(ref effs) = meth.effects {
+                fmt_effects(effs, &mut out);
+            }
+            out.push('\n');
         }
         out.push_str("}\n\n");
     }
@@ -2095,30 +2347,18 @@ pub fn format_module(m: &Module) -> String {
         out.push_str("\n\n");
     }
     for f in &m.functions {
-        if f.is_crypto_leaf {
-            out.push_str("@crypto_leaf\n");
-        }
-        if f.is_pub {
-            out.push_str("pub ");
-        }
-        out.push_str("fn ");
-        out.push_str(&f.name);
-        fmt_params(&f.params, &mut out);
-        out.push_str(" -> ");
-        out.push_str(&f.ret_ty.to_string());
-        if let Some(ref effs) = f.effects {
-            fmt_effects(effs, &mut out);
-        }
-        for c in &f.contracts {
-            out.push_str(if c.is_ensures {
-                " ensures "
-            } else {
-                " requires "
-            });
-            fmt_expr(&c.expr, &mut out, 0);
-        }
+        fmt_fn_decl(f, &mut out, 0);
+        out.push('\n');
+    }
+    for imp in &m.impls {
+        out.push_str("impl ");
+        out.push_str(&imp.interface_name);
+        out.push_str(" for ");
+        out.push_str(&imp.target_ty.to_string());
         out.push_str(" {\n");
-        fmt_stmts(&f.body, &mut out, 1);
+        for f in &imp.methods {
+            fmt_fn_decl(f, &mut out, 1);
+        }
         out.push_str("}\n\n");
     }
     while out.ends_with("\n\n") {
@@ -2128,6 +2368,71 @@ pub fn format_module(m: &Module) -> String {
         out.push('\n');
     }
     out
+}
+
+fn fmt_type_params(params: &[TypeParam], out: &mut String) {
+    if params.is_empty() {
+        return;
+    }
+    out.push('<');
+    for (i, p) in params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&p.name);
+        if let Some(ref b) = p.bound {
+            out.push_str(": ");
+            out.push_str(b);
+        }
+    }
+    out.push('>');
+}
+
+fn fmt_type_args(args: &[Ty], out: &mut String) {
+    if args.is_empty() {
+        return;
+    }
+    out.push_str("::<");
+    for (i, a) in args.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&a.to_string());
+    }
+    out.push('>');
+}
+
+fn fmt_fn_decl(f: &FnDecl, out: &mut String, indent: usize) {
+    let pad = "    ".repeat(indent);
+    if f.is_crypto_leaf {
+        out.push_str(&pad);
+        out.push_str("@crypto_leaf\n");
+    }
+    out.push_str(&pad);
+    if f.is_pub {
+        out.push_str("pub ");
+    }
+    out.push_str("fn ");
+    out.push_str(&f.name);
+    fmt_type_params(&f.type_params, out);
+    fmt_params(&f.params, out);
+    out.push_str(" -> ");
+    out.push_str(&f.ret_ty.to_string());
+    if let Some(ref effs) = f.effects {
+        fmt_effects(effs, out);
+    }
+    for c in &f.contracts {
+        out.push_str(if c.is_ensures {
+            " ensures "
+        } else {
+            " requires "
+        });
+        fmt_expr(&c.expr, out, indent);
+    }
+    out.push_str(" {\n");
+    fmt_stmts(&f.body, out, indent + 1);
+    out.push_str(&pad);
+    out.push_str("}\n");
 }
 
 fn fmt_params(params: &[Param], out: &mut String) {
@@ -2276,8 +2581,14 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             out.push('"');
         }
         Expr::Ident(n, _) => out.push_str(n),
-        Expr::Call { callee, args, .. } => {
+        Expr::Call {
+            callee,
+            type_args,
+            args,
+            ..
+        } => {
             out.push_str(callee);
+            fmt_type_args(type_args, out);
             out.push('(');
             for (i, a) in args.iter().enumerate() {
                 if i > 0 {
@@ -2333,8 +2644,14 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             out.push_str(&len.to_string());
             out.push(']');
         }
-        Expr::StructLit { name, fields, .. } => {
+        Expr::StructLit {
+            name,
+            type_args,
+            fields,
+            ..
+        } => {
             out.push_str(name);
+            fmt_type_args(type_args, out);
             out.push_str(" { ");
             for (i, (k, v)) in fields.iter().enumerate() {
                 if i > 0 {

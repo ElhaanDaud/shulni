@@ -57,29 +57,37 @@ sn-base-crypto:
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
-// Synced 1:1 with crates/srx-sn/src/frontend.rs (includes use and :: paths from t-v02-modules).
+// Synced 1:1 with crates/srx-sn/src/frontend.rs (includes modules, generics, and interfaces).
 start: item*
 
-item: use_def | const_def | struct_def | enum_def | extern_fn_def | fn_def
+item: use_def | const_def | struct_def | enum_def | interface_def | impl_def | extern_fn_def | fn_def
 crypto_attr: "@" "crypto_leaf"
 vis: "pub"
 
 use_def: vis? "use" mod_path ("as" IDENT)? ";"?
 mod_path: IDENT ("::" IDENT)+
 path_ident: IDENT ("::" IDENT)*
+expr_path: IDENT ("::" ("<" type_list ">" | IDENT))*
+
+type_params: "<" type_param ("," type_param)* ","? ">"
+type_param: IDENT (":" path_ident)?
 
 const_def: vis? "const" IDENT ":" type_expr "=" expr ";"?
 
-struct_def: vis? "struct" IDENT "{" field_list? "}"
+struct_def: vis? "struct" IDENT type_params? "{" field_list? "}"
 field_list: field ("," field)* ","?
 field: IDENT ":" type_expr
 
-enum_def: vis? "enum" IDENT "{" variant_list? "}"
+enum_def: vis? "enum" IDENT type_params? "{" variant_list? "}"
 variant_list: variant ("," variant)* ","?
 variant: IDENT ("(" type_expr ")")?
 
+interface_def: vis? "interface" IDENT "{" interface_method* "}"
+interface_method: "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
+impl_def: "impl" path_ident "for" type_expr "{" fn_def* "}"
+
 extern_fn_def: "extern" "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
-fn_def: crypto_attr? vis? "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? contract* block
+fn_def: crypto_attr? vis? "fn" IDENT type_params? "(" param_list? ")" ("->" type_expr)? effect_clause? contract* block
 
 param_list: param ("," param)* ","?
 param: IDENT ":" type_expr
@@ -138,7 +146,7 @@ primary: if_expr
        | path_ident
        | "(" expr ")"
 
-call_expr: path_ident "(" arg_list? ")"
+call_expr: expr_path "(" arg_list? ")"
 array_lit: "[" (expr ";" INT | arg_list?) "]"
 arg_list: expr ("," expr)* ","?
 
@@ -148,7 +156,7 @@ match_expr: "match" expr "{" match_arm_list? "}"
 match_arm_list: match_arm ("," match_arm)* ","?
 match_arm: pattern "=>" expr
 pattern: "_" | BOOL | INT | path_ident ("(" IDENT ")")?
-struct_lit: path_ident "{" field_init_list? "}"
+struct_lit: expr_path "{" field_init_list? "}"
 field_init_list: field_init ("," field_init)* ","?
 field_init: IDENT ":" expr
 
@@ -356,6 +364,9 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         "\"const\"",
         "\"struct\"",
         "\"enum\"",
+        "\"interface\"",
+        "\"impl\"",
+        "\"for\"",
         "\"extern\"",
         "\"fn\"",
         "\"let\"",

@@ -3009,6 +3009,10 @@ struct Inner {
     tag: U8,
 }
 
+struct Wrap<T> {
+    inner: T,
+}
+
 struct Outer {
     count: U64,
     inner: Inner,
@@ -4083,5 +4087,258 @@ int main(void) {
     assert!(cyc_errs.iter().any(|d| d.code == "MOD_CYCLE"));
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn v02_generics_monomorphization_and_closed_interfaces_under_ubsan() -> Result<(), String> {
+    let src = "\
+extern fn ext_step(v: U64) -> U64 ! {Timer}
+
+pub struct Pair<A, B> {
+    first: A,
+    second: B,
+}
+
+pub enum Either<L, R> {
+    Left(L),
+    Right(R),
+}
+
+pub struct Rect {
+    w: U64,
+    h: U64,
+}
+
+pub struct Circle {
+    r: U64,
+}
+
+pub interface Measurable {
+    fn score(self: Self) -> U64 ! {}
+}
+
+pub interface Stepper {
+    fn step(self: Self, n: U64) -> U64 ! {Timer}
+}
+
+impl Measurable for Rect {
+    fn score(self: Rect) -> U64 ! {} {
+        self.w * self.h
+    }
+}
+
+impl Measurable for Circle {
+    fn score(self: Circle) -> U64 ! {} {
+        self.r * self.r * 3
+    }
+}
+
+impl Stepper for Rect {
+    fn step(self: Rect, n: U64) -> U64 ! {Timer} {
+        let base = ext_step(self.w + n)
+        base + self.h
+    }
+}
+
+impl Stepper for Circle {
+    fn step(self: Circle, n: U64) -> U64 ! {Timer} {
+        let base = ext_step(self.r + n)
+        base * 2
+    }
+}
+
+fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> ! {} {
+    Pair { first: p.second, second: p.first }
+}
+
+fn double_score<T: Measurable>(x: T) -> U64 ! {} {
+    x.score() * 2
+}
+
+pub fn run_generics(w: U64, h: U64, r: U64) -> U64 ! {} {
+    let p: Pair<U64, U32> = Pair::<U64, U32> { first: w, second: h }
+    let s1: Pair<U32, U64> = swap::<U64, U32>(p)
+    let s2: Pair<U64, U32> = swap(s1)
+    let opt: Option<Pair<U64, U32>> = Some(s2)
+    let arr: [Pair<U32, U32>; 2] = [Pair { first: 1, second: 2 }, Pair { first: 3, second: 4 }]
+    let from_opt = match opt {
+        Some(v) => v.first + v.second,
+        None => 0,
+    }
+    let e1: Either<U64, U32> = Either::<U64, U32>::Left(from_opt)
+    let e2: Either<Bool, U64> = Right(r)
+    let v1 = match e1 {
+        Left(x) => x,
+        Right(y) => y,
+    }
+    let v2 = match e2 {
+        Left(flag) => if flag { 1 } else { 0 },
+        Right(n) => n,
+    }
+    let rc = Rect { w: w, h: h }
+    let ci = Circle { r: r }
+    let bounded = double_score(rc) + double_score(ci)
+    let m1: Measurable = Measurable::Rect(rc)
+    let m2: Measurable = Measurable::Circle(ci)
+    let dispatched = m1.score() + m2.score()
+    v1 + v2 + arr[0].first + arr[1].second + bounded + dispatched
+}
+
+pub fn run_yielding_interface(w: U64, h: U64, r: U64) -> U64 ! {Timer} {
+    let st1: Stepper = Stepper::Rect(Rect { w: w, h: h })
+    let st2: Stepper = Stepper::Circle(Circle { r: r })
+    let a = st1.step(2)
+    let b = st2.step(3)
+    a + b
+}
+";
+    let ast = parse_module("generics.sn", src).map_err(|e| format!("parse: {e:?}"))?;
+    let formatted = format_module(&ast);
+    let ast2 = parse_module("generics.sn", &formatted).map_err(|e| format!("reparse: {e:?}"))?;
+    assert_eq!(
+        formatted,
+        format_module(&ast2),
+        "generics/interface formatter not idempotent:\n{formatted}"
+    );
+
+    let module = check_source("generics.sn", &formatted).map_err(|e| format!("check: {e:?}"))?;
+    let artifacts = emit_c11(&module, "generics").map_err(|e| format!("emit: {e:?}"))?;
+    assert!(
+        artifacts.c_source.contains("srx_Pair__u64__u32_t")
+            || artifacts.header_source.contains("srx_Pair__u64__u32_t")
+    );
+    assert!(
+        artifacts.c_source.contains("srx_Either__u64__u32_t")
+            || artifacts.header_source.contains("srx_Either__u64__u32_t")
+    );
+    assert!(
+        artifacts.c_source.contains("srx_Measurable_t")
+            || artifacts.header_source.contains("srx_Measurable_t")
+    );
+    assert!(
+        artifacts.c_source.contains("_Static_assert(sizeof(")
+            || artifacts.header_source.contains("_Static_assert(sizeof(")
+    );
+    assert!(
+        !artifacts.c_source.contains("(*"),
+        "unexpected function pointer in C11 output"
+    );
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(!artifacts.c_source.contains("longjmp"));
+
+    let driver_c = r#"
+#include "generics.h"
+#include <stdint.h>
+#include <stdio.h>
+
+uint64_t ext_step(uint64_t v) {
+    return v + 10ull;
+}
+
+int main(void) {
+    /*
+      w=3, h=4, r=2
+      from_opt = 3+4 = 7, v1 = 7, v2 = 2
+      arr[0].first = 1, arr[1].second = 4
+      Rect.score = 12, Circle.score = 12
+      bounded = 24 + 24 = 48
+      dispatched = 12 + 12 = 24
+      run_generics = 7 + 2 + 1 + 4 + 48 + 24 = 86
+    */
+    uint64_t got = sn_run_generics(3ull, 4ull, 2ull);
+    if (got != 86ull) {
+        fprintf(stderr, "run_generics mismatch: got=%llu exp=86\n", (unsigned long long)got);
+        return 1;
+    }
+    /*
+      st1 = Rect(3,4), step(2) = ext_step(3+2) + 4 = 15 + 4 = 19
+      st2 = Circle(2), step(3) = ext_step(2+3) * 2 = 15 * 2 = 30
+      total = 49
+    */
+    uint64_t ygot = sn_run_yielding_interface(3ull, 4ull, 2ull);
+    if (ygot != 49ull) {
+        fprintf(stderr, "run_yielding_interface mismatch: got=%llu exp=49\n",
+            (unsigned long long)ygot);
+        return 2;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("generics", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "generics failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Negative tests: unsatisfied bound, missing method, effect leak, undeclared generic, arity, Secret<T>.
+    let bad_bound = "\
+pub struct Plain { x: U64 }
+pub interface Measurable { fn score(self: Self) -> U64 ! {} }
+fn double_score<T: Measurable>(x: T) -> U64 ! {} { x.score() * 2 }
+pub fn f(p: Plain) -> U64 ! {} { double_score(p) }
+";
+    let errs = check_source("bad_bound.sn", bad_bound)
+        .err()
+        .ok_or("expected GEN_BOUND_UNSAT")?;
+    assert!(errs.iter().any(|d| d.code == "GEN_BOUND_UNSAT"), "{errs:?}");
+
+    let bad_missing = "\
+pub struct Plain { x: U64 }
+pub interface Measurable { fn score(self: Self) -> U64 ! {} }
+impl Measurable for Plain {}
+pub fn f() -> U64 ! {} { 0 }
+";
+    let errs = check_source("bad_missing.sn", bad_missing)
+        .err()
+        .ok_or("expected GEN_IMPL_MISSING")?;
+    assert!(
+        errs.iter().any(|d| d.code == "GEN_IMPL_MISSING"),
+        "{errs:?}"
+    );
+
+    let bad_eff = "\
+extern fn ping() -> U64 ! {Io}
+pub struct Plain { x: U64 }
+pub interface Measurable { fn score(self: Self) -> U64 ! {} }
+impl Measurable for Plain {
+    fn score(self: Plain) -> U64 ! {Io} { ping() }
+}
+pub fn f() -> U64 ! {} { 0 }
+";
+    let errs = check_source("bad_eff.sn", bad_eff)
+        .err()
+        .ok_or("expected GEN_IMPL_EFFECT")?;
+    assert!(errs.iter().any(|d| d.code == "GEN_IMPL_EFFECT"), "{errs:?}");
+
+    let bad_bogus = "pub fn f(x: Bogus<U64>) -> U64 ! {} { 0 }\n";
+    let errs = check_source("bad_bogus.sn", bad_bogus)
+        .err()
+        .ok_or("expected GEN_UNRESOLVED_TYPE")?;
+    assert!(
+        errs.iter().any(|d| d.code == "GEN_UNRESOLVED_TYPE"),
+        "{errs:?}"
+    );
+
+    let bad_arity = "\
+pub struct Pair<A, B> { first: A, second: B }
+pub fn f(x: Pair<U64>) -> U64 ! {} { 0 }
+";
+    let errs = check_source("bad_arity.sn", bad_arity)
+        .err()
+        .ok_or("expected GEN_ARITY")?;
+    assert!(errs.iter().any(|d| d.code == "GEN_ARITY"), "{errs:?}");
+
+    let bad_secret = "\
+pub struct Pair<A, B> { first: A, second: B }
+pub fn f(x: Pair<Secret<U64>, U32>) -> U64 ! {} { 0 }
+";
+    let errs = check_source("bad_secret.sn", bad_secret)
+        .err()
+        .ok_or("expected SN_INV_01 on Pair<Secret<U64>, U32>")?;
+    assert!(errs.iter().any(|d| d.code == "SN_INV_01"), "{errs:?}");
+
     Ok(())
 }

@@ -10,7 +10,6 @@ This register logs every live `v0.0.1` gap between Shulni specifications and cur
 
 | ID | Spec / Gate Ref | Target Version | Enforced By (When Closed) | Honest `v0.0.1` Status & Rationale |
 | :--- | :--- | :--- | :--- | :--- |
-| `SN-DEF-001` | `specs/sn.md` §3 | `v0.2.0` | `t-v02-generics` | `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` fixed arrays now lower with real C11 structs/unions (`t-v01-real-types`). Only user-defined parametric `Ty::Generic` types remain `uint64_t`-erased until `t-v02-generics`. |
 | `SN-DEF-002` | `specs/memory.md` | `v0.2.0` | `t-v02-borrows-handles` | Second-class non-storable `&`/`&mut` borrow escape checking and language-level `Handle<T>` syntax land in `v0.2.0`. |
 | `SN-DEF-005` | `specs/sn.md` §9–10 | `v0.2.0` | `t-v02-sn-stdlib` | `crates/sn-base` and `crates/sn-sys` are `#![no_std]` Rust crates today; `.sn`-native modules require `sn.toml` imports (`v0.2.0`). |
 | `SN-DEF-006` | `specs/wasm.md`, `G10` | `v0.3.0` | `t-v03-wasm-backend` | `Backend Tier 2` (`sn-emit-wasm` for `wasm32`/`WASI 0.3`) and `10,000`-program differential fuzzing land in Shulni `v0.3.0`. |

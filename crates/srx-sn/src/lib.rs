@@ -9,6 +9,7 @@ pub mod frontend;
 pub mod guide;
 pub mod inspect;
 pub mod ir;
+pub mod mono;
 pub mod pkg;
 pub mod sha256;
 

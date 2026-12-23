@@ -498,6 +498,8 @@ fn make_diag(
 
 /// Lowers AST to typed SSA IR and checks `SN-IR-01`..`SN-IR-05`.
 pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Vec<Diagnostic>> {
+    let mono_module = crate::mono::monomorphize_module(module)?;
+    let module = &mono_module;
     let mut errs = Vec::new();
     let mut extern_effects = BTreeMap::new();
     let mut externs = Vec::new();
@@ -1868,7 +1870,9 @@ fn check_expr(
 ) {
     match expr {
         Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
-        Expr::Call { callee, args, span } => {
+        Expr::Call {
+            callee, args, span, ..
+        } => {
             if callee == "call_indirect" {
                 errs.push(make_diag(
                     "SN_IR_02",
