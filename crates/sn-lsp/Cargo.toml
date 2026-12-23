@@ -9,7 +9,7 @@ authors.workspace = true
 description = "Zero-dependency pure-Rust Language Server Protocol (LSP) server for Shulni (.sn)."
 
 [dependencies]
-srx-sn = { path = "../srx-sn" }
+srx-sn = { path = "../srx-sn", version = "0.0.1" }
 
 [lints]
 workspace = true
