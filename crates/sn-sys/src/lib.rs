@@ -45,10 +45,13 @@ pub use mldsa65::{
 };
 pub use mlkem768::{
     MLKEM768_CT_BYTES, MLKEM768_DK_BYTES, MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES,
-    MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES,
-    XWING_SEED_BYTES, XWING_SS_BYTES, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
-    mlkem768_keygen_deterministic, mlkem768_validate_ek, xwing_decapsulate,
-    xwing_encapsulate_deterministic, xwing_keygen_deterministic,
+    MLKEM768_SEED_BYTES, MLKEM768_SS_BYTES, X25519MLKEM768_CLIENT_SHARE_BYTES,
+    X25519MLKEM768_SERVER_SHARE_BYTES, X25519MLKEM768_SS_BYTES, XWING_CT_BYTES,
+    XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, XWING_SS_BYTES, mlkem768_decapsulate,
+    mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, mlkem768_validate_ek,
+    x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic,
+    x25519_mlkem768_server_encap_deterministic, xwing_decapsulate, xwing_encapsulate_deterministic,
+    xwing_keygen_deterministic,
 };
 pub use reactor::{
     BlockFfiPools, BlockPoolKind, CoreReactor, IdleWaitMode, PERIODIC_IDLE_TIMERS, ReactorError,

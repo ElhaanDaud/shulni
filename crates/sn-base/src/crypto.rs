@@ -32,6 +32,7 @@ pub const COMPOSITE_PREFIX: [u8; 32] = *b"CompositeAlgorithmSignatures2025";
 pub const XWING_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
 pub const X25519MLKEM768_CLIENT_SHARE_BYTES: usize = 1216;
 pub const X25519MLKEM768_SERVER_SHARE_BYTES: usize = 1120;
+pub const X25519MLKEM768_SS_BYTES: usize = 64;
 pub const MLDSA65_MAX_CTX_BYTES: usize = 255;
 pub const COMPSIG_RAND_BYTES: usize = 32;
 pub const COMPSIG_PH_SHA512_BYTES: usize = 64;
@@ -192,9 +193,69 @@ pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
 
 pub const PQC_ENVELOPE_MAGIC: [u8; 4] = *b"SRXP";
 pub const PQC_ENVELOPE_VERSION_V1: u16 = 1;
+pub const PQC_ENVELOPE_VERSION_V2: u16 = 2;
 pub const PQC_ENVELOPE_HEADER_BYTES: usize = 24;
+pub const CAP_FLAG_PQC_ENVELOPE_V2_BIT: u32 = 17;
+pub const CAP_FLAG_PQC_ENVELOPE_V2: u64 = 1u64 << CAP_FLAG_PQC_ENVELOPE_V2_BIT;
 
-/// Deterministic little-endian `ADR-0010` envelope v1 header (`24 B`).
+/// Monotonic `TOFU` envelope version floor (`ADR-0010` §5, `G17.5`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqcVersionFloor {
+    min_envelope_version: u16,
+}
+
+impl PqcVersionFloor {
+    /// Starts at v1 before any authenticated v2 exchange is observed.
+    #[must_use]
+    pub const fn new_v1() -> Self {
+        Self {
+            min_envelope_version: PQC_ENVELOPE_VERSION_V1,
+        }
+    }
+
+    /// Restores a persisted minimum envelope version (`1` or `2`).
+    pub const fn from_persisted(min_version: u16) -> Result<Self, CryptoError> {
+        if min_version == PQC_ENVELOPE_VERSION_V1 || min_version == PQC_ENVELOPE_VERSION_V2 {
+            Ok(Self {
+                min_envelope_version: min_version,
+            })
+        } else {
+            Err(CryptoError::InvalidEnvelopeVersion)
+        }
+    }
+
+    /// Returns the persisted minimum accepted envelope version.
+    #[must_use]
+    pub const fn min_envelope_version(&self) -> u16 {
+        self.min_envelope_version
+    }
+
+    /// Ratchets the floor to v2 when peer `CapFlags` advertises bit `17`.
+    pub fn observe_cap_flags(&mut self, cap_flags: u64) {
+        if (cap_flags & CAP_FLAG_PQC_ENVELOPE_V2) != 0 {
+            self.latch_v2();
+        }
+    }
+
+    /// Latches the monotonic floor to `PQC_ENVELOPE_VERSION_V2`.
+    pub fn latch_v2(&mut self) {
+        self.min_envelope_version = PQC_ENVELOPE_VERSION_V2;
+    }
+
+    /// Checks `version` against the current floor, rejecting unknown or downgraded values.
+    pub const fn check_version(&self, version: u16) -> Result<(), CryptoError> {
+        if version != PQC_ENVELOPE_VERSION_V1 && version != PQC_ENVELOPE_VERSION_V2 {
+            return Err(CryptoError::InvalidEnvelopeVersion);
+        }
+        if version < self.min_envelope_version {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        Ok(())
+    }
+}
+
+/// Deterministic little-endian `ADR-0010` envelope v1/v2 header (`24 B`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PqcEnvelopeHeader {
@@ -218,6 +279,19 @@ impl PqcEnvelopeHeader {
         Self {
             magic: PQC_ENVELOPE_MAGIC,
             version: PQC_ENVELOPE_VERSION_V1,
+            suite_id: suite.wire_id(),
+            key_id,
+            aad_len,
+            ct_len,
+        }
+    }
+
+    /// Constructs a v2 header for `suite` (`ADR-0010` §5, `G17.5`).
+    #[must_use]
+    pub const fn new_v2(suite: CryptoSuite, key_id: u64, aad_len: u32, ct_len: u32) -> Self {
+        Self {
+            magic: PQC_ENVELOPE_MAGIC,
+            version: PQC_ENVELOPE_VERSION_V2,
             suite_id: suite.wire_id(),
             key_id,
             aad_len,
@@ -252,6 +326,39 @@ impl PqcEnvelopeHeader {
         if version != PQC_ENVELOPE_VERSION_V1 {
             return Err(CryptoError::InvalidEnvelopeVersion);
         }
+        let suite_id = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let suite = CryptoSuite::from_wire_id(suite_id)?;
+        validate_suite_for_profile(suite, profile)?;
+        let key_id = u64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let aad_len = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let ct_len = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        Ok(Self {
+            magic,
+            version,
+            suite_id,
+            key_id,
+            aad_len,
+            ct_len,
+        })
+    }
+
+    /// Decodes and validates a v1/v2 header enforcing `floor` against downgrade replay.
+    pub fn decode_with_floor(
+        bytes: &[u8],
+        profile: TargetProfile,
+        floor: PqcVersionFloor,
+    ) -> Result<Self, CryptoError> {
+        if bytes.len() < PQC_ENVELOPE_HEADER_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if magic != PQC_ENVELOPE_MAGIC {
+            return Err(CryptoError::InvalidEnvelopeVersion);
+        }
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        floor.check_version(version)?;
         let suite_id = u16::from_le_bytes([bytes[6], bytes[7]]);
         let suite = CryptoSuite::from_wire_id(suite_id)?;
         validate_suite_for_profile(suite, profile)?;

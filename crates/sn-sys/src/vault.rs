@@ -7,10 +7,10 @@ use core::hint::black_box;
 
 use sn_base::{
     Aad, AeadKey, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, CryptoSuite,
-    DomainTag, KemDecapKey, KeyHandle, KeyMeta, PQC_ENVELOPE_HEADER_BYTES, PqcEngine,
-    PqcEnvelopeHeader, Secret, Seed32, SharedSecret, SignKey, TargetProfile, XCHACHA20_NONCE_BYTES,
-    XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, ct_eq_bytes,
-    validate_sign_suite, validate_suite_for_profile,
+    DomainTag, KemDecapKey, KeyHandle, KeyMeta, PQC_ENVELOPE_HEADER_BYTES, PQC_ENVELOPE_VERSION_V2,
+    PqcEngine, PqcEnvelopeHeader, PqcVersionFloor, Secret, Seed32, SharedSecret, SignKey,
+    TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_PK_X_BYTES,
+    XWING_SS_M_BYTES, ct_eq_bytes, validate_sign_suite, validate_suite_for_profile,
 };
 
 use crate::aead::{xchacha20_poly1305_open_parts, xchacha20_poly1305_seal_parts};
@@ -25,10 +25,13 @@ use crate::mldsa65::{
     compsig_keypair_from_seed32, compsig_sign_deterministic, compsig_verify,
 };
 use crate::mlkem768::{
-    XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, xwing_decapsulate,
-    xwing_encapsulate_deterministic, xwing_keygen_deterministic,
+    MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, X25519MLKEM768_CLIENT_SHARE_BYTES,
+    X25519MLKEM768_SERVER_SHARE_BYTES, XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES,
+    XWING_SEED_BYTES, x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic,
+    x25519_mlkem768_server_encap_deterministic, xwing_decapsulate, xwing_encapsulate_deterministic,
+    xwing_keygen_deterministic,
 };
-use crate::sha3::{sha3_256_digest, xwing_combine};
+use crate::sha3::{sha3_256_digest, shake256_xof, xwing_combine};
 use crate::slhdsa::{
     SLHDSA_SHAKE_192S_PK_BYTES, SLHDSA_SHAKE_192S_SIG_BYTES, slhdsa_shake_192s_verify,
 };
@@ -46,6 +49,7 @@ enum SlotKind {
     SignKey,
     XWingSeed,
     CompsigSeed,
+    X25519MlKem768Seed,
 }
 
 #[derive(Clone, Copy)]
@@ -386,6 +390,113 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         self.revoke_slot(handle.index(), handle.generation(), SlotKind::XWingSeed)
     }
 
+    fn expand_x25519_mlkem768_seed(
+        seed32: &[u8; SLOT_SECRET_BYTES],
+    ) -> ([u8; MLKEM768_SEED_BYTES], [u8; X25519_KEY_BYTES]) {
+        let mut expanded = [0u8; MLKEM768_SEED_BYTES + X25519_KEY_BYTES];
+        shake256_xof(seed32, &mut expanded);
+        let mut mlkem_seed = [0u8; MLKEM768_SEED_BYTES];
+        let mut x_sk = [0u8; X25519_KEY_BYTES];
+        mlkem_seed.copy_from_slice(&expanded[..MLKEM768_SEED_BYTES]);
+        x_sk.copy_from_slice(&expanded[MLKEM768_SEED_BYTES..]);
+        zeroize_bytes(&mut expanded);
+        (mlkem_seed, x_sk)
+    }
+
+    /// Generates an `RFC 10024` `X25519MLKEM768` client share storing a 32-byte seed in the vault.
+    pub fn generate_x25519_mlkem768_client_share(
+        &mut self,
+    ) -> Result<([u8; X25519MLKEM768_CLIENT_SHARE_BYTES], Secret<KemDecapKey>), CryptoError> {
+        let mut seed = [0u8; SLOT_SECRET_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut seed)?;
+        let (mut mlkem_seed, mut x_sk) = Self::expand_x25519_mlkem768_seed(&seed);
+        let (client_share, mut dk) =
+            x25519_mlkem768_client_keygen_deterministic(&mlkem_seed, &x_sk);
+        zeroize_bytes(&mut mlkem_seed);
+        zeroize_bytes(&mut x_sk);
+        zeroize_bytes(&mut dk);
+        let res = self.alloc_slot(SlotKind::X25519MlKem768Seed, &seed);
+        zeroize_bytes(&mut seed);
+        res.map(|handle| (client_share, handle))
+    }
+
+    /// Encapsulates an `RFC 10024` `X25519MLKEM768` server share and derives an opaque `AeadKey`.
+    pub fn x25519_mlkem768_server_encap_to_aead_key(
+        &mut self,
+        client_share: &[u8; X25519MLKEM768_CLIENT_SHARE_BYTES],
+        salt: &[u8],
+        info: &[u8],
+    ) -> Result<([u8; X25519MLKEM768_SERVER_SHARE_BYTES], Secret<AeadKey>), CryptoError> {
+        let mut encap_seed = [0u8; MLKEM768_ENCAP_SEED_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut encap_seed)?;
+        let mut server_x_sk = [0u8; X25519_KEY_BYTES];
+        if let Err(err) = self.entropy.fill_conditioned_bytes(&mut server_x_sk) {
+            zeroize_bytes(&mut encap_seed);
+            return Err(err);
+        }
+        let enc_res =
+            x25519_mlkem768_server_encap_deterministic(client_share, &encap_seed, &server_x_sk);
+        zeroize_bytes(&mut encap_seed);
+        zeroize_bytes(&mut server_x_sk);
+        let (server_share, mut ss64) = enc_res?;
+
+        let mut prk = hkdf_sha256_extract(salt, &ss64);
+        zeroize_bytes(&mut ss64);
+        let mut key_out = [0u8; SLOT_SECRET_BYTES];
+        let expand_res = hkdf_sha256_expand(&prk, info, &mut key_out);
+        zeroize_bytes(&mut prk);
+        let res = match expand_res {
+            Ok(()) => self.alloc_slot(SlotKind::AeadKey, &key_out),
+            Err(e) => Err(e),
+        };
+        zeroize_bytes(&mut key_out);
+        res.map(|handle| (server_share, handle))
+    }
+
+    /// Decapsulates an `RFC 10024` `X25519MLKEM768` server share into an opaque `AeadKey`.
+    pub fn x25519_mlkem768_client_decap_to_aead_key(
+        &mut self,
+        sk: &Secret<KemDecapKey>,
+        server_share: &[u8; X25519MLKEM768_SERVER_SHARE_BYTES],
+        salt: &[u8],
+        info: &[u8],
+    ) -> Result<Secret<AeadKey>, CryptoError> {
+        let mut seed =
+            *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::X25519MlKem768Seed)?;
+        let (mut mlkem_seed, mut x_sk) = Self::expand_x25519_mlkem768_seed(&seed);
+        zeroize_bytes(&mut seed);
+        let (_share, mut dk) = x25519_mlkem768_client_keygen_deterministic(&mlkem_seed, &x_sk);
+        zeroize_bytes(&mut mlkem_seed);
+        let ss_res = x25519_mlkem768_client_decap(&dk, &x_sk, server_share);
+        zeroize_bytes(&mut dk);
+        zeroize_bytes(&mut x_sk);
+        let mut ss64 = ss_res?;
+
+        let mut prk = hkdf_sha256_extract(salt, &ss64);
+        zeroize_bytes(&mut ss64);
+        let mut key_out = [0u8; SLOT_SECRET_BYTES];
+        let expand_res = hkdf_sha256_expand(&prk, info, &mut key_out);
+        zeroize_bytes(&mut prk);
+        let res = match expand_res {
+            Ok(()) => self.alloc_slot(SlotKind::AeadKey, &key_out),
+            Err(e) => Err(e),
+        };
+        zeroize_bytes(&mut key_out);
+        res
+    }
+
+    /// Revokes and zeroizes an `X25519MLKEM768` seed handle, advancing the slot generation.
+    pub fn revoke_x25519_mlkem768_key(
+        &mut self,
+        handle: Secret<KemDecapKey>,
+    ) -> Result<(), CryptoError> {
+        self.revoke_slot(
+            handle.index(),
+            handle.generation(),
+            SlotKind::X25519MlKem768Seed,
+        )
+    }
+
     /// Generates an `X25519` keypair storing the private scalar inside the vault.
     pub fn generate_x25519_keypair(
         &mut self,
@@ -629,6 +740,99 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
             &body[XCHACHA20_NONCE_BYTES..],
             out,
         )?;
+        Ok((hdr, plain_len))
+    }
+
+    /// Seals `plaintext` into a framed `ADR-0010` envelope v2 (`header_v2 || nonce || ct || tag`).
+    pub fn seal_envelope_v2(
+        &mut self,
+        suite: CryptoSuite,
+        key_id: u64,
+        key: &Secret<AeadKey>,
+        aad: Aad<'_>,
+        plaintext: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        self.check_aead_suite(suite)?;
+        let ct_total = XCHACHA20_NONCE_BYTES
+            .checked_add(plaintext.len())
+            .and_then(|n| n.checked_add(XCHACHA20_TAG_BYTES))
+            .ok_or(CryptoError::BufferTooSmall)?;
+        let total = PQC_ENVELOPE_HEADER_BYTES
+            .checked_add(ct_total)
+            .ok_or(CryptoError::BufferTooSmall)?;
+        if out.len() < total {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let aad_len_u32 =
+            u32::try_from(aad.as_bytes().len()).map_err(|_| CryptoError::BufferTooSmall)?;
+        let ct_len_u32 = u32::try_from(ct_total).map_err(|_| CryptoError::BufferTooSmall)?;
+        let hdr = PqcEnvelopeHeader::new_v2(suite, key_id, aad_len_u32, ct_len_u32);
+        let mut hdr_wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
+        hdr.encode(&mut hdr_wire)?;
+
+        let key_bytes = *self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
+        let nonce_res = self.entropy.fill_conditioned_bytes(&mut nonce);
+        let res = match nonce_res {
+            Ok(()) => {
+                out[..PQC_ENVELOPE_HEADER_BYTES].copy_from_slice(&hdr_wire);
+                let body_start = PQC_ENVELOPE_HEADER_BYTES;
+                out[body_start..body_start + XCHACHA20_NONCE_BYTES].copy_from_slice(&nonce);
+                xchacha20_poly1305_seal_parts(
+                    &key_bytes,
+                    &nonce,
+                    &hdr_wire,
+                    aad.as_bytes(),
+                    plaintext,
+                    &mut out[body_start + XCHACHA20_NONCE_BYTES..],
+                )
+                .map(|n| PQC_ENVELOPE_HEADER_BYTES + XCHACHA20_NONCE_BYTES + n)
+            }
+            Err(e) => Err(e),
+        };
+        let mut kb = key_bytes;
+        zeroize_bytes(&mut kb);
+        zeroize_bytes(&mut nonce);
+        res
+    }
+
+    /// Validates and opens a v1/v2 envelope, ratcheting `floor` only after AEAD authentication.
+    pub fn open_envelope_with_floor(
+        &self,
+        floor: &mut PqcVersionFloor,
+        key: &Secret<AeadKey>,
+        aad: Aad<'_>,
+        envelope: &[u8],
+        out: &mut [u8],
+    ) -> Result<(PqcEnvelopeHeader, usize), CryptoError> {
+        let hdr = PqcEnvelopeHeader::decode_with_floor(envelope, self.profile, *floor)?;
+        let suite = CryptoSuite::from_wire_id(hdr.suite_id)?;
+        self.check_aead_suite(suite)?;
+        let ct_len = usize::try_from(hdr.ct_len).map_err(|_| CryptoError::VerificationFailed)?;
+        let aad_len = usize::try_from(hdr.aad_len).map_err(|_| CryptoError::VerificationFailed)?;
+        if envelope.len() != PQC_ENVELOPE_HEADER_BYTES.saturating_add(ct_len)
+            || aad.as_bytes().len() != aad_len
+            || ct_len < XCHACHA20_NONCE_BYTES + XCHACHA20_TAG_BYTES
+        {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let key_bytes = self.get_slot_bytes(key.index(), key.generation(), SlotKind::AeadKey)?;
+        let hdr_wire = &envelope[..PQC_ENVELOPE_HEADER_BYTES];
+        let body = &envelope[PQC_ENVELOPE_HEADER_BYTES..];
+        let mut nonce = [0u8; XCHACHA20_NONCE_BYTES];
+        nonce.copy_from_slice(&body[..XCHACHA20_NONCE_BYTES]);
+        let plain_len = xchacha20_poly1305_open_parts(
+            key_bytes,
+            &nonce,
+            hdr_wire,
+            aad.as_bytes(),
+            &body[XCHACHA20_NONCE_BYTES..],
+            out,
+        )?;
+        if hdr.version == PQC_ENVELOPE_VERSION_V2 {
+            floor.latch_v2();
+        }
         Ok((hdr, plain_len))
     }
 

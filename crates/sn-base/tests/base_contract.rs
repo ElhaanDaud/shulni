@@ -3,23 +3,24 @@
 use core::mem::{offset_of, size_of};
 
 use sn_base::{
-    Aad, AeadKey, ArenaSlice, BufLease, COMPOSITE_PREFIX, COMPSIG_M_PRIME_FIXED_BYTES,
-    COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_PH_SHA512_BYTES, COMPSIG_RAND_BYTES, COMPSIG_SIG_BYTES,
-    COMPSIG_VK_BYTES, CryptoError, CryptoSuite, DomainTag, FrameArena, KemDecapKey, KeyHandle,
-    KeyMeta, LeaseError, LeaseState, MCU_CRYPTO_ARENA_MAX_BYTES, MLDSA65_MAX_CTX_BYTES,
-    MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES, MLKEM768_CT_BYTES, MLKEM768_EK_BYTES, MLKEM768_SS_BYTES,
-    OID_MLDSA65_ED25519_SHA512, PQC_ENVELOPE_HEADER_BYTES, PQC_ENVELOPE_MAGIC,
-    PQC_ENVELOPE_VERSION_V1, PqcEngine, PqcEnvelopeHeader, PqcSuiteMeta, SRX_ABI_VERSION,
-    SRX_PQC_ABI_VERSION, Secret, Seed32, SharedSecret, SignKey, SlabPool, SliceError,
-    TargetProfile, TrapKind, X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES,
-    XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_COMBINER_INPUT_BYTES, XWING_CT_BYTES,
-    XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES,
-    XWING_SS_X_BYTES, ct_eq_bytes, encode_compsig_m_prime, encode_xwing_combiner_input,
-    suite_metadata, trap_add_i64, trap_add_u64, trap_div_i64, trap_div_u64, trap_mul_i64,
-    trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_shl_u64, trap_shr_u64, trap_sub_i64,
-    trap_sub_u64, validate_compsig_oid, validate_sign_suite, validate_suite_for_profile,
-    validate_x25519_mlkem768_shares, validate_xwing_label, wrap_add_u64, wrap_mul_u64,
-    wrap_sub_u64,
+    Aad, AeadKey, ArenaSlice, BufLease, CAP_FLAG_PQC_ENVELOPE_V2, CAP_FLAG_PQC_ENVELOPE_V2_BIT,
+    COMPOSITE_PREFIX, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_MLDSA65_ED25519_LABEL,
+    COMPSIG_PH_SHA512_BYTES, COMPSIG_RAND_BYTES, COMPSIG_SIG_BYTES, COMPSIG_VK_BYTES, CryptoError,
+    CryptoSuite, DomainTag, FrameArena, KemDecapKey, KeyHandle, KeyMeta, LeaseError, LeaseState,
+    MCU_CRYPTO_ARENA_MAX_BYTES, MLDSA65_MAX_CTX_BYTES, MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES,
+    MLKEM768_CT_BYTES, MLKEM768_EK_BYTES, MLKEM768_SS_BYTES, OID_MLDSA65_ED25519_SHA512,
+    PQC_ENVELOPE_HEADER_BYTES, PQC_ENVELOPE_MAGIC, PQC_ENVELOPE_VERSION_V1,
+    PQC_ENVELOPE_VERSION_V2, PqcEngine, PqcEnvelopeHeader, PqcSuiteMeta, PqcVersionFloor,
+    SRX_ABI_VERSION, SRX_PQC_ABI_VERSION, Secret, Seed32, SharedSecret, SignKey, SlabPool,
+    SliceError, TargetProfile, TrapKind, X25519MLKEM768_CLIENT_SHARE_BYTES,
+    X25519MLKEM768_SERVER_SHARE_BYTES, X25519MLKEM768_SS_BYTES, XCHACHA20_NONCE_BYTES,
+    XCHACHA20_TAG_BYTES, XWING_COMBINER_INPUT_BYTES, XWING_CT_BYTES, XWING_CT_X_BYTES, XWING_LABEL,
+    XWING_PK_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, XWING_SS_X_BYTES, ct_eq_bytes,
+    encode_compsig_m_prime, encode_xwing_combiner_input, suite_metadata, trap_add_i64,
+    trap_add_u64, trap_div_i64, trap_div_u64, trap_mul_i64, trap_mul_u64, trap_rem_i64,
+    trap_rem_u64, trap_shl_u64, trap_shr_u64, trap_sub_i64, trap_sub_u64, validate_compsig_oid,
+    validate_sign_suite, validate_suite_for_profile, validate_x25519_mlkem768_shares,
+    validate_xwing_label, wrap_add_u64, wrap_mul_u64, wrap_sub_u64,
 };
 
 #[test]
@@ -545,5 +546,77 @@ fn xwing_framing_envelope_v1_header_and_ct_eq_bytes() -> Result<(), CryptoError>
     assert!(!ct_eq_bytes(b"shulXi-pqc", b"shulni-pqc"));
     assert!(!ct_eq_bytes(b"shulni-pqX", b"shulni-pqc"));
     assert!(!ct_eq_bytes(b"short", b"longer"));
+    Ok(())
+}
+
+#[test]
+fn pqc_envelope_v2_and_monotonic_version_floor_rejects_v1_downgrade() -> Result<(), CryptoError> {
+    assert_eq!(CAP_FLAG_PQC_ENVELOPE_V2_BIT, 17);
+    assert_eq!(CAP_FLAG_PQC_ENVELOPE_V2, 1u64 << 17);
+    assert_eq!(X25519MLKEM768_SS_BYTES, 64);
+
+    let mut floor = PqcVersionFloor::new_v1();
+    assert_eq!(floor.min_envelope_version(), PQC_ENVELOPE_VERSION_V1);
+    assert_eq!(
+        PqcVersionFloor::from_persisted(1)?.min_envelope_version(),
+        1
+    );
+    assert_eq!(
+        PqcVersionFloor::from_persisted(2)?.min_envelope_version(),
+        2
+    );
+    assert_eq!(
+        PqcVersionFloor::from_persisted(0),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
+    assert_eq!(
+        PqcVersionFloor::from_persisted(3),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
+
+    // Other capability bits do not ratchet the floor.
+    floor.observe_cap_flags(CAP_FLAG_PQC_ENVELOPE_V2 - 1);
+    assert_eq!(floor.min_envelope_version(), 1);
+
+    let h1 = PqcEnvelopeHeader::new(CryptoSuite::XChaCha20Poly1305, 7, 4, 48);
+    let h2 = PqcEnvelopeHeader::new_v2(CryptoSuite::XChaCha20Poly1305, 7, 4, 48);
+    assert_eq!(h2.version, PQC_ENVELOPE_VERSION_V2);
+    let mut w1 = [0u8; PQC_ENVELOPE_HEADER_BYTES];
+    let mut w2 = [0u8; PQC_ENVELOPE_HEADER_BYTES];
+    h1.encode(&mut w1)?;
+    h2.encode(&mut w2)?;
+
+    assert_eq!(
+        PqcEnvelopeHeader::decode_with_floor(&w1, TargetProfile::McuRp2350, floor)?,
+        h1
+    );
+    assert_eq!(
+        PqcEnvelopeHeader::decode_with_floor(&w2, TargetProfile::McuRp2350, floor)?,
+        h2
+    );
+
+    // Latching bit 17 rejects v1 downgrade while allowing v2 and rejecting unknown versions.
+    floor.observe_cap_flags(CAP_FLAG_PQC_ENVELOPE_V2);
+    assert_eq!(floor.min_envelope_version(), 2);
+    assert_eq!(
+        PqcEnvelopeHeader::decode_with_floor(&w1, TargetProfile::McuRp2350, floor),
+        Err(CryptoError::DowngradeRejected)
+    );
+    assert_eq!(
+        PqcEnvelopeHeader::decode_with_floor(&w2, TargetProfile::McuRp2350, floor)?,
+        h2
+    );
+    let mut w0 = w2;
+    w0[4] = 0;
+    assert_eq!(
+        PqcEnvelopeHeader::decode_with_floor(&w0, TargetProfile::McuRp2350, floor),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
+    let mut w3 = w2;
+    w3[4] = 3;
+    assert_eq!(
+        PqcEnvelopeHeader::decode_with_floor(&w3, TargetProfile::McuRp2350, floor),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
     Ok(())
 }

@@ -9,7 +9,7 @@ use crate::sha3::{
     SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, Sha3_512, Shake128, Shake256, sha3_256_digest,
     shake256_xof, xwing_combine,
 };
-use crate::x25519::{X25519_KEY_BYTES, x25519, x25519_basepoint, zeroize};
+use crate::x25519::{X25519_KEY_BYTES, x25519, x25519_basepoint, x25519_checked, zeroize};
 
 pub const MLKEM768_EK_BYTES: usize = sn_base::MLKEM768_EK_BYTES;
 pub const MLKEM768_DK_BYTES: usize = 2400;
@@ -23,6 +23,15 @@ pub const XWING_ENCAP_SEED_BYTES: usize = 64;
 pub const XWING_PK_BYTES: usize = sn_base::XWING_PK_BYTES;
 pub const XWING_CT_BYTES: usize = sn_base::XWING_CT_BYTES;
 pub const XWING_SS_BYTES: usize = 32;
+
+/// `RFC 10024` `X25519MLKEM768` client key share length (`ML-KEM-768` `ek` || `X25519` `pk`).
+pub const X25519MLKEM768_CLIENT_SHARE_BYTES: usize = sn_base::X25519MLKEM768_CLIENT_SHARE_BYTES;
+
+/// `RFC 10024` `X25519MLKEM768` server key share length (`ML-KEM-768` `ct` || `X25519` `pk`).
+pub const X25519MLKEM768_SERVER_SHARE_BYTES: usize = sn_base::X25519MLKEM768_SERVER_SHARE_BYTES;
+
+/// `RFC 10024` `X25519MLKEM768` concatenated shared secret length (`pq_ss` || `x_ss`).
+pub const X25519MLKEM768_SS_BYTES: usize = sn_base::X25519MLKEM768_SS_BYTES;
 
 const K: usize = 3;
 const N: usize = 256;
@@ -642,4 +651,92 @@ pub fn xwing_decapsulate(
     zeroize(&mut ss_m);
     zeroize(&mut ss_x);
     ss
+}
+
+/// Generates an `RFC 10024` `X25519MLKEM768` client share (`ek || x25519_pk`, `1216 B`).
+#[must_use]
+pub fn x25519_mlkem768_client_keygen_deterministic(
+    mlkem_seed64: &[u8; MLKEM768_SEED_BYTES],
+    x25519_sk: &[u8; X25519_KEY_BYTES],
+) -> (
+    [u8; X25519MLKEM768_CLIENT_SHARE_BYTES],
+    [u8; MLKEM768_DK_BYTES],
+) {
+    let (ek, dk) = mlkem768_keygen_deterministic(mlkem_seed64);
+    let x_pk = x25519_basepoint(x25519_sk);
+    let mut client_share = [0u8; X25519MLKEM768_CLIENT_SHARE_BYTES];
+    client_share[..MLKEM768_EK_BYTES].copy_from_slice(&ek);
+    client_share[MLKEM768_EK_BYTES..].copy_from_slice(&x_pk);
+    (client_share, dk)
+}
+
+/// Encapsulates an `RFC 10024` `X25519MLKEM768` server share (`ct || x25519_pk`, `1120 B`).
+///
+/// Rejects low-order peer `X25519` keys and non-canonical `ML-KEM-768` encapsulation keys.
+pub fn x25519_mlkem768_server_encap_deterministic(
+    client_share: &[u8; X25519MLKEM768_CLIENT_SHARE_BYTES],
+    mlkem_encap_seed32: &[u8; MLKEM768_ENCAP_SEED_BYTES],
+    server_x25519_sk: &[u8; X25519_KEY_BYTES],
+) -> Result<
+    (
+        [u8; X25519MLKEM768_SERVER_SHARE_BYTES],
+        [u8; X25519MLKEM768_SS_BYTES],
+    ),
+    CryptoError,
+> {
+    let ek: &[u8; MLKEM768_EK_BYTES] = client_share[..MLKEM768_EK_BYTES]
+        .try_into()
+        .map_err(|_| CryptoError::VerificationFailed)?;
+    let client_x_pk: &[u8; X25519_KEY_BYTES] = client_share[MLKEM768_EK_BYTES..]
+        .try_into()
+        .map_err(|_| CryptoError::VerificationFailed)?;
+
+    let mut x_ss = x25519_checked(server_x25519_sk, client_x_pk)?;
+    let (ct, mut pq_ss) = match mlkem768_encapsulate_deterministic(ek, mlkem_encap_seed32) {
+        Ok(pair) => pair,
+        Err(err) => {
+            zeroize(&mut x_ss);
+            return Err(err);
+        }
+    };
+    let server_x_pk = x25519_basepoint(server_x25519_sk);
+
+    let mut server_share = [0u8; X25519MLKEM768_SERVER_SHARE_BYTES];
+    server_share[..MLKEM768_CT_BYTES].copy_from_slice(&ct);
+    server_share[MLKEM768_CT_BYTES..].copy_from_slice(&server_x_pk);
+
+    let mut ss = [0u8; X25519MLKEM768_SS_BYTES];
+    ss[..MLKEM768_SS_BYTES].copy_from_slice(&pq_ss);
+    ss[MLKEM768_SS_BYTES..].copy_from_slice(&x_ss);
+
+    zeroize(&mut pq_ss);
+    zeroize(&mut x_ss);
+    Ok((server_share, ss))
+}
+
+/// Decapsulates an `RFC 10024` `X25519MLKEM768` server share into `pq_ss || x_ss` (`64 B`).
+///
+/// Rejects low-order peer `X25519` keys and uses FIPS 203 implicit rejection for `ct`.
+pub fn x25519_mlkem768_client_decap(
+    mlkem_dk: &[u8; MLKEM768_DK_BYTES],
+    client_x25519_sk: &[u8; X25519_KEY_BYTES],
+    server_share: &[u8; X25519MLKEM768_SERVER_SHARE_BYTES],
+) -> Result<[u8; X25519MLKEM768_SS_BYTES], CryptoError> {
+    let ct: &[u8; MLKEM768_CT_BYTES] = server_share[..MLKEM768_CT_BYTES]
+        .try_into()
+        .map_err(|_| CryptoError::VerificationFailed)?;
+    let server_x_pk: &[u8; X25519_KEY_BYTES] = server_share[MLKEM768_CT_BYTES..]
+        .try_into()
+        .map_err(|_| CryptoError::VerificationFailed)?;
+
+    let mut x_ss = x25519_checked(client_x25519_sk, server_x_pk)?;
+    let mut pq_ss = mlkem768_decapsulate(mlkem_dk, ct);
+
+    let mut ss = [0u8; X25519MLKEM768_SS_BYTES];
+    ss[..MLKEM768_SS_BYTES].copy_from_slice(&pq_ss);
+    ss[MLKEM768_SS_BYTES..].copy_from_slice(&x_ss);
+
+    zeroize(&mut pq_ss);
+    zeroize(&mut x_ss);
+    Ok(ss)
 }

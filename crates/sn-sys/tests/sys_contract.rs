@@ -5,8 +5,9 @@ mod slhdsa_vec;
 use sn_base::{
     Aad, COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
     CryptoSuite, DomainTag, LeaseError, OID_MLDSA65_ED25519_SHA512, PQC_ENVELOPE_HEADER_BYTES,
-    PqcEngine, Secret, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES,
-    XWING_LABEL, XWING_PK_X_BYTES, XWING_SS_M_BYTES, XWING_SS_X_BYTES,
+    PQC_ENVELOPE_VERSION_V1, PQC_ENVELOPE_VERSION_V2, PqcEngine, PqcVersionFloor, Secret,
+    TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_LABEL,
+    XWING_PK_X_BYTES, XWING_SS_M_BYTES, XWING_SS_X_BYTES,
 };
 use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind,
@@ -19,17 +20,20 @@ use sn_sys::{
     PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull, SHA3_256_DIGEST_BYTES,
     SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SLHDSA_SHAKE_192S_PK_BYTES,
     SLHDSA_SHAKE_192S_SIG_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128,
-    Shake256, SiliconStepping, SpscRing, X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES,
-    chacha20_poly1305_open, chacha20_poly1305_seal, compsig_keypair_from_seed64,
-    compsig_prehash_m_prime, compsig_sign_deterministic, compsig_verify, compsig_verify_with_oid,
-    ed25519_public_key, ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20,
-    hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, mldsa65_keygen_deterministic,
-    mldsa65_sign_deterministic, mldsa65_verify, mlkem768_decapsulate,
+    Shake256, SiliconStepping, SpscRing, X25519_BASEPOINT, X25519_KEY_BYTES,
+    X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, X25519MLKEM768_SS_BYTES,
+    XWING_CT_BYTES, XWING_PK_BYTES, chacha20_poly1305_open, chacha20_poly1305_seal,
+    compsig_keypair_from_seed64, compsig_prehash_m_prime, compsig_sign_deterministic,
+    compsig_verify, compsig_verify_with_oid, ed25519_public_key, ed25519_sign, ed25519_verify,
+    ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256,
+    mldsa65_keygen_deterministic, mldsa65_sign_deterministic, mldsa65_verify, mlkem768_decapsulate,
     mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, mlkem768_validate_ek,
     poly1305_mac, sha3_256_digest, sha3_512_digest, sha256_digest, sha512_digest, shake128_xof,
     shake256_xof, slhdsa_shake_192s_verify, slhdsa_shake_192s_verify_internal,
     slhdsa_shake_192s_verify_with_oid, x25519, x25519_basepoint, x25519_checked,
-    xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine,
+    x25519_mlkem768_client_decap, x25519_mlkem768_client_keygen_deterministic,
+    x25519_mlkem768_server_encap_deterministic, xchacha20_poly1305_open, xchacha20_poly1305_seal,
+    xwing_combine,
 };
 
 #[test]
@@ -1848,6 +1852,177 @@ fn slhdsa_shake_192s_matches_openssl_fips205_oracle_and_pqc_engine_verify()
     assert_eq!(
         slhdsa_shake_192s_verify(&pk, msg, ctx, &bad_ht),
         Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}
+
+#[test]
+fn x25519_mlkem768_tls13_handshake_and_envelope_v2_downgrade_ratchet_end_to_end()
+-> Result<(), CryptoError> {
+    // 1. Direct RFC 10024 X25519MLKEM768 key exchange and negative guards.
+    let ml_seed = [0x11u8; MLKEM768_SEED_BYTES];
+    let c_x_sk = [0x22u8; X25519_KEY_BYTES];
+    let s_x_sk = [0x33u8; X25519_KEY_BYTES];
+    let eseed = [0x44u8; MLKEM768_ENCAP_SEED_BYTES];
+
+    let (client_share, dk) = x25519_mlkem768_client_keygen_deterministic(&ml_seed, &c_x_sk);
+    assert_eq!(client_share.len(), X25519MLKEM768_CLIENT_SHARE_BYTES);
+    let (server_share, ss_srv) =
+        x25519_mlkem768_server_encap_deterministic(&client_share, &eseed, &s_x_sk)?;
+    assert_eq!(server_share.len(), X25519MLKEM768_SERVER_SHARE_BYTES);
+    assert_eq!(ss_srv.len(), X25519MLKEM768_SS_BYTES);
+    let ss_cli = x25519_mlkem768_client_decap(&dk, &c_x_sk, &server_share)?;
+    assert_eq!(ss_cli, ss_srv);
+
+    // Tampered ML-KEM ciphertext triggers FIPS 203 implicit rejection (pq_ss differs, x_ss matches).
+    let mut bad_ct_share = server_share;
+    bad_ct_share[0] ^= 0x01;
+    let ss_rej = x25519_mlkem768_client_decap(&dk, &c_x_sk, &bad_ct_share)?;
+    assert_ne!(&ss_rej[..32], &ss_srv[..32]);
+    assert_eq!(&ss_rej[32..], &ss_srv[32..]);
+
+    // Low-order peer X25519 share and non-canonical ML-KEM ek fail closed.
+    let mut low_order_client = client_share;
+    low_order_client[MLKEM768_EK_BYTES..].fill(0);
+    assert_eq!(
+        x25519_mlkem768_server_encap_deterministic(&low_order_client, &eseed, &s_x_sk),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_ek_client = client_share;
+    bad_ek_client[0] = 0xFF;
+    bad_ek_client[1] = 0x0F;
+    assert_eq!(
+        x25519_mlkem768_server_encap_deterministic(&bad_ek_client, &eseed, &s_x_sk),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut low_order_server = server_share;
+    low_order_server[1088..].fill(0);
+    assert_eq!(
+        x25519_mlkem768_client_decap(&dk, &c_x_sk, &low_order_server),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // 2. Two-vault handshake deriving matching AEAD keys and enforcing slot isolation.
+    let mut client = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut server = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut samples_c = [0u8; STARTUP_HEALTH_SAMPLES];
+    let mut samples_s = [0u8; STARTUP_HEALTH_SAMPLES];
+    for i in 0..STARTUP_HEALTH_SAMPLES {
+        samples_c[i] = (i as u8).wrapping_mul(17).wrapping_add(3);
+        samples_s[i] = (i as u8).wrapping_mul(29).wrapping_add(11);
+    }
+    client.entropy_mut().feed_raw_slice(&samples_c)?;
+    server.entropy_mut().feed_raw_slice(&samples_s)?;
+
+    let (c_share, c_sk) = client.generate_x25519_mlkem768_client_share()?;
+    let salt = b"srx-rfc10024-salt";
+    let info = b"srx-rfc10024-aead";
+    let (s_share, s_key) = server.x25519_mlkem768_server_encap_to_aead_key(&c_share, salt, info)?;
+    let c_key = client.x25519_mlkem768_client_decap_to_aead_key(&c_sk, &s_share, salt, info)?;
+
+    // Cross-handle isolation: X25519MlKem768Seed cannot be used as XWing or X25519 handle.
+    assert_eq!(
+        client
+            .xwing_decapsulate(&c_sk, &[0u8; XWING_CT_BYTES])
+            .err(),
+        Some(CryptoError::InvalidHandle)
+    );
+    assert_eq!(
+        client.x25519_dh(&c_sk, &X25519_BASEPOINT).err(),
+        Some(CryptoError::InvalidHandle)
+    );
+
+    // 3. Monotonic V2 envelope floor ratchet (G17.5).
+    let aad = Aad::new(b"g17-5-ratchet");
+    let msg = b"rfc10024-envelope-v2-payload";
+    let mut env_v1 = [0u8; 160];
+    let v1_len = server.seal_envelope(
+        CryptoSuite::XChaCha20Poly1305,
+        42,
+        &s_key,
+        aad,
+        msg,
+        &mut env_v1,
+    )?;
+    let mut env_v2 = [0u8; 160];
+    let v2_len = server.seal_envelope_v2(
+        CryptoSuite::XChaCha20Poly1305,
+        42,
+        &s_key,
+        aad,
+        msg,
+        &mut env_v2,
+    )?;
+
+    let mut floor = PqcVersionFloor::new_v1();
+    let mut plain = [0u8; 128];
+
+    // Before latch, valid v1 opens cleanly and leaves floor at 1.
+    let (hdr1, len1) =
+        client.open_envelope_with_floor(&mut floor, &c_key, aad, &env_v1[..v1_len], &mut plain)?;
+    assert_eq!(hdr1.version, PQC_ENVELOPE_VERSION_V1);
+    assert_eq!(&plain[..len1], msg);
+    assert_eq!(floor.min_envelope_version(), 1);
+
+    // Forged/tampered v2 must fail authentication WITHOUT ratcheting floor to 2.
+    let mut forged_v2 = env_v2;
+    forged_v2[v2_len - 1] ^= 0x01;
+    assert_eq!(
+        client.open_envelope_with_floor(&mut floor, &c_key, aad, &forged_v2[..v2_len], &mut plain),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(floor.min_envelope_version(), 1);
+
+    // Authentic v2 opens cleanly and monotonically ratchets floor to 2.
+    let (hdr2, len2) =
+        client.open_envelope_with_floor(&mut floor, &c_key, aad, &env_v2[..v2_len], &mut plain)?;
+    assert_eq!(hdr2.version, PQC_ENVELOPE_VERSION_V2);
+    assert_eq!(&plain[..len2], msg);
+    assert_eq!(floor.min_envelope_version(), 2);
+
+    // Replay of previously valid v1 envelope now fails closed with DowngradeRejected.
+    assert_eq!(
+        client.open_envelope_with_floor(&mut floor, &c_key, aad, &env_v1[..v1_len], &mut plain),
+        Err(CryptoError::DowngradeRejected)
+    );
+
+    // Tampered v2 header version (2 -> 1 downgrade, 2 -> 3 invalid).
+    let mut downgraded_hdr = env_v2;
+    downgraded_hdr[4] = 1;
+    assert_eq!(
+        client.open_envelope_with_floor(
+            &mut floor,
+            &c_key,
+            aad,
+            &downgraded_hdr[..v2_len],
+            &mut plain
+        ),
+        Err(CryptoError::DowngradeRejected)
+    );
+    let mut invalid_hdr = env_v2;
+    invalid_hdr[4] = 3;
+    assert_eq!(
+        client.open_envelope_with_floor(
+            &mut floor,
+            &c_key,
+            aad,
+            &invalid_hdr[..v2_len],
+            &mut plain
+        ),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
+
+    // Revocation bumps generation and invalidates stale handle.
+    let old_idx = c_sk.index();
+    let old_gen = c_sk.generation();
+    client.revoke_x25519_mlkem768_key(c_sk)?;
+    let stale: Secret<_> =
+        Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
+    assert_eq!(
+        client
+            .x25519_mlkem768_client_decap_to_aead_key(&stale, &s_share, salt, info)
+            .err(),
+        Some(CryptoError::InvalidHandle)
     );
     Ok(())
 }
