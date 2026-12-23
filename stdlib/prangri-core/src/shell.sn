@@ -1,0 +1,40 @@
+pub struct GateTracker {
+    pass_mask: U32,
+    recorded_count: U32,
+    failed_count: U32,
+    hard_fail: Bool,
+}
+
+pub enum ShellError {
+    InvalidGateIndex,
+    HardFailBreached,
+}
+
+pub const PRANGRI_GATE_COUNT: U32 = 20
+
+pub fn shell_tracker_new() -> GateTracker ! {} {
+    GateTracker { pass_mask: 0, recorded_count: 0, failed_count: 0, hard_fail: false }
+}
+
+pub fn shell_record_gate(t: &mut GateTracker, gate_idx: U32, passed: Bool) -> Result<U32, ShellError> ! {} {
+    if gate_idx >= PRANGRI_GATE_COUNT {
+        return Err(ShellError::InvalidGateIndex)
+    }
+    let bit: U32 = 1 << gate_idx
+    if t.pass_mask & bit == 0 {
+        t.recorded_count += 1
+    }
+    if passed {
+        t.pass_mask = t.pass_mask | bit
+    } else {
+        t.failed_count += 1
+        t.hard_fail = true
+        return Err(ShellError::HardFailBreached)
+    }
+    Ok(t.recorded_count)
+}
+
+pub fn shell_all_gates_passed(t: &GateTracker) -> Bool ! {} {
+    let full_mask: U32 = (1 << PRANGRI_GATE_COUNT) - 1
+    !t.hard_fail && t.failed_count == 0 && t.pass_mask == full_mask
+}

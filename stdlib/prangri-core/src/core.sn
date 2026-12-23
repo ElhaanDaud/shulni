@@ -1,0 +1,144 @@
+pub struct Rect {
+    x: U32,
+    y: U32,
+    width: U32,
+    height: U32,
+}
+
+pub struct OverlayStack16 {
+    ids: [U64; 16],
+    layers: [U32; 16],
+    count: U32,
+    safety_modal_count: U32,
+}
+
+pub struct A11yCoalescer {
+    last_stream_ms: U64,
+    has_flushed: Bool,
+    coalesced_drops: U64,
+}
+
+pub enum RenderBand {
+    Chrome,
+    GlyphGrid,
+    Overlay,
+}
+
+pub enum OverlayLayer {
+    EmbeddedWebView,
+    Tooltip,
+    ContextMenu,
+    CommandPalette,
+    SafetyModal,
+}
+
+pub enum CoreError {
+    StackFull,
+    DuplicateId,
+    ClipDepthExceeded,
+    DisplayOpsExceeded,
+    A11yLabelEmpty,
+}
+
+pub const MAX_DISPLAY_OPS: U32 = 65536
+
+pub const MAX_CLIP_DEPTH: U32 = 32
+
+pub const MAX_OVERLAYS: U32 = 16
+
+pub const MIN_STREAM_INTERVAL_MS: U64 = 67
+
+pub const MAX_OLED_SHIFT_PX: U32 = 6
+
+pub const STALE_OFFLINE_SECS: U64 = 60
+
+pub fn layer_rank(layer: OverlayLayer) -> U32 ! {} {
+    match layer {
+        OverlayLayer::EmbeddedWebView => 0,
+        OverlayLayer::Tooltip => 1,
+        OverlayLayer::ContextMenu => 2,
+        OverlayLayer::CommandPalette => 3,
+        OverlayLayer::SafetyModal => 4,
+    }
+}
+
+pub fn overlay_stack_new() -> OverlayStack16 ! {} {
+    OverlayStack16 { ids: [0; 16], layers: [0; 16], count: 0, safety_modal_count: 0 }
+}
+
+pub fn overlay_push(s: &mut OverlayStack16, id: U64, layer: OverlayLayer) -> Result<U32, CoreError> ! {} {
+    if s.count >= MAX_OVERLAYS {
+        return Err(CoreError::StackFull)
+    }
+    let i: U32 = 0
+    while i < s.count {
+        if s.ids[i] == id {
+            return Err(CoreError::DuplicateId)
+        }
+        i += 1
+    }
+    let idx = s.count
+    let rank = layer_rank(layer)
+    s.ids[idx] = id
+    s.layers[idx] = rank
+    s.count += 1
+    if rank == 4 {
+        s.safety_modal_count += 1
+    }
+    Ok(idx)
+}
+
+pub fn overlay_webview_occluded(s: &OverlayStack16) -> Bool ! {} {
+    s.safety_modal_count > 0
+}
+
+pub fn overlay_pop_top(s: &mut OverlayStack16) -> Result<U64, CoreError> ! {} {
+    if s.count == 0 {
+        return Err(CoreError::StackFull)
+    }
+    let idx = s.count - 1
+    let id = s.ids[idx]
+    if s.layers[idx] == 4 && s.safety_modal_count > 0 {
+        s.safety_modal_count -= 1
+    }
+    s.ids[idx] = 0
+    s.layers[idx] = 0
+    s.count = idx
+    Ok(id)
+}
+
+pub fn display_validate_limits(op_count: U32, clip_depth: U32) -> Result<U32, CoreError> ! {} {
+    if op_count > MAX_DISPLAY_OPS {
+        return Err(CoreError::DisplayOpsExceeded)
+    }
+    if clip_depth > MAX_CLIP_DEPTH {
+        return Err(CoreError::ClipDepthExceeded)
+    }
+    Ok(0)
+}
+
+pub fn a11y_new() -> A11yCoalescer ! {} {
+    A11yCoalescer { last_stream_ms: 0, has_flushed: false, coalesced_drops: 0 }
+}
+
+pub fn a11y_should_flush_stream(c: &mut A11yCoalescer, now_ms: U64) -> Bool ! {} {
+    if !c.has_flushed {
+        c.has_flushed = true
+        c.last_stream_ms = now_ms
+        return true
+    }
+    if now_ms >= c.last_stream_ms && now_ms - c.last_stream_ms >= MIN_STREAM_INTERVAL_MS {
+        c.last_stream_ms = now_ms
+        return true
+    }
+    c.coalesced_drops += 1
+    false
+}
+
+pub fn tv_oled_shift_mag(tick: U32) -> U32 ! {} {
+    tick % (MAX_OLED_SHIFT_PX + 1)
+}
+
+pub fn tv_is_stale(offline_secs: U64) -> Bool ! {} {
+    offline_secs >= STALE_OFFLINE_SECS
+}

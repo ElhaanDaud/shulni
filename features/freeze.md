@@ -38,7 +38,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-FF-024` | Monomorphized generics & closed static interfaces | `v0.2.0` | Implemented (`t-v02-generics`) |
 | `SN-FF-025` | Non-storable second-class `&`/`&mut` params & `Handle<T>` checks | `v0.2.0` | Implemented (`t-v02-borrows-handles`) |
 | `SN-FF-026` | `.sn`-native `sn-base` and `sn-sys` stdlib modules | `v0.2.0` | Implemented (`t-v02-sn-stdlib`) |
-| `SN-FF-027` | Host all `10` `Prangri` `pn-*` crates (`G4`, `G6`, `G13`, `G14`) | `v0.2.0` | Planned |
+| `SN-FF-027` | Host all `10` `Prangri` `pn-*` crates (`G4`, `G6`, `G13`, `G14`) | `v0.2.0` | In Progress (`stdlib/prangri-core` 10 `pn-*` kernels live; HW `G14` in `SN-DEF-007`) |
 | `SN-FF-028` | `Backend Tier 2` `wasm32`/`WASI 0.3` emitter (`sn-emit-wasm`, `G10`) | `v0.3.0` | Implemented (`t-v03-wasm-backend`) |
 | `SN-FF-029` | Coarse-grained `FoundationBridge` codegen & host dispatch seams | `v0.3.0` | Implemented (`crates/sn-bridge`) |
 | `SN-FF-030` | Host `Sharbh` ADE core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`) | `v0.3.0` | In Progress (`stdlib/sharbh-core` 7 ADE kernels incl. `srx-kit` live) |

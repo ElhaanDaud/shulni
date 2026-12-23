@@ -1,0 +1,8 @@
+[package]
+name = "prangri_core"
+version = "0.2.0"
+entry = "src/lib.sn"
+
+[dependencies]
+sn_base = { path = "../sn-base" }
+sn_sys = { path = "../sn-sys" }

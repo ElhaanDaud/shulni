@@ -1,0 +1,393 @@
+pub use core::A11yCoalescer
+pub use core::CoreError
+pub use core::MAX_CLIP_DEPTH
+pub use core::MAX_DISPLAY_OPS
+pub use core::MAX_OLED_SHIFT_PX
+pub use core::MAX_OVERLAYS
+pub use core::MIN_STREAM_INTERVAL_MS
+pub use core::OverlayLayer
+pub use core::OverlayStack16
+pub use core::Rect
+pub use core::RenderBand
+pub use core::STALE_OFFLINE_SECS
+pub use core::a11y_new
+pub use core::a11y_should_flush_stream
+pub use core::display_validate_limits
+pub use core::layer_rank
+pub use core::overlay_pop_top
+pub use core::overlay_push
+pub use core::overlay_stack_new
+pub use core::overlay_webview_occluded
+pub use core::tv_is_stale
+pub use core::tv_oled_shift_mag
+pub use diff::DiffError
+pub use diff::DiffSummary
+pub use diff::PPM_SCALE
+pub use diff::PixelDiffConfig
+pub use diff::RgbPixel
+pub use diff::SWATCH_STATE_COUNT
+pub use diff::diff_evaluate
+pub use diff::pixel_max_delta
+pub use diff::swatch_audit_complete
+pub use layout::FlexDirection
+pub use layout::LayoutError
+pub use layout::MAX_LAYOUT_NODES
+pub use layout::MAX_PROPAGATION_STEPS
+pub use layout::MAX_SIGNAL_NODES
+pub use layout::SignalGraph16
+pub use layout::SplitResult
+pub use layout::layout_check_budget
+pub use layout::signal_add_node
+pub use layout::signal_graph_new
+pub use layout::signal_set_parent
+pub use layout::signal_update_value
+pub use layout::split_pane_extent
+pub use platform::GPU_RESET_LIMIT
+pub use platform::GPU_RESET_WINDOW_MS
+pub use platform::GpuBackend
+pub use platform::GpuRecoveryState
+pub use platform::MAX_SEQLOCK_RETRIES
+pub use platform::MAX_VIEWPORT_PAYLOAD_BYTES
+pub use platform::PACKED_VIEWPORT_MAGIC
+pub use platform::PACKED_VIEWPORT_VERSION
+pub use platform::PlatformError
+pub use platform::RecoveryOutcome
+pub use platform::recovery_new
+pub use platform::recovery_record_reset
+pub use platform::shm_validate_header
+pub use render::FailoverMachine
+pub use render::FramePacer
+pub use render::MAX_FAILOVER_MS
+pub use render::MAX_REINIT_MS
+pub use render::PacingMode
+pub use render::WebRenderBackend
+pub use render::failover_new
+pub use render::failover_on_device_lost
+pub use render::pacer_interval_us
+pub use render::pacer_mark_presented
+pub use render::pacer_new
+pub use render::pacer_next_deadline
+pub use sbc::DirtyRowSpan
+pub use sbc::FrameSwapState
+pub use sbc::MAX_BLITTER_HEIGHT
+pub use sbc::MAX_BLITTER_PIXELS
+pub use sbc::MAX_BLITTER_WIDTH
+pub use sbc::SWAP_SLOT_NONE
+pub use sbc::SbcError
+pub use sbc::SbcFormat
+pub use sbc::SwapchainSpec
+pub use sbc::sbc_blitter_within_1080p
+pub use sbc::sbc_coalesce_span
+pub use sbc::sbc_compute_swapchain
+pub use sbc::sbc_format_bpp
+pub use sbc::sbc_pack_rgb565
+pub use sbc::sbc_swap_acquire_back
+pub use sbc::sbc_swap_init
+pub use sbc::sbc_swap_present
+pub use seam::IntentKind
+pub use seam::IntentQueue16
+pub use seam::MAX_INTENT_QUEUE
+pub use seam::SeamError
+pub use seam::seam_begin_drain
+pub use seam::seam_end_drain
+pub use seam::seam_enqueue
+pub use seam::seam_pop_next
+pub use seam::seam_queue_new
+pub use shell::GateTracker
+pub use shell::PRANGRI_GATE_COUNT
+pub use shell::ShellError
+pub use shell::shell_all_gates_passed
+pub use shell::shell_record_gate
+pub use shell::shell_tracker_new
+pub use web::GLYPH_INSTANCE_BYTES
+pub use web::MAX_TV_SOAK_RSS_SLOPE_BYTES
+pub use web::MAX_WEB_BUNDLE_GZIP_BYTES
+pub use web::MAX_WGSL_BYTES
+pub use web::PAIRING_TICKET_MAX_TTL_SECS
+pub use web::TV_SOAK_MIN_HOURS
+pub use web::WebErrorCode
+pub use web::web_check_bundle_budget
+pub use web::web_check_tv_soak
+pub use web::web_validate_origin
+pub use web::web_validate_pairing_ticket
+pub use web::web_validate_relay_dial
+pub use widgets::MIN_THUMB_HEIGHT_PX
+pub use widgets::RiskTier
+pub use widgets::SCROLLBAR_WIDTH_PX
+pub use widgets::SafetyCapsuleState
+pub use widgets::TV_OVERSCAN_PERCENT
+pub use widgets::safety_capsule_new
+pub use widgets::safety_handle_esc
+pub use widgets::safety_minimize_explicit
+pub use widgets::safety_risk_code
+pub use widgets::tv_overscan_margin_px
+pub use widgets::viewport_thumb_height
+
+fn is_err_core_u32(r: Result<U32, CoreError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_core_u64(r: Result<U64, CoreError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_diff_u32(r: Result<U32, DiffError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_diff_sum(r: Result<DiffSummary, DiffError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_layout_u32(r: Result<U32, LayoutError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_platform_u32(r: Result<U32, PlatformError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_sbc_spec(r: Result<SwapchainSpec, SbcError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_sbc_u32(r: Result<U32, SbcError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_seam_u32(r: Result<U32, SeamError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_shell_u32(r: Result<U32, ShellError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_web_u32(r: Result<U32, WebErrorCode>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn prangri_core_parity_suite() -> U32 ! {} {
+    let ov = overlay_stack_new()
+    if is_err_core_u32(overlay_push(&mut ov, 1, OverlayLayer::EmbeddedWebView)) {
+        return 1
+    }
+    if overlay_webview_occluded(&ov) {
+        return 2
+    }
+    if is_err_core_u32(overlay_push(&mut ov, 2, OverlayLayer::SafetyModal)) {
+        return 3
+    }
+    if !overlay_webview_occluded(&ov) {
+        return 4
+    }
+    if !is_err_core_u32(overlay_push(&mut ov, 2, OverlayLayer::Tooltip)) {
+        return 5
+    }
+    if is_err_core_u64(overlay_pop_top(&mut ov)) {
+        return 6
+    }
+    if overlay_webview_occluded(&ov) {
+        return 7
+    }
+    if !is_err_core_u32(display_validate_limits(70000, 1)) {
+        return 8
+    }
+    let a11y = a11y_new()
+    if !a11y_should_flush_stream(&mut a11y, 100) {
+        return 9
+    }
+    if a11y_should_flush_stream(&mut a11y, 120) {
+        return 10
+    }
+    if !a11y_should_flush_stream(&mut a11y, 167) {
+        return 11
+    }
+    if tv_oled_shift_mag(8) != 1 || !tv_is_stale(60) || tv_is_stale(59) {
+        return 12
+    }
+    let p1 = RgbPixel { r: 10, g: 20, b: 30 }
+    let p2 = RgbPixel { r: 12, g: 25, b: 30 }
+    let d_ok = match pixel_max_delta(&p1, &p2) {
+        Ok(v) => v == 5,
+        Err(_e) => false,
+    }
+    if !d_ok {
+        return 20
+    }
+    let cfg = PixelDiffConfig { max_channel_delta: 8, max_diff_ratio_ppm: 10000 }
+    if is_err_diff_sum(diff_evaluate(100, 100, 100, 100, 50, 5, &cfg)) {
+        return 21
+    }
+    if !is_err_diff_sum(diff_evaluate(100, 100, 80, 100, 0, 0, &cfg)) {
+        return 22
+    }
+    if !is_err_diff_u32(swatch_audit_complete(43)) || is_err_diff_u32(swatch_audit_complete(44)) {
+        return 23
+    }
+    let sp = split_pane_extent(1000, 240, 8)
+    if sp.first_extent != 240 || sp.second_extent != 752 {
+        return 30
+    }
+    let sg = signal_graph_new()
+    if is_err_layout_u32(signal_add_node(&mut sg, 10)) || is_err_layout_u32(signal_add_node(&mut sg, 20)) {
+        return 31
+    }
+    if is_err_layout_u32(signal_set_parent(&mut sg, 1, 0)) {
+        return 32
+    }
+    if !is_err_layout_u32(signal_set_parent(&mut sg, 0, 1)) {
+        return 33
+    }
+    if is_err_layout_u32(signal_update_value(&mut sg, 0, 99)) {
+        return 34
+    }
+    let rec = recovery_new()
+    let o1 = recovery_record_reset(&mut rec, 1000, true, true, true)
+    let o2 = recovery_record_reset(&mut rec, 5000, true, true, true)
+    let o3 = recovery_record_reset(&mut rec, 10000, true, true, true)
+    let rec_ok = match o1 {
+        RecoveryOutcome::ContinueHardware => true,
+        _ => false,
+    }
+    let rec_ok2 = match o2 {
+        RecoveryOutcome::ContinueHardware => true,
+        _ => false,
+    }
+    let rec_ok3 = match o3 {
+        RecoveryOutcome::SwitchSoftware => true,
+        _ => false,
+    }
+    if !rec_ok || !rec_ok2 || !rec_ok3 {
+        return 40
+    }
+    if is_err_platform_u32(shm_validate_header(PACKED_VIEWPORT_MAGIC, 1, 1024, 4, 4, 0)) {
+        return 41
+    }
+    if !is_err_platform_u32(shm_validate_header(PACKED_VIEWPORT_MAGIC, 1, 1024, 5, 5, 0)) {
+        return 42
+    }
+    let pacer = pacer_new(PacingMode::Dormant0Hz)
+    let dorm_none = match pacer_next_deadline(&pacer, 1000, true) {
+        Some(_v) => false,
+        None => true,
+    }
+    if !dorm_none {
+        return 50
+    }
+    let fm = failover_new()
+    let b1 = failover_on_device_lost(&mut fm, 200)
+    let b1_ok = match b1 {
+        WebRenderBackend::WebGpu => true,
+        WebRenderBackend::Canvas2D => false,
+    }
+    let b2 = failover_on_device_lost(&mut fm, 400)
+    let b2_ok = match b2 {
+        WebRenderBackend::Canvas2D => true,
+        WebRenderBackend::WebGpu => false,
+    }
+    if !b1_ok || !b2_ok {
+        return 51
+    }
+    if !sbc_blitter_within_1080p(1920, 1080) || sbc_blitter_within_1080p(1921, 1080) {
+        return 60
+    }
+    if is_err_sbc_spec(sbc_compute_swapchain(1280, 720, SbcFormat::Rgb565)) {
+        return 61
+    }
+    if sbc_pack_rgb565(255, 0, 0) != 63488 {
+        return 62
+    }
+    let sw = sbc_swap_init()
+    if is_err_sbc_u32(sbc_swap_acquire_back(&mut sw)) {
+        return 63
+    }
+    if !is_err_sbc_u32(sbc_swap_acquire_back(&mut sw)) {
+        return 64
+    }
+    if is_err_sbc_u32(sbc_swap_present(&mut sw)) {
+        return 65
+    }
+    let q = seam_queue_new()
+    if is_err_seam_u32(seam_enqueue(&mut q, IntentKind::FocusPane, 1)) {
+        return 70
+    }
+    if is_err_seam_u32(seam_begin_drain(&mut q)) {
+        return 71
+    }
+    if !is_err_seam_u32(seam_begin_drain(&mut q)) {
+        return 72
+    }
+    if is_err_seam_u32(seam_pop_next(&mut q)) {
+        return 73
+    }
+    seam_end_drain(&mut q)
+    let tr = shell_tracker_new()
+    let g: U32 = 0
+    while g < PRANGRI_GATE_COUNT {
+        if is_err_shell_u32(shell_record_gate(&mut tr, g, true)) {
+            return 80
+        }
+        g += 1
+    }
+    if !shell_all_gates_passed(&tr) {
+        return 81
+    }
+    if is_err_web_u32(web_validate_origin(true, true)) || !is_err_web_u32(web_validate_origin(false, true)) {
+        return 90
+    }
+    if is_err_web_u32(web_validate_pairing_ticket(120, false)) || !is_err_web_u32(web_validate_pairing_ticket(121, false)) {
+        return 91
+    }
+    if !web_check_bundle_budget(1048576, 4096) || !web_check_tv_soak(72, 1000000) {
+        return 92
+    }
+    if viewport_thumb_height(500, 50000) != MIN_THUMB_HEIGHT_PX {
+        return 100
+    }
+    if tv_overscan_margin_px(1920) != 96 {
+        return 101
+    }
+    let cap = safety_capsule_new(RiskTier::High, true, true)
+    if safety_handle_esc(&mut cap) || !cap.esc_hint_visible {
+        return 102
+    }
+    safety_minimize_explicit(&mut cap)
+    if !cap.minimized {
+        return 103
+    }
+    0
+}

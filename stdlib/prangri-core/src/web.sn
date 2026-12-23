@@ -1,0 +1,48 @@
+pub enum WebErrorCode {
+    OriginIsolationMissing,
+    PairingTicketRejected,
+    RelayConnectBlocked,
+    InnerE2eeHandshakeFailed,
+    CameraAccessAborted,
+}
+
+pub const MAX_WEB_BUNDLE_GZIP_BYTES: U32 = 2097152
+
+pub const MAX_TV_SOAK_RSS_SLOPE_BYTES: U64 = 125829120
+
+pub const TV_SOAK_MIN_HOURS: U32 = 72
+
+pub const PAIRING_TICKET_MAX_TTL_SECS: U64 = 120
+
+pub const MAX_WGSL_BYTES: U32 = 8192
+
+pub const GLYPH_INSTANCE_BYTES: U32 = 32
+
+pub fn web_validate_origin(cross_origin_isolated: Bool, has_webcrypto: Bool) -> Result<U32, WebErrorCode> ! {} {
+    if !cross_origin_isolated || !has_webcrypto {
+        return Err(WebErrorCode::OriginIsolationMissing)
+    }
+    Ok(0)
+}
+
+pub fn web_validate_pairing_ticket(ttl_secs: U64, already_used: Bool) -> Result<U32, WebErrorCode> ! {} {
+    if already_used || ttl_secs == 0 || ttl_secs > PAIRING_TICKET_MAX_TTL_SECS {
+        return Err(WebErrorCode::PairingTicketRejected)
+    }
+    Ok(0)
+}
+
+pub fn web_validate_relay_dial(airgap_local: Bool, allowlisted: Bool) -> Result<U32, WebErrorCode> ! {} {
+    if airgap_local || !allowlisted {
+        return Err(WebErrorCode::RelayConnectBlocked)
+    }
+    Ok(0)
+}
+
+pub fn web_check_bundle_budget(gzip_bytes: U32, wgsl_bytes: U32) -> Bool ! {} {
+    gzip_bytes <= MAX_WEB_BUNDLE_GZIP_BYTES && wgsl_bytes <= MAX_WGSL_BYTES
+}
+
+pub fn web_check_tv_soak(duration_hours: U32, rss_slope_bytes: U64) -> Bool ! {} {
+    duration_hours >= TV_SOAK_MIN_HOURS && rss_slope_bytes <= MAX_TV_SOAK_RSS_SLOPE_BYTES
+}

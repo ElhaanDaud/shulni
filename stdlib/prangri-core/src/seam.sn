@@ -1,0 +1,77 @@
+pub struct IntentQueue16 {
+    kinds: [U32; 16],
+    payloads: [U32; 16],
+    head: U32,
+    tail: U32,
+    len: U32,
+    draining: Bool,
+}
+
+pub enum IntentKind {
+    FocusPane,
+    InsertChar,
+    ScrollUp,
+    MorphWorkspace,
+    SetSafetyTier,
+    InvalidatePane,
+}
+
+pub enum SeamError {
+    QueueFull,
+    QueueEmpty,
+    ReentrantDrain,
+}
+
+pub const MAX_INTENT_QUEUE: U32 = 256
+
+fn intent_code(kind: IntentKind) -> U32 {
+    match kind {
+        IntentKind::FocusPane => 1,
+        IntentKind::InsertChar => 2,
+        IntentKind::ScrollUp => 3,
+        IntentKind::MorphWorkspace => 4,
+        IntentKind::SetSafetyTier => 5,
+        IntentKind::InvalidatePane => 6,
+    }
+}
+
+pub fn seam_queue_new() -> IntentQueue16 ! {} {
+    IntentQueue16 { kinds: [0; 16], payloads: [0; 16], head: 0, tail: 0, len: 0, draining: false }
+}
+
+pub fn seam_enqueue(q: &mut IntentQueue16, kind: IntentKind, payload: U32) -> Result<U32, SeamError> ! {} {
+    if q.len >= 16 {
+        return Err(SeamError::QueueFull)
+    }
+    let idx = q.tail % 16
+    q.kinds[idx] = intent_code(kind)
+    q.payloads[idx] = payload
+    q.tail = (idx + 1) % 16
+    q.len += 1
+    Ok(q.len)
+}
+
+pub fn seam_begin_drain(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} {
+    if q.draining {
+        return Err(SeamError::ReentrantDrain)
+    }
+    q.draining = true
+    Ok(q.len)
+}
+
+pub fn seam_pop_next(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} {
+    if q.len == 0 {
+        return Err(SeamError::QueueEmpty)
+    }
+    let idx = q.head % 16
+    let code = q.kinds[idx]
+    q.kinds[idx] = 0
+    q.payloads[idx] = 0
+    q.head = (idx + 1) % 16
+    q.len -= 1
+    Ok(code)
+}
+
+pub fn seam_end_drain(q: &mut IntentQueue16) -> Unit ! {} {
+    q.draining = false
+}

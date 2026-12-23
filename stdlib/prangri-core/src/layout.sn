@@ -1,0 +1,99 @@
+pub struct SplitResult {
+    first_extent: U32,
+    second_extent: U32,
+}
+
+pub struct SignalGraph16 {
+    node_count: U32,
+    parents: [U32; 16],
+    values: [U64; 16],
+    versions: [U32; 16],
+}
+
+pub enum FlexDirection {
+    Row,
+    Column,
+}
+
+pub enum LayoutError {
+    CapacityExceeded,
+    InvalidNode,
+    CycleDetected,
+    StepsExceeded,
+}
+
+pub const MAX_LAYOUT_NODES: U32 = 10000
+
+pub const MAX_SIGNAL_NODES: U32 = 10000
+
+pub const MAX_PROPAGATION_STEPS: U32 = 65536
+
+pub fn split_pane_extent(total: U32, first_fixed: U32, gap: U32) -> SplitResult ! {} {
+    let used = first_fixed + gap
+    if used >= total {
+        return SplitResult { first_extent: total, second_extent: 0 }
+    }
+    SplitResult { first_extent: first_fixed, second_extent: total - used }
+}
+
+pub fn layout_check_budget(node_count: U32, steps: U32) -> Result<U32, LayoutError> ! {} {
+    if node_count > MAX_LAYOUT_NODES {
+        return Err(LayoutError::CapacityExceeded)
+    }
+    if steps > MAX_PROPAGATION_STEPS {
+        return Err(LayoutError::StepsExceeded)
+    }
+    Ok(0)
+}
+
+pub fn signal_graph_new() -> SignalGraph16 ! {} {
+    SignalGraph16 { node_count: 0, parents: [255; 16], values: [0; 16], versions: [0; 16] }
+}
+
+pub fn signal_add_node(g: &mut SignalGraph16, init_val: U64) -> Result<U32, LayoutError> ! {} {
+    if g.node_count >= 16 {
+        return Err(LayoutError::CapacityExceeded)
+    }
+    let idx = g.node_count
+    g.parents[idx] = 255
+    g.values[idx] = init_val
+    g.versions[idx] = 1
+    g.node_count += 1
+    Ok(idx)
+}
+
+pub fn signal_set_parent(g: &mut SignalGraph16, child: U32, parent: U32) -> Result<U32, LayoutError> ! {} {
+    if child >= g.node_count || parent >= g.node_count {
+        return Err(LayoutError::InvalidNode)
+    }
+    if child == parent {
+        return Err(LayoutError::CycleDetected)
+    }
+    let cur = parent
+    let hops: U32 = 0
+    while cur != 255 && hops < 16 {
+        if cur == child {
+            return Err(LayoutError::CycleDetected)
+        }
+        cur = g.parents[cur]
+        hops += 1
+    }
+    g.parents[child] = parent
+    Ok(0)
+}
+
+pub fn signal_update_value(g: &mut SignalGraph16, node: U32, next_val: U64) -> Result<U32, LayoutError> ! {} {
+    if node >= g.node_count {
+        return Err(LayoutError::InvalidNode)
+    }
+    g.values[node] = next_val
+    g.versions[node] += 1
+    let i: U32 = 0
+    while i < g.node_count {
+        if g.parents[i] == node {
+            g.versions[i] += 1
+        }
+        i += 1
+    }
+    Ok(g.versions[node])
+}

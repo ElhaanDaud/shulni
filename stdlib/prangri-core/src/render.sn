@@ -1,0 +1,80 @@
+pub struct FramePacer {
+    mode: PacingMode,
+    last_present_us: U64,
+    has_presented: Bool,
+}
+
+pub struct FailoverMachine {
+    backend: WebRenderBackend,
+    losses: U32,
+    atlas_rebuilds: U32,
+    session_intact: Bool,
+}
+
+pub enum PacingMode {
+    Interactive120Hz,
+    Stream15Hz,
+    TvWallboard2Hz,
+    Dormant0Hz,
+}
+
+pub enum WebRenderBackend {
+    WebGpu,
+    Canvas2D,
+}
+
+pub const MAX_REINIT_MS: U64 = 500
+
+pub const MAX_FAILOVER_MS: U64 = 1500
+
+pub fn pacer_new(mode: PacingMode) -> FramePacer ! {} {
+    FramePacer { mode: mode, last_present_us: 0, has_presented: false }
+}
+
+pub fn pacer_interval_us(mode: PacingMode) -> U64 ! {} {
+    match mode {
+        PacingMode::Interactive120Hz => 8333,
+        PacingMode::Stream15Hz => 66667,
+        PacingMode::TvWallboard2Hz => 500000,
+        PacingMode::Dormant0Hz => 0,
+    }
+}
+
+pub fn pacer_next_deadline(p: &FramePacer, now_us: U64, dirty: Bool) -> Option<U64> ! {} {
+    if !dirty {
+        return None
+    }
+    let iv = pacer_interval_us(p.mode)
+    if iv == 0 {
+        return None
+    }
+    if !p.has_presented {
+        return Some(now_us)
+    }
+    let next_due = p.last_present_us + iv
+    if next_due <= now_us {
+        return Some(now_us)
+    }
+    Some(next_due)
+}
+
+pub fn pacer_mark_presented(p: &mut FramePacer, now_us: U64) -> Unit ! {} {
+    p.last_present_us = now_us
+    p.has_presented = true
+}
+
+pub fn failover_new() -> FailoverMachine ! {} {
+    FailoverMachine { backend: WebRenderBackend::WebGpu, losses: 0, atlas_rebuilds: 0, session_intact: true }
+}
+
+pub fn failover_on_device_lost(m: &mut FailoverMachine, elapsed_ms: U64) -> WebRenderBackend ! {} {
+    m.losses += 1
+    m.atlas_rebuilds += 1
+    if m.losses == 1 && elapsed_ms <= MAX_REINIT_MS {
+        return m.backend
+    }
+    if elapsed_ms <= MAX_FAILOVER_MS || m.losses >= 2 {
+        m.backend = WebRenderBackend::Canvas2D
+    }
+    m.backend
+}

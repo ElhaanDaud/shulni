@@ -1,0 +1,76 @@
+schema_version = 1
+package_name = "prangri_core"
+package_version = "0.2.0"
+manifest_sha256 = "874ee2b18f3f5c86e22b9b5819273911f92ac69229087ba04d82dbfd6aa25b0f"
+
+[[module]]
+name = "core"
+path = "src/core.sn"
+sha256 = "a982ea0c6bc45df9aea7e1654536f6670d4b3223bb942fa9b5350bc073e286db"
+imports = []
+
+[[module]]
+name = "diff"
+path = "src/diff.sn"
+sha256 = "8d75ee51291f17d5e57f80a9ae20d7852c0458a597a75f0d5c183e93f564956b"
+imports = []
+
+[[module]]
+name = "layout"
+path = "src/layout.sn"
+sha256 = "a675250bda56cc54dd3b8e5852ab43e70507a8a99d5968003f66b5cce0d713cb"
+imports = []
+
+[[module]]
+name = "platform"
+path = "src/platform.sn"
+sha256 = "a0c9493854711f360a6529703e4c8ab89a3340801c165cb7960310cf80bf97c5"
+imports = []
+
+[[module]]
+name = "prangri_core"
+path = "src/lib.sn"
+sha256 = "7a78045c7007e80b07b85b1ce894b5396e8b046959ca6209b91e358acf50cb44"
+imports = ["core", "diff", "layout", "platform", "render", "sbc", "seam", "shell", "web", "widgets"]
+
+[[module]]
+name = "render"
+path = "src/render.sn"
+sha256 = "68fcd6b0de332345dea4f6643af6fbffbedf7b4e305ea3ec272d25c6e630662b"
+imports = []
+
+[[module]]
+name = "sbc"
+path = "src/sbc.sn"
+sha256 = "5753cd90fdafa1762021a2856f48460c2a549135dff4f38837539fc843733c39"
+imports = ["sn_base::math"]
+
+[[module]]
+name = "seam"
+path = "src/seam.sn"
+sha256 = "c7ab2f6241ac35563ad51bcba735278d34aa2821293922193e9ae8a04f7d32d8"
+imports = []
+
+[[module]]
+name = "shell"
+path = "src/shell.sn"
+sha256 = "91b6fe5e8f0d9a8f1efd7e5a760c5840581dec5318da7eb509e7efbc833460c1"
+imports = []
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "e435b5a85d9a7470626c6448f0f91e3a09e921336ed72c36827d8f3489446fa7"
+imports = []
+
+[[module]]
+name = "web"
+path = "src/web.sn"
+sha256 = "631f6aa1df52ff532af222f247de12e1103846de67162130ba7cea48b16f1a59"
+imports = []
+
+[[module]]
+name = "widgets"
+path = "src/widgets.sn"
+sha256 = "64623b07cc3f7e11c27e61e80b5639770dc362a516d05dd5bb16c5bd4e565382"
+imports = []
