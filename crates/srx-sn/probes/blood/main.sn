@@ -9,14 +9,33 @@ extern fn io_emit(value: U64) -> Unit ! {Io}
 extern fn timer_tick() -> U64 ! {Timer}
 
 pub fn dispatch_batch(rounds: U32, seed: U64) -> U64 ! {Io, Timer} {
-    let t0 = timer_tick()
-    let mixed = mix_step(seed, t0)
-    let out = mix_step(mixed, t0)
-    io_emit(out)
-    out
+    let _t0 = timer_tick()
+    let acc: U64 = seed
+    let i: U32 = 0
+    while i < rounds {
+        let step: U64 = i + 1
+        acc = match i % 3 {
+            0 => mix_add(acc, step),
+            1 => mix_rot(acc, step),
+            _ => mix_fold(acc, step),
+        }
+        i += 1
+    }
+    io_emit(acc)
+    acc
 }
 
-fn mix_step(total: U64, step: U64) -> U64 ! {} {
-    let next = total + step + 1
-    next
+fn mix_add(acc: U64, step: U64) -> U64 ! {} {
+    let v = acc + step * 11400714819323198485 + 1
+    v ^ (v >> 17)
+}
+
+fn mix_rot(acc: U64, step: U64) -> U64 ! {} {
+    let v = acc ^ (step + 11400714819323198485)
+    (v << 13) | (v >> 51)
+}
+
+fn mix_fold(acc: U64, step: U64) -> U64 ! {} {
+    let v = acc + (step ^ 13787848793156543929) * 10723151780598845931
+    v ^ (v >> 31)
 }

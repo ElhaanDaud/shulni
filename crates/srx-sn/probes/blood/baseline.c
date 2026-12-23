@@ -1,5 +1,5 @@
 /*
- * G0 Blood effect-overhead ISO C11 baseline (`design/shulini.md` section 10).
+ * G0 Blood effect-overhead ISO C11 baseline (`design/rfc-blood-matrix.md`).
  * Strict ISO C11: compile with -std=c11 -pedantic-errors -Werror -ffp-contract=off.
  */
 
@@ -38,6 +38,58 @@ uint64_t srx_blood_baseline_run(uint32_t rounds, uint64_t seed) {
     return acc;
 }
 
+#ifdef SRX_BLOOD_BENCH
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+#ifndef SRX_BENCH_ITERS
+#define SRX_BENCH_ITERS 10000u
+#endif
+
+#ifndef SRX_BENCH_ROUNDS
+#define SRX_BENCH_ROUNDS 100000u
+#endif
+
+static int srx_blood_cmp_u64(const void *a, const void *b) {
+    uint64_t ua = *(const uint64_t *)a;
+    uint64_t ub = *(const uint64_t *)b;
+    return (ua > ub) - (ua < ub);
+}
+
+static uint64_t srx_blood_now_ns(void) {
+    struct timespec ts;
+    if (timespec_get(&ts, TIME_UTC) == 0) {
+        return 0u;
+    }
+    return ((uint64_t)ts.tv_sec * 1000000000ull) + (uint64_t)ts.tv_nsec;
+}
+
+int main(void) {
+    volatile uint64_t sink = 0u;
+    uint64_t samples[SRX_BENCH_ITERS];
+    uint32_t it = 0u;
+    for (it = 0u; it < 16u; ++it) {
+        sink ^= srx_blood_baseline_run(SRX_BENCH_ROUNDS, 0x243f6a8885a308d3ull);
+    }
+    for (it = 0u; it < SRX_BENCH_ITERS; ++it) {
+        uint64_t t0 = srx_blood_now_ns();
+        uint64_t r = srx_blood_baseline_run(SRX_BENCH_ROUNDS, 0x243f6a8885a308d3ull);
+        uint64_t t1 = srx_blood_now_ns();
+        sink ^= r;
+        samples[it] = (t1 >= t0) ? (t1 - t0) : 0u;
+    }
+    qsort(samples, SRX_BENCH_ITERS, sizeof(samples[0]), srx_blood_cmp_u64);
+    printf("c11_baseline p50=%lluns p95=%lluns p99=%lluns iters=%u rounds=%u sink=0x%016llx\n",
+           (unsigned long long)samples[(SRX_BENCH_ITERS * 50u) / 100u],
+           (unsigned long long)samples[(SRX_BENCH_ITERS * 95u) / 100u],
+           (unsigned long long)samples[(SRX_BENCH_ITERS * 99u) / 100u],
+           (unsigned)SRX_BENCH_ITERS,
+           (unsigned)SRX_BENCH_ROUNDS,
+           (unsigned long long)sink);
+    return 0;
+}
+#endif
 #ifdef SRX_BLOOD_STANDALONE
 #include <stdio.h>
 

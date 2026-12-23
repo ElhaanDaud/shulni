@@ -1085,69 +1085,116 @@ int main(void) {
 #[test]
 fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let tc = C11Toolchain::detect();
 
+    // Blood probe: emit blood.c/blood.h and verify bit-for-bit parity with baseline.c via bench_driver.c.
     let blood_sn = fs::read_to_string(manifest_dir.join("probes/blood/main.sn"))
         .map_err(|e| format!("failed reading blood probe: {e}"))?;
-    let blood_driver = r#"
-#include "blood_exec.h"
-#include <stdint.h>
-#include <stdio.h>
-
-static uint64_t g_emitted = 0u;
-static uint64_t g_ticks = 0u;
-
-void io_emit(uint64_t value) { g_emitted = value; }
-uint64_t timer_tick(void) { g_ticks += 1u; return 10u; }
-
-int main(void) {
-    /* t0 = 10; mixed = 5 + 10 + 1 = 16; out = 16 + 10 + 1 = 27 */
-    uint64_t out = sn_dispatch_batch(4u, 5u);
-    if (out != 27u || g_emitted != 27u || g_ticks != 1u) {
-        fprintf(stderr, "blood mismatch: out=%llu emit=%llu ticks=%llu\n",
-                (unsigned long long)out,
-                (unsigned long long)g_emitted,
-                (unsigned long long)g_ticks);
-        return 1;
-    }
-    return 0;
-}
-"#;
-    let blood_run = compile_link_and_run_c11("blood_exec", &blood_sn, blood_driver)?;
+    let blood_mod =
+        check_source("blood.sn", &blood_sn).map_err(|e| format!("blood check failed: {e:?}"))?;
+    let blood_art =
+        emit_c11(&blood_mod, "blood").map_err(|e| format!("blood emit failed: {e:?}"))?;
+    let blood_dir = temp_dir("blood-parity");
+    let blood_out = blood_dir.join("out");
+    let blood_abi = blood_dir.join("abi");
+    write_artifacts(&blood_art, &blood_out, &blood_abi, "blood")?;
+    let baseline_src = fs::read_to_string(manifest_dir.join("probes/blood/baseline.c"))
+        .map_err(|e| format!("failed reading baseline.c: {e}"))?;
+    let driver_src = fs::read_to_string(manifest_dir.join("probes/blood/bench_driver.c"))
+        .map_err(|e| format!("failed reading bench_driver.c: {e}"))?;
+    let baseline_path = blood_out.join("baseline.c");
+    let driver_path = blood_out.join("bench_driver.c");
+    let blood_c_path = blood_out.join("blood.c");
+    fs::write(&baseline_path, baseline_src).map_err(|e| e.to_string())?;
+    fs::write(
+        &driver_path,
+        format!("#define SRX_BENCH_ITERS 8u\n#define SRX_BENCH_ROUNDS 1000u\n{driver_src}"),
+    )
+    .map_err(|e| e.to_string())?;
+    let blood_bin = blood_out.join(if cfg!(windows) {
+        "blood_parity.exe"
+    } else {
+        "blood_parity"
+    });
+    tc.compile_and_link(
+        &blood_out,
+        &blood_abi,
+        &[&blood_c_path, &baseline_path, &driver_path],
+        &blood_bin,
+        false,
+        false,
+        SanMode::Ubsan,
+    )?;
+    let blood_run = Command::new(&blood_bin)
+        .output()
+        .map_err(|e| format!("failed running blood_parity: {e}"))?;
+    let _ = fs::remove_dir_all(&blood_dir);
     assert!(
         blood_run.status.success(),
-        "blood_exec failed ({:?}): {}",
+        "blood_parity failed ({:?}): stdout={} stderr={}",
         blood_run.status.code(),
+        String::from_utf8_lossy(&blood_run.stdout),
         String::from_utf8_lossy(&blood_run.stderr)
     );
+    let blood_stdout = String::from_utf8_lossy(&blood_run.stdout);
+    assert!(
+        blood_stdout.contains("blood_parity ok"),
+        "unexpected blood_parity stdout: {blood_stdout}"
+    );
 
+    // RP2350 probe: check under MCU_RP2350 and test looping core1_drain (early-stop + limit-stop).
     let rp_sn = fs::read_to_string(manifest_dir.join("probes/rp2350/main.sn"))
         .map_err(|e| format!("failed reading rp2350 probe: {e}"))?;
+    let _rp_mcu_mod = srx_sn::check_source_with_profile(
+        "rp2350.sn",
+        &rp_sn,
+        srx_sn::ir::TargetProfile::MCU_RP2350,
+    )
+    .map_err(|e| format!("rp2350 MCU_RP2350 check failed: {e:?}"))?;
     let rp_driver = r#"
 #include "rp2350_exec.h"
 #include <stdint.h>
 #include <stdio.h>
 
-static uint32_t g_seq = 0u;
-static uint64_t g_payload = 0u;
+static uint64_t g_queue[16];
+static size_t g_head = 0u;
+static size_t g_tail = 0u;
 static uint32_t g_wfe = 0u;
 
-uint64_t spsc_pop(void) { return g_payload; }
+uint64_t spsc_pop(void) {
+    if (g_tail >= g_head) { return 0u; }
+    return g_queue[g_tail++];
+}
 uint8_t spsc_push(uint32_t seq, uint64_t payload) {
-    g_seq = seq;
-    g_payload = payload;
+    (void)seq;
+    if (g_head >= 16u) { return 0u; }
+    g_queue[g_head++] = payload;
     return 1u;
 }
 void wfe_tick(void) { g_wfe += 1u; }
 
 int main(void) {
-    uint8_t ok = sn_core0_step(9u, 123456u);
-    if (ok != 1u || g_seq != 9u || g_payload != 123456u || g_wfe != 1u) {
-        fprintf(stderr, "core0_step mismatch\n");
+    if (!sn_core0_step(1u, 11u) || !sn_core0_step(2u, 22u) || !sn_core0_step(3u, 33u)) {
+        fprintf(stderr, "core0_step push failed\n");
         return 1;
     }
-    if (sn_core1_drain(1u) != 123456u) {
-        fprintf(stderr, "core1_drain mismatch\n");
+    if (g_wfe != 3u) {
+        fprintf(stderr, "wfe count mismatch: %u\n", g_wfe);
         return 2;
+    }
+    if (sn_core1_drain(10u) != 3u) {
+        fprintf(stderr, "core1_drain early-stop mismatch\n");
+        return 3;
+    }
+    g_head = 0u;
+    g_tail = 0u;
+    if (!sn_core0_step(4u, 44u) || !sn_core0_step(5u, 55u) || !sn_core0_step(6u, 66u)) {
+        fprintf(stderr, "second batch push failed\n");
+        return 4;
+    }
+    if (sn_core1_drain(2u) != 2u) {
+        fprintf(stderr, "core1_drain limit-stop mismatch\n");
+        return 5;
     }
     return 0;
 }
@@ -5259,5 +5306,195 @@ pub fn fact(n: U64) -> U64 ! {} {
     );
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cp3_guide_single_source_and_crate_export_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let index = srx_sn::guide::render_stdlib_index();
+    let crypto = srx_sn::guide::render_crypto_index();
+    assert!(index.contains(&crypto));
+    assert!(index.contains("non_yielding:"));
+    assert!(!index.contains("Stage 1"));
+    assert!(!crypto.contains("Stage 1"));
+    assert!(
+        srx_sn::guide::estimate_token_count(&index) <= 1500,
+        "stdlib index exceeded 1500 tokens"
+    );
+    assert!(
+        srx_sn::guide::estimate_token_count(&crypto) <= srx_sn::guide::MAX_CRYPTO_INDEX_TOKENS,
+        "crypto index exceeded 260 tokens"
+    );
+
+    let parse_pub_mods = |rel: &str| -> Result<Vec<String>, String> {
+        let path = manifest_dir.join(rel);
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+        let mut mods = Vec::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("pub mod ")
+                && let Some(name) = rest.strip_suffix(';')
+            {
+                mods.push(name.trim().to_owned());
+            }
+        }
+        Ok(mods)
+    };
+
+    let base_mods = parse_pub_mods("../sn-base/src/lib.rs")?;
+    let sys_mods = parse_pub_mods("../sn-sys/src/lib.rs")?;
+    assert!(!base_mods.is_empty() && !sys_mods.is_empty());
+
+    let excluded = ["aead", "ed25519", "vault", "x25519"];
+    for m in base_mods.into_iter().chain(sys_mods) {
+        if excluded.contains(&m.as_str()) {
+            assert!(
+                index.contains("tier1_excluded:") && index.contains(&m),
+                "excluded module '{m}' missing from tier1_excluded in guide.rs"
+            );
+        } else {
+            assert!(
+                index.contains(&m),
+                "exported module '{m}' missing from guide::render_stdlib_index()"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cp3_sn_base_target_profile_source_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crypto_rs = fs::read_to_string(manifest_dir.join("../sn-base/src/crypto.rs"))
+        .map_err(|e| format!("failed reading sn-base/src/crypto.rs: {e}"))?;
+    let start = crypto_rs
+        .find("pub enum TargetProfile")
+        .ok_or("missing pub enum TargetProfile in sn-base/src/crypto.rs")?;
+    let tail = &crypto_rs[start..];
+    let body_start = tail.find('{').ok_or("missing '{' in TargetProfile")?;
+    let body_end = tail.find('}').ok_or("missing '}' in TargetProfile")?;
+    let variants: Vec<&str> = tail[body_start + 1..body_end]
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(variants, vec!["Host", "McuRp2350"]);
+    assert_eq!(srx_sn::ir::TargetProfile::HOST.canonical_name(), "host");
+    assert_eq!(
+        srx_sn::ir::TargetProfile::MCU_RP2350.canonical_name(),
+        "rp2350"
+    );
+    Ok(())
+}
+
+#[test]
+fn cp3_c11_nm_object_symbol_allowlist() -> Result<(), String> {
+    let tc = C11Toolchain::detect();
+    let sn_src = "\
+extern fn io_step(v: U64) -> U64 ! {Io}
+pub fn combine(a: U64, b: U64) -> U64 ! {Io} {
+    let x = io_step(a + b)
+    x ^ (a << 1)
+}
+pub fn check_tag(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {
+    ct_eq(a, b)
+}
+";
+    let module = check_source("allow.sn", sn_src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "allow").map_err(|e| format!("{e:?}"))?;
+    let dir = temp_dir("cp3-nm-allow");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "allow")?;
+    let c_path = out_dir.join("allow.c");
+    let obj_path = out_dir.join(format!("allow.{}", tc.obj_ext()));
+    tc.compile_obj(&abi_dir, &c_path, &obj_path, false, SanMode::None, false)?;
+    let syms = tc.inspect_symbols(&obj_path)?;
+    let _ = fs::remove_dir_all(&dir);
+
+    for forbidden in [
+        "malloc",
+        "free",
+        "sbrk",
+        "setjmp",
+        "longjmp",
+        "subtle",
+        "zeroize",
+        "McuStaticVault",
+        "HostOsSlab",
+    ] {
+        assert!(
+            !syms.contains(forbidden),
+            "forbidden symbol '{forbidden}' found in nm output:\n{syms}"
+        );
+    }
+
+    let allowed_sn: &[&str] = &[
+        "sn_trap",
+        "sn_memcpy",
+        "sn_wrap_add_u64",
+        "sn_wrap_sub_u64",
+        "sn_wrap_mul_u64",
+        "sn_div_u64",
+        "sn_rem_u64",
+        "sn_u64_to_i64",
+        "sn_div_i64",
+        "sn_rem_i64",
+        "sn_shl_u64",
+        "sn_shr_u64",
+        "sn_pun_u64",
+        "sn_combine",
+        "sn_check_tag",
+        "srx_sn_ct_eq",
+    ];
+    for line in syms.lines() {
+        let Some(raw_sym) = line.split_whitespace().last() else {
+            continue;
+        };
+        let norm = raw_sym.strip_prefix('_').unwrap_or(raw_sym);
+        if norm.starts_with("sn_") || norm.starts_with("srx_sn_") {
+            assert!(
+                allowed_sn.contains(&norm),
+                "unexpected sn symbol '{norm}' in nm output:\n{syms}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cp3_rp2350_check_sram_script_contract() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script = manifest_dir.join("probes/rp2350/check_sram.py");
+
+    let self_test = Command::new("python3")
+        .arg(&script)
+        .arg("--self-test")
+        .output()
+        .map_err(|e| format!("failed spawning python3 check_sram.py --self-test: {e}"))?;
+    assert!(
+        self_test.status.success(),
+        "check_sram.py --self-test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&self_test.stdout),
+        String::from_utf8_lossy(&self_test.stderr)
+    );
+
+    let default_run = Command::new("python3")
+        .arg(&script)
+        .output()
+        .map_err(|e| format!("failed spawning python3 check_sram.py: {e}"))?;
+    assert!(
+        default_run.status.success(),
+        "check_sram.py default failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&default_run.stdout),
+        String::from_utf8_lossy(&default_run.stderr)
+    );
+    let out_str = String::from_utf8_lossy(&default_run.stdout);
+    assert!(
+        out_str.contains("\"status\":"),
+        "expected JSON status in check_sram.py output: {out_str}"
+    );
     Ok(())
 }

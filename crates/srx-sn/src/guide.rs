@@ -16,44 +16,40 @@ pub const FORBIDDEN_KEYWORDS: [&str; 8] = [
     "async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp",
 ];
 
-const CRYPTO_INDEX_YAML: &str = "\
-sn-base-crypto:
-  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]
-  guard: \"SN-INV-01 Secret<T> affine u64 no Clone/Debug/Eq; validate_suite_for_profile bans Aes256GcmSivHostOnly on RP2350\"
-  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]
-  note: \"seal omits caller nonce; Stage 1 C11 rejects @crypto_leaf\"
-";
+const CRYPTO_INDEX_LINES: &[&str] = &[
+    "sn-base-crypto:",
+    "  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]",
+    "  guard: \"SN-INV-01 Secret<T> affine u64 no Clone/Debug/Eq; validate_suite_for_profile bans Aes256GcmSivHostOnly on RP2350\"",
+    "  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]",
+    "  note: \"seal omits caller nonce; Backend Tier 1 C11 rejects @crypto_leaf\"",
+];
 
-const STDLIB_INDEX_YAML: &str = "\
+const STDLIB_INDEX_PREFIX: &str = "\
 schema_version: 1
 lang: shulni
 ext: .sn
-primitives: [Unit, Bool, U8, U16, U32, U64, I32, I64, F32, F64, Bytes, ArenaSlice, \"[T; N]\", Secret<T>]
+primitives: [Unit, Bool, U8, U16, U32, U64, I8, I16, I32, I64, F32, F64, Str, Bytes, ArenaSlice, Option<T>, Result<T, E>, Handle<T>, LockGuard, \"[T; N]\", Secret<T>]
 effects:
-  pure: [Alloc, Entropy, PqcKem, PqcSign]
+  non_yielding: [Alloc, Entropy, PqcKem, PqcSign]
   yielding: [BlockFfi, Io, Task, Timer]
 rules:
   syntax: \"pub fn name(arg: Ty) -> Ret ! {SortedEffects} requires expr ensures expr { body }\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
-  secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Stage 1 C11 rejects @crypto_leaf\"
+  secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
   cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"
 helpers:
   sn-base:
-    - \"ArenaSlice { arena_id: U32, offset: U32, len: U32, reserved: U32 }\"
-    - \"FrameArena<N>: alloc_bytes, alloc_zeroed, resolve, reset\"
-    - \"BufLease(u64) + SlabPool<SLOTS>: acquire, begin_drain, complete_drain, release_live\"
-    - \"math: trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_*_u64\"
-    - \"crypto: Secret<T>, DomainTag, Aad, KeyHandle, PqcEngine, validate_suite_for_profile\"
+    - \"slice: ArenaSlice, FrameArena<N>, SliceError\"
+    - \"lease: BufLease(u64), SlabPool<SLOTS>, LeaseError, LeaseState\"
+    - \"math: SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, trap_*_i64, wrap_*_u64\"
+    - \"crypto: Secret<T>, DomainTag, Aad, KeyHandle, PqcEngine, TargetProfile, validate_suite_for_profile, ct_eq_bytes\"
   sn-sys:
-    - \"ConditionedEntropy: RCT/APT, SiliconStepping PCN 28, power-loss reseed, sha256_digest\"
-    - \"CoreReactor<SLOTS>: PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false, submit_io, cancel_io, sweep_stuck_drains\"
-    - \"BlockFfiPools: Net, Fs, Db independent bounded pools\"
-    - \"SpscRing<T, CAP>: push, pop, RingFull backpressure\"
-sn-base-crypto:
-  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]
-  guard: \"SN-INV-01 Secret<T> affine u64 no Clone/Debug/Eq; validate_suite_for_profile bans Aes256GcmSivHostOnly on RP2350\"
-  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]
-  note: \"seal omits caller nonce; Stage 1 C11 rejects @crypto_leaf\"
+    - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
+    - \"digest: Sha512, sha512_digest, hmac_sha256, hkdf_sha256_extract, hkdf_sha256_expand\"
+    - \"sha3: Sha3_256, Sha3_512, Shake256, xwing_combine\"
+    - \"reactor: CoreReactor<SLOTS>, BlockFfiPools, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
+    - \"spsc: SpscRing<T, CAP>, RingFull\"
+    - \"tier1_excluded: aead, ed25519, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
@@ -62,6 +58,7 @@ start: item*
 
 item: use_def | const_def | struct_def | enum_def | interface_def | impl_def | extern_fn_def | fn_def
 crypto_attr: "@" "crypto_leaf"
+allow_secret_attr: "@" "allow_secret"
 vis: "pub"
 
 use_def: vis? "use" mod_path ("as" IDENT)? ";"?
@@ -86,7 +83,7 @@ interface_def: vis? "interface" IDENT "{" interface_method* "}"
 interface_method: "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
 impl_def: "impl" path_ident "for" type_expr "{" fn_def* "}"
 
-extern_fn_def: "extern" "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
+extern_fn_def: allow_secret_attr? "extern" "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
 fn_def: crypto_attr? vis? "fn" IDENT type_params? "(" param_list? ")" ("->" type_expr)? effect_clause? contract* block
 
 param_list: param ("," param)* ","?
@@ -195,12 +192,16 @@ pub fn estimate_token_count(text: &str) -> usize {
 
 /// Renders the deterministic, compact `G15` `sn-base`/`sn-sys` stdlib index YAML.
 pub fn render_stdlib_index() -> String {
-    STDLIB_INDEX_YAML.to_owned()
+    let mut out = String::from(STDLIB_INDEX_PREFIX);
+    out.push_str(&render_crypto_index());
+    out
 }
 
 /// Renders the compact `sn-base::crypto` summary capped at [`MAX_CRYPTO_INDEX_TOKENS`].
 pub fn render_crypto_index() -> String {
-    CRYPTO_INDEX_YAML.to_owned()
+    let mut out = CRYPTO_INDEX_LINES.join("\n");
+    out.push('\n');
+    out
 }
 
 /// Validates schema header, effect coverage, `SN-INV-01` presence, and token budget.

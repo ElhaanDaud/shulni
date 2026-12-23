@@ -21,7 +21,16 @@ pub fn core0_step(seq: U32, payload: U64) -> Bool ! {Io, Timer} {
     ok
 }
 
-pub fn core1_drain(limit: U32) -> U64 ! {Io} {
-    let item = spsc_pop()
-    item
+pub fn core1_drain(limit: U32) -> U32 ! {Io} {
+    let drained: U32 = 0
+    let more: Bool = true
+    while drained < limit && more {
+        let item = spsc_pop()
+        if item == 0 {
+            more = false
+        } else {
+            drained += 1
+        }
+    }
+    drained
 }
