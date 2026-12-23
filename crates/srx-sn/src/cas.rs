@@ -1,10 +1,11 @@
 //! Harness-side `edit-CAS` YAML sidecars, locked `K <= 4` byte-span patching, and scrubbed JSONL.
 
-use crate::c11;
-use crate::frontend::Diagnostic;
+use crate::CompileConfig;
+use crate::frontend::{self, Diagnostic, FixKind, Span};
+use crate::inspect;
 use crate::ir::ModuleIr;
 use crate::sha256::sha256_hex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -66,12 +67,14 @@ pub struct PatchOp {
     pub new_content: String,
 }
 
-/// Error returned by `load_lease_sidecar` and `apply_batch_patch`.
+/// Error returned by `load_lease_sidecar`, `validate_locked_candidate`, and `apply_batch_patch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CasError {
     StaleHandle(String),
     SplitRequired(String),
     OverlapSpan(String),
+    ContractLocked(Box<Diagnostic>),
+    CandidateCheckFailed(Vec<Diagnostic>),
     LockFailed(String),
     Io(String),
 }
@@ -456,6 +459,231 @@ fn sibling_temp_path(target: &Path, tag: &str, idx: usize) -> PathBuf {
     dir.join(format!(".{base}.{tag}.tmp.{}.{idx}", process::id()))
 }
 
+/// Validates a single-file batch of byte-span patches in memory before disk writes.
+///
+/// When `enforce_lock` is true, checks single-`FnDecl` splice boundaries, unchanged sibling
+/// items, and locked `contract_hash`, `sig_hash`, and `inferred_effect_hash` invariants.
+pub fn validate_locked_candidate(
+    target_file: &Path,
+    sidecar: &Sidecar,
+    ops: &[PatchOp],
+    config: &CompileConfig,
+    enforce_lock: bool,
+) -> Result<String, CasError> {
+    if ops.len() > MAX_BATCH_FUNCTIONS {
+        return Err(CasError::SplitRequired(format!(
+            "Batch patch touches {} functions; max is {MAX_BATCH_FUNCTIONS}. Split the refactor.",
+            ops.len()
+        )));
+    }
+    if sidecar.schema_version != SIDECAR_SCHEMA_VERSION {
+        return Err(CasError::StaleHandle(format!(
+            "Unsupported sidecar schema_version {} for '{}'; expected {SIDECAR_SCHEMA_VERSION}.",
+            sidecar.schema_version,
+            target_file.display()
+        )));
+    }
+    let prev_bytes = fs::read(target_file)
+        .map_err(|e| CasError::Io(format!("Failed reading '{}': {e}", target_file.display())))?;
+    let actual_hash = sha256_hex(&prev_bytes);
+    if actual_hash != sidecar.file_hash {
+        return Err(CasError::StaleHandle(format!(
+            "File hash mismatch on '{}'; rebuild sidecar.",
+            target_file.display()
+        )));
+    }
+    let prev_str = String::from_utf8(prev_bytes).map_err(|e| {
+        CasError::Io(format!(
+            "Target '{}' is not valid UTF-8: {e}",
+            target_file.display()
+        ))
+    })?;
+    let lease_map: BTreeMap<&str, &FunctionLease> = sidecar
+        .functions
+        .iter()
+        .map(|f| (f.handle.as_str(), f))
+        .collect();
+    let target_str = target_file.display().to_string();
+
+    let mut resolved: Vec<(usize, usize, &str)> = Vec::with_capacity(ops.len());
+    let mut patched_handles: BTreeSet<&str> = BTreeSet::new();
+    for op in ops {
+        let Some(lease) = lease_map.get(op.handle.as_str()).copied() else {
+            return Err(CasError::StaleHandle(format!(
+                "Handle '{}' not found in epoch {}.",
+                op.handle, sidecar.prompt_epoch
+            )));
+        };
+        if op.expect_body_hash != lease.body_hash
+            || op.expect_sig_hash != lease.sig_hash
+            || op.expect_file_hash != sidecar.file_hash
+        {
+            return Err(CasError::StaleHandle(format!(
+                "Stale edit-CAS lease for '{}' in epoch {}.",
+                op.handle, sidecar.prompt_epoch
+            )));
+        }
+        let sb = op.start_byte.unwrap_or(lease.start_byte);
+        let eb = op.end_byte.unwrap_or(lease.end_byte);
+        if sb >= eb
+            || eb > prev_str.len()
+            || !prev_str.is_char_boundary(sb)
+            || !prev_str.is_char_boundary(eb)
+        {
+            return Err(CasError::StaleHandle(format!(
+                "Invalid byte span {sb}..{eb} for '{}' on '{}'.",
+                op.handle,
+                target_file.display()
+            )));
+        }
+        if enforce_lock {
+            let parsed = frontend::parse_module("<patch>", &op.new_content);
+            let single_fn_ok = parsed.is_ok_and(|ast| {
+                ast.functions.len() == 1
+                    && ast.uses.is_empty()
+                    && ast.structs.is_empty()
+                    && ast.enums.is_empty()
+                    && ast.interfaces.is_empty()
+                    && ast.consts.is_empty()
+                    && ast.externs.is_empty()
+                    && ast.impls.is_empty()
+            });
+            if !single_fn_ok {
+                return Err(CasError::ContractLocked(Box::new(Diagnostic {
+                    code: "CAS_LOCK_SPLICE".to_owned(),
+                    file: target_str,
+                    span: Span::single(lease.start_line, 1),
+                    fn_name: lease.name.clone(),
+                    message: format!(
+                        "Contract lock requires patch for '{}' to contain exactly one fn declaration.",
+                        lease.name
+                    ),
+                    fix_kind: FixKind::ContractChange,
+                    delta: String::new(),
+                })));
+            }
+        }
+        patched_handles.insert(op.handle.as_str());
+        resolved.push((sb, eb, op.new_content.as_str()));
+    }
+
+    resolved.sort_by_key(|(sb, eb, _)| (*sb, *eb));
+    for pair in resolved.windows(2) {
+        let (_, prev_end, _) = pair[0];
+        let (next_start, _, _) = pair[1];
+        if next_start < prev_end {
+            return Err(CasError::OverlapSpan(format!(
+                "Overlapping patch spans on '{}'.",
+                target_file.display()
+            )));
+        }
+    }
+
+    let mut candidate_src = prev_str.clone();
+    for (sb, eb, replacement) in resolved.into_iter().rev() {
+        candidate_src.replace_range(sb..eb, replacement);
+    }
+    if !enforce_lock {
+        return Ok(candidate_src);
+    }
+
+    let old_ir = crate::check_source_with_config(&target_str, &prev_str, config)
+        .map_err(CasError::CandidateCheckFailed)?;
+    let new_ir = crate::check_source_with_config(&target_str, &candidate_src, config)
+        .map_err(CasError::CandidateCheckFailed)?;
+
+    if old_ir.functions.len() != new_ir.functions.len() {
+        return Err(CasError::ContractLocked(Box::new(Diagnostic {
+            code: "CAS_SIBLING_DRIFT".to_owned(),
+            file: target_str,
+            span: Span::single(1, 1),
+            fn_name: String::new(),
+            message: "Contract lock rejected patch that adds or removes functions.".to_owned(),
+            fix_kind: FixKind::ContractChange,
+            delta: String::new(),
+        })));
+    }
+
+    for (idx, (old_fn, new_fn)) in old_ir
+        .functions
+        .iter()
+        .zip(new_ir.functions.iter())
+        .enumerate()
+    {
+        let handle = format!("@fn:{idx}");
+        if !patched_handles.contains(handle.as_str()) {
+            if new_fn.name != old_fn.name
+                || new_fn.body_hash != old_fn.body_hash
+                || new_fn.sig_hash != old_fn.sig_hash
+            {
+                return Err(CasError::ContractLocked(Box::new(Diagnostic {
+                    code: "CAS_SIBLING_DRIFT".to_owned(),
+                    file: target_str,
+                    span: old_fn.span,
+                    fn_name: old_fn.name.clone(),
+                    message: format!(
+                        "Contract lock rejected unintended change to sibling function '{}'.",
+                        old_fn.name
+                    ),
+                    fix_kind: FixKind::ContractChange,
+                    delta: String::new(),
+                })));
+            }
+            continue;
+        }
+        let Some(old_lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
+            return Err(CasError::StaleHandle(format!(
+                "Handle '{handle}' not found in epoch {}.",
+                sidecar.prompt_epoch
+            )));
+        };
+        if new_fn.contract_hash != old_fn.contract_hash {
+            return Err(CasError::ContractLocked(Box::new(Diagnostic {
+                code: "CAS_CONTRACT_LOCKED".to_owned(),
+                file: target_str,
+                span: old_fn.span,
+                fn_name: old_fn.name.clone(),
+                message: format!(
+                    "Contract lock rejected edit to '{}': requires/ensures contract changed.",
+                    old_fn.name
+                ),
+                fix_kind: FixKind::ContractChange,
+                delta: String::new(),
+            })));
+        }
+        let new_eff_hash = sha256_hex(&new_fn.inferred_effects.0.to_le_bytes());
+        if new_eff_hash != old_lease.inferred_effect_hash {
+            return Err(CasError::ContractLocked(Box::new(Diagnostic {
+                code: "CAS_EFFECT_LOCKED".to_owned(),
+                file: target_str,
+                span: old_fn.span,
+                fn_name: old_fn.name.clone(),
+                message: format!(
+                    "Contract lock rejected edit to '{}': inferred effects changed.",
+                    old_fn.name
+                ),
+                fix_kind: FixKind::CapabilityChange,
+                delta: String::new(),
+            })));
+        }
+        if new_fn.sig_hash != old_fn.sig_hash || new_fn.name != old_fn.name {
+            return Err(CasError::ContractLocked(Box::new(Diagnostic {
+                code: "CAS_SIGNATURE_LOCKED".to_owned(),
+                file: target_str,
+                span: old_fn.span,
+                fn_name: old_fn.name.clone(),
+                message: format!(
+                    "Contract lock rejected edit to '{}': function signature changed.",
+                    old_fn.name
+                ),
+                fix_kind: FixKind::SignatureWidening,
+                delta: String::new(),
+            })));
+        }
+    }
+    Ok(candidate_src)
+}
+
 /// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches under `File::lock()`.
 ///
 /// Phase A stages sibling temporary files before Phase B renames them onto targets.
@@ -671,8 +899,8 @@ pub fn format_diagnostic_jsonl(
     handle: &str,
     check_ms: u64,
 ) -> String {
-    let safe_msg = c11::redact_secret_spans(&diag.message);
-    let safe_delta = c11::redact_secret_spans(&diag.delta);
+    let safe_msg = inspect::scrub_secret_text(&diag.message);
+    let safe_delta = inspect::scrub_secret_text(&diag.delta);
     format!(
         "{{\"ep\":{epoch},\"h\":\"{}\",\"op\":\"err\",\"code\":\"{}\",\"loc\":\"{}:{}:{}\",\"fn\":\"{}\",\"msg\":\"{}\",\"fix_kind\":\"{}\",\"auto_fixable\":{},\"requires_human_approval\":{},\"delta\":\"{}\",\"check_ms\":{check_ms}}}",
         json_escape(handle),

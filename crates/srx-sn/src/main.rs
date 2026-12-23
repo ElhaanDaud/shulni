@@ -155,10 +155,84 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn parse_contract_mode(raw: &str) -> Result<c11::ContractMode, (u8, String)> {
+    match raw {
+        "erase" => Ok(c11::ContractMode::Erase),
+        "trap" => Ok(c11::ContractMode::Trap),
+        other => Err((
+            3,
+            format!("Unknown --contracts mode '{other}'. Expected 'erase' or 'trap'."),
+        )),
+    }
+}
+
+fn format_cas_error(err: cas::CasError, epoch: u64, json: bool) -> (u8, String) {
+    match err {
+        cas::CasError::ContractLocked(d) => {
+            if json {
+                println!("{}", cas::format_diagnostic_jsonl(&d, epoch, "@file", 0));
+            }
+            (2, inspect::scrub_secret_text(&d.message))
+        }
+        cas::CasError::CandidateCheckFailed(errs) => {
+            for d in &errs {
+                if json {
+                    println!("{}", cas::format_diagnostic_jsonl(d, epoch, "@file", 0));
+                } else {
+                    eprintln!(
+                        "{}:{}:{}: [{}] {}",
+                        d.file,
+                        d.span.line,
+                        d.span.col,
+                        d.code,
+                        inspect::scrub_secret_text(&d.message)
+                    );
+                }
+            }
+            (
+                1,
+                format!("Candidate check failed with {} error(s).", errs.len()),
+            )
+        }
+        cas::CasError::StaleHandle(m)
+        | cas::CasError::SplitRequired(m)
+        | cas::CasError::OverlapSpan(m) => {
+            let safe = inspect::scrub_secret_text(&m);
+            if json {
+                let code = if m.contains("max is") {
+                    "CAS_SPLIT_REQUIRED"
+                } else if m.contains("Overlapping") {
+                    "CAS_OVERLAP"
+                } else {
+                    "CAS_STALE_HANDLE"
+                };
+                let fix_kind = if code == "CAS_SPLIT_REQUIRED" {
+                    frontend::FixKind::SplitRequired
+                } else {
+                    frontend::FixKind::StaleHandle
+                };
+                let d = frontend::Diagnostic {
+                    code: code.to_owned(),
+                    file: String::new(),
+                    span: frontend::Span::single(1, 1),
+                    fn_name: String::new(),
+                    message: safe.clone(),
+                    fix_kind,
+                    delta: String::new(),
+                };
+                println!("{}", cas::format_diagnostic_jsonl(&d, epoch, "@file", 0));
+            }
+            (2, safe)
+        }
+        cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, inspect::scrub_secret_text(&m)),
+    }
+}
+
 fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_dir: Option<PathBuf> = None;
     let mut abi_dir: Option<PathBuf> = None;
     let mut config = CompileConfig::default();
+    let mut contract_mode = c11::ContractMode::Erase;
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -181,6 +255,20 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 };
                 config.target_profile = parse_profile(val)?;
             }
+            "--contracts" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-c11 --contracts requires 'erase' or 'trap'.".to_owned(),
+                    ));
+                };
+                contract_mode = parse_contract_mode(val)?;
+            }
+            other if other.starts_with("--contracts=") => {
+                let val = other.trim_start_matches("--contracts=");
+                contract_mode = parse_contract_mode(val)?;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown emit-c11 argument '{other}'.")));
             }
@@ -194,6 +282,10 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let Some(abi_dir) = abi_dir else {
         return Err((3, "emit-c11 requires --abi-dir <dir>.".to_owned()));
     };
+    let c11_opts = c11::C11Options {
+        contract_mode,
+        target_profile: config.target_profile,
+    };
     for path in paths {
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
@@ -203,8 +295,19 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("module");
-        let artifacts =
-            c11::emit_c11(&module, stem).map_err(|_| (1, "C11 emission rejected.".to_owned()))?;
+        let artifacts = c11::emit_c11_with_options(&module, stem, c11_opts).map_err(|errs| {
+            for d in &errs {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file,
+                    d.span.line,
+                    d.span.col,
+                    d.code,
+                    inspect::scrub_secret_text(&d.message)
+                );
+            }
+            (1, "C11 emission rejected.".to_owned())
+        })?;
         c11::write_artifacts(&artifacts, &out_dir, &abi_dir, stem).map_err(|e| (3, e))?;
     }
     Ok(())
@@ -322,6 +425,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut abi_dir: Option<PathBuf> = None;
     let mut locked = false;
     let mut config = CompileConfig::default();
+    let mut contract_mode = c11::ContractMode::Erase;
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -344,6 +448,20 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+            }
+            "--contracts" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --contracts requires 'erase' or 'trap'.".to_owned(),
+                    ));
+                };
+                contract_mode = parse_contract_mode(val)?;
+            }
+            other if other.starts_with("--contracts=") => {
+                let val = other.trim_start_matches("--contracts=");
+                contract_mode = parse_contract_mode(val)?;
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-c11 argument '{other}'.")));
@@ -370,8 +488,23 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
     }
     let stem = loaded.manifest.name.replace('-', "_");
-    let artifacts =
-        c11::emit_c11(&ir, &stem).map_err(|_| (1, "C11 emission rejected.".to_owned()))?;
+    let c11_opts = c11::C11Options {
+        contract_mode,
+        target_profile: config.target_profile,
+    };
+    let artifacts = c11::emit_c11_with_options(&ir, &stem, c11_opts).map_err(|errs| {
+        for d in &errs {
+            eprintln!(
+                "{}:{}:{}: [{}] {}",
+                d.file,
+                d.span.line,
+                d.span.col,
+                d.code,
+                inspect::scrub_secret_text(&d.message)
+            );
+        }
+        (1, "C11 emission rejected.".to_owned())
+    })?;
     c11::write_artifacts(&artifacts, &out_dir, &abi_dir, &stem).map_err(|e| (3, e))?;
     Ok(())
 }
@@ -558,9 +691,13 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let mut handle: Option<String> = None;
     let mut patch_file: Option<PathBuf> = None;
     let mut batch_manifest: Option<PathBuf> = None;
+    let mut emit_candidate: Option<PathBuf> = None;
     let mut expect_body_hash: Option<String> = None;
     let mut expect_sig_hash: Option<String> = None;
     let mut expect_file_hash: Option<String> = None;
+    let mut lock_contracts = false;
+    let mut json = false;
+    let mut config = CompileConfig::default();
     let mut epoch = 0u64;
     let mut i = 0usize;
     while i < args.len() {
@@ -580,7 +717,17 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                         "cas-patch --profile requires 'host' or 'rp2350'.".to_owned(),
                     ));
                 };
-                let _ = parse_profile(val)?;
+                config.target_profile = parse_profile(val)?;
+            }
+            "--lock-contracts" => lock_contracts = true,
+            "--json" => json = true,
+            "--emit-candidate" => {
+                i += 1;
+                emit_candidate = Some(
+                    args.get(i)
+                        .map(PathBuf::from)
+                        .ok_or_else(|| (3, "Missing value for --emit-candidate.".to_owned()))?,
+                );
             }
             "--batch-manifest" => {
                 i += 1;
@@ -641,24 +788,47 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         let mut sidecars = std::collections::BTreeMap::new();
         for op in &ops {
             if !sidecars.contains_key(&op.target_file) {
-                let sc =
-                    cas::load_lease_sidecar(&cache_dir, epoch, &op.target_file).map_err(|err| {
-                        match err {
-                            cas::CasError::StaleHandle(m)
-                            | cas::CasError::SplitRequired(m)
-                            | cas::CasError::OverlapSpan(m) => (2, m),
-                            cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
-                        }
-                    })?;
+                let sc = cas::load_lease_sidecar(&cache_dir, epoch, &op.target_file)
+                    .map_err(|err| format_cas_error(err, epoch, json))?;
                 sidecars.insert(op.target_file.clone(), sc);
             }
         }
-        return cas::apply_batch_patch(&cache_dir, &sidecars, &ops).map_err(|err| match err {
-            cas::CasError::StaleHandle(m)
-            | cas::CasError::SplitRequired(m)
-            | cas::CasError::OverlapSpan(m) => (2, m),
-            cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
-        });
+        if emit_candidate.is_some() && sidecars.len() != 1 {
+            return Err((
+                3,
+                "cas-patch --emit-candidate requires a batch touching exactly 1 target file."
+                    .to_owned(),
+            ));
+        }
+        if lock_contracts || emit_candidate.is_some() {
+            let mut last_candidate = None;
+            for (target_path, sc) in &sidecars {
+                let file_ops: Vec<cas::PatchOp> = ops
+                    .iter()
+                    .filter(|o| &o.target_file == target_path)
+                    .cloned()
+                    .collect();
+                let cand = cas::validate_locked_candidate(
+                    target_path,
+                    sc,
+                    &file_ops,
+                    &config,
+                    lock_contracts,
+                )
+                .map_err(|err| format_cas_error(err, epoch, json))?;
+                last_candidate = Some(cand);
+            }
+            if let (Some(cand_path), Some(cand_src)) = (emit_candidate, last_candidate) {
+                return fs::write(&cand_path, cand_src).map_err(|e| {
+                    (
+                        3,
+                        format!("Failed writing candidate '{}': {e}", cand_path.display()),
+                    )
+                });
+            }
+        }
+        return cas::apply_batch_patch(&cache_dir, &sidecars, &ops)
+            .map_err(|err| format_cas_error(err, epoch, json));
     }
     let Some(target) = target else {
         return Err((3, "cas-patch requires --target <file>.".to_owned()));
@@ -669,14 +839,14 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let Some(patch_file) = patch_file else {
         return Err((3, "cas-patch requires --patch-file <path>.".to_owned()));
     };
-    let sidecar = cas::load_lease_sidecar(&cache_dir, epoch, &target).map_err(|err| match err {
-        cas::CasError::StaleHandle(m)
-        | cas::CasError::SplitRequired(m)
-        | cas::CasError::OverlapSpan(m) => (2, m),
-        cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
-    })?;
+    let sidecar = cas::load_lease_sidecar(&cache_dir, epoch, &target)
+        .map_err(|err| format_cas_error(err, epoch, json))?;
     let Some(lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
-        return Err((2, format!("Handle '{handle}' not found in epoch {epoch}.")));
+        return Err(format_cas_error(
+            cas::CasError::StaleHandle(format!("Handle '{handle}' not found in epoch {epoch}.")),
+            epoch,
+            json,
+        ));
     };
     let new_content = fs::read_to_string(&patch_file).map_err(|e| {
         (
@@ -694,14 +864,28 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         end_byte: None,
         new_content,
     };
+    if lock_contracts || emit_candidate.is_some() {
+        let cand_src = cas::validate_locked_candidate(
+            &target,
+            &sidecar,
+            std::slice::from_ref(&op),
+            &config,
+            lock_contracts,
+        )
+        .map_err(|err| format_cas_error(err, epoch, json))?;
+        if let Some(cand_path) = emit_candidate {
+            return fs::write(&cand_path, cand_src).map_err(|e| {
+                (
+                    3,
+                    format!("Failed writing candidate '{}': {e}", cand_path.display()),
+                )
+            });
+        }
+    }
     let mut sidecars = std::collections::BTreeMap::new();
     sidecars.insert(target, sidecar);
-    cas::apply_batch_patch(&cache_dir, &sidecars, &[op]).map_err(|err| match err {
-        cas::CasError::StaleHandle(m)
-        | cas::CasError::SplitRequired(m)
-        | cas::CasError::OverlapSpan(m) => (2, m),
-        cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
-    })
+    cas::apply_batch_patch(&cache_dir, &sidecars, &[op])
+        .map_err(|err| format_cas_error(err, epoch, json))
 }
 
 fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {

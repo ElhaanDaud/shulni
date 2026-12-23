@@ -33,7 +33,7 @@ effects:
   non_yielding: [Alloc, Entropy, PqcKem, PqcSign]
   yielding: [BlockFfi, Io, Task, Timer]
 rules:
-  syntax: \"pub fn name(arg: Ty) -> Ret ! {SortedEffects} requires expr ensures expr { body }\"
+  syntax: \"pub fn name(arg: Ty) -> Ret ! {SortedEffects} requires expr ensures expr (result) { body }\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
   secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
   cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"
@@ -93,7 +93,22 @@ effect_clause: "!" "{" effect_list? "}"
 effect_list: EFFECT ("," EFFECT)* ","?
 EFFECT: "Alloc" | "BlockFfi" | "Entropy" | "Io" | "PqcKem" | "PqcSign" | "Task" | "Timer"
 
-contract: ("requires" | "ensures") expr
+contract: ("requires" | "ensures") contract_expr
+contract_expr: c_logic_or
+c_logic_or: c_logic_and ("||" c_logic_and)*
+c_logic_and: c_equality ("&&" c_equality)*
+c_equality: c_comparison (("==" | "!=") c_comparison)*
+c_comparison: c_bit_or (("<" | "<=" | ">" | ">=") c_bit_or)*
+c_bit_or: c_bit_xor ("|" c_bit_xor)*
+c_bit_xor: c_bit_and ("^" c_bit_and)*
+c_bit_and: c_shift ("&" c_shift)*
+c_shift: c_additive (("<<" | ">>") c_additive)*
+c_additive: c_multiplicative (("+" | "-") c_multiplicative)*
+c_multiplicative: c_unary (("*" | "/" | "%") c_unary)*
+c_unary: ("-" | "!" | "~") c_unary | c_postfix
+c_postfix: c_primary (field_suffix | c_index_suffix)*
+c_index_suffix: "[" contract_expr "]"
+c_primary: INT | STRING | "true" | "false" | path_ident | "(" contract_expr ")"
 
 type_expr: "&" "mut"? type_expr
          | "[" type_expr ";" INT "]"

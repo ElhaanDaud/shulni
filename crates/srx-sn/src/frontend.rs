@@ -58,6 +58,7 @@ pub enum FixKind {
     Mechanical,
     SignatureWidening,
     CapabilityChange,
+    ContractChange,
     StaleHandle,
     SplitRequired,
     PqcUnsafe,
@@ -69,6 +70,7 @@ impl FixKind {
             Self::Mechanical => "mechanical",
             Self::SignatureWidening => "signature_widening",
             Self::CapabilityChange => "capability_change",
+            Self::ContractChange => "contract_change",
             Self::StaleHandle => "stale_handle",
             Self::SplitRequired => "split_required",
             Self::PqcUnsafe => "pqc_unsafe",
@@ -82,7 +84,10 @@ impl FixKind {
     pub fn requires_human_approval(self) -> bool {
         matches!(
             self,
-            Self::SignatureWidening | Self::CapabilityChange | Self::PqcUnsafe
+            Self::SignatureWidening
+                | Self::CapabilityChange
+                | Self::ContractChange
+                | Self::PqcUnsafe
         )
     }
 }
@@ -1731,7 +1736,7 @@ impl<'a> Parser<'a> {
         loop {
             let kw_span = self.peek().span;
             if self.eat_kw("requires") {
-                let expr = self.parse_expr(0)?;
+                let expr = self.parse_contract_expr(&name)?;
                 let end_span = expr.span();
                 contracts.push(Contract {
                     is_ensures: false,
@@ -1745,7 +1750,7 @@ impl<'a> Parser<'a> {
                     ),
                 });
             } else if self.eat_kw("ensures") {
-                let expr = self.parse_expr(0)?;
+                let expr = self.parse_contract_expr(&name)?;
                 let end_span = expr.span();
                 contracts.push(Contract {
                     is_ensures: true,
@@ -1781,6 +1786,16 @@ impl<'a> Parser<'a> {
                 end_byte: end_span.end_byte,
             },
         })
+    }
+
+    fn parse_contract_expr(&mut self, fn_name: &str) -> Result<Expr, Diagnostic> {
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = false;
+        let expr_res = self.parse_expr(0);
+        self.allow_struct_lit = prev_allow;
+        let expr = expr_res?;
+        validate_contract_expr_ast(&expr, self.file, fn_name)?;
+        Ok(expr)
     }
 
     fn parse_extern(&mut self, allow_secret: bool) -> Result<ExternDecl, Diagnostic> {
@@ -2445,6 +2460,54 @@ pub fn parse_module(file: &str, src: &str) -> Result<Module, Vec<Diagnostic>> {
         allow_struct_lit: true,
     };
     parser.parse_module()
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_contract_expr_ast(expr: &Expr, file: &str, fn_name: &str) -> Result<(), Diagnostic> {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => Ok(()),
+        Expr::Field { target, .. } => validate_contract_expr_ast(target, file, fn_name),
+        Expr::Index { target, index, .. } => {
+            validate_contract_expr_ast(target, file, fn_name)?;
+            validate_contract_expr_ast(index, file, fn_name)
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            validate_contract_expr_ast(lhs, file, fn_name)?;
+            validate_contract_expr_ast(rhs, file, fn_name)
+        }
+        Expr::Unary { expr: inner, .. } => validate_contract_expr_ast(inner, file, fn_name),
+        Expr::Call { callee, span, .. } if callee == "ct_eq" => Err(diag(
+            "SN_INV_01",
+            file,
+            *span,
+            fn_name,
+            "Contract predicate cannot call ct_eq or inspect Secret<T> (SN-INV-01).",
+            FixKind::PqcUnsafe,
+        )),
+        Expr::Call { span, .. } | Expr::MethodCall { span, .. } => Err(diag(
+            "CONTRACT_IMPURE",
+            file,
+            *span,
+            fn_name,
+            "Contract predicate cannot call functions or methods; only pure expressions are allowed.",
+            FixKind::Mechanical,
+        )),
+        Expr::If { span, .. }
+        | Expr::Match { span, .. }
+        | Expr::Loop { span, .. }
+        | Expr::Borrow { span, .. }
+        | Expr::Try(_, span)
+        | Expr::StructLit { span, .. }
+        | Expr::ArrayLit(_, span)
+        | Expr::ArrayRepeat { span, .. } => Err(diag(
+            "CONTRACT_UNSUPPORTED_EXPR",
+            file,
+            *span,
+            fn_name,
+            "Unsupported expression form in contract predicate.",
+            FixKind::Mechanical,
+        )),
+    }
 }
 
 /// Formats a parsed module into canonical `.sn` text (4-space indent, LF, sorted effects).

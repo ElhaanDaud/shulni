@@ -891,9 +891,19 @@ fn compile_link_and_run_c11(
     sn_src: &str,
     driver_c: &str,
 ) -> Result<std::process::Output, String> {
+    compile_link_and_run_c11_with_opts(label, sn_src, driver_c, srx_sn::c11::C11Options::default())
+}
+
+fn compile_link_and_run_c11_with_opts(
+    label: &str,
+    sn_src: &str,
+    driver_c: &str,
+    opts: srx_sn::c11::C11Options,
+) -> Result<std::process::Output, String> {
     let module = check_source(&format!("{label}.sn"), sn_src)
         .map_err(|e| format!("{label} check failed: {e:?}"))?;
-    let artifacts = emit_c11(&module, label).map_err(|e| format!("{label} emit failed: {e:?}"))?;
+    let artifacts = srx_sn::c11::emit_c11_with_options(&module, label, opts)
+        .map_err(|e| format!("{label} emit failed: {e:?}"))?;
 
     let dir = temp_dir(label);
     let out_dir = dir.join("out");
@@ -4995,16 +5005,79 @@ pub fn caller(x: U64) -> U64 ! {} {
 
 #[test]
 fn cp2_contracts_validation_and_c11_trap_execution() -> Result<(), String> {
-    // Pure contract passes check and traps at runtime under UBSan when violated.
+    // Default emit-c11 erases contracts; host --contracts=trap enforces them at runtime.
     let src = "\
 pub fn bounded_inc(x: U64) -> U64 ! {} requires x < 10 ensures result > x {
     x + 1
 }
 ";
+    let src_no_contracts = "\
+pub fn bounded_inc(x: U64) -> U64 ! {} {
+    x + 1
+}
+";
     let module = check_source("contract.sn", src).map_err(|e| format!("{e:?}"))?;
+    let module_plain =
+        check_source("contract.sn", src_no_contracts).map_err(|e| format!("{e:?}"))?;
     assert_eq!(module.functions[0].contracts.len(), 2);
-    let artifacts = emit_c11(&module, "contract").map_err(|e| format!("{e:?}"))?;
-    assert!(artifacts.c_source.contains("sn_trap()"));
+    // body_hash stays contract-free while contract_hash and sig_hash track contracts.
+    assert_eq!(
+        module.functions[0].body_hash,
+        module_plain.functions[0].body_hash
+    );
+    assert_ne!(
+        module.functions[0].contract_hash,
+        module_plain.functions[0].contract_hash
+    );
+    assert_ne!(
+        module.functions[0].sig_hash,
+        module_plain.functions[0].sig_hash
+    );
+
+    let erased = emit_c11(&module, "contract").map_err(|e| format!("{e:?}"))?;
+    let plain = emit_c11(&module_plain, "contract").map_err(|e| format!("{e:?}"))?;
+    assert_eq!(erased.c_source, plain.c_source);
+    assert_eq!(erased.header_source, plain.header_source);
+    assert!(!erased.c_source.contains("if (!("));
+
+    let trap_opts = srx_sn::c11::C11Options {
+        contract_mode: srx_sn::c11::ContractMode::Trap,
+        target_profile: srx_sn::ir::TargetProfile::HOST,
+    };
+    let trapped = srx_sn::c11::emit_c11_with_options(&module, "contract", trap_opts)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        trapped
+            .c_source
+            .contains("if (!(sn_v_x < 10u)) { sn_trap(); }")
+            || trapped.c_source.contains("sn_trap();")
+    );
+
+    // map-trap --line resolves the narrowest contract line entry; --symbol keeps outer fn entry.
+    let trap_line = trapped
+        .c_source
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("sn_trap();") && l.contains("if (!("))
+        .map(|(idx, _)| u32::try_from(idx + 1).unwrap_or(1))
+        .ok_or_else(|| "missing contract trap line".to_owned())?;
+    let by_line = srx_sn::c11::lookup_trap_by_c_line(&trapped.source_map_yaml, trap_line)?;
+    let by_sym = srx_sn::c11::lookup_trap_by_c_symbol(&trapped.source_map_yaml, "sn_bounded_inc")?;
+    assert_eq!(by_line.fn_path, "bounded_inc");
+    assert_eq!(by_line.line, 1);
+    assert!(by_sym.c_start_line <= by_line.c_start_line);
+    assert!(by_sym.c_end_line >= by_line.c_end_line);
+
+    // Reject --contracts=trap on RP2350 profile.
+    let mcu_opts = srx_sn::c11::C11Options {
+        contract_mode: srx_sn::c11::ContractMode::Trap,
+        target_profile: srx_sn::ir::TargetProfile::MCU_RP2350,
+    };
+    assert!(
+        srx_sn::c11::emit_c11_with_options(&module, "contract", mcu_opts)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "C11_CONTRACT_TRAP_MCU"))
+    );
 
     let driver_ok = r#"
 #include "contract_ok.h"
@@ -5015,7 +5088,7 @@ int main(void) {
     return 0;
 }
 "#;
-    let out_ok = compile_link_and_run_c11("contract_ok", src, driver_ok)?;
+    let out_ok = compile_link_and_run_c11_with_opts("contract_ok", src, driver_ok, trap_opts)?;
     assert!(out_ok.status.success(), "expected ok contract run");
 
     let driver_trap = r#"
@@ -5025,10 +5098,11 @@ int main(void) {
     return 0;
 }
 "#;
-    let out_trap = compile_link_and_run_c11("contract_trap", src, driver_trap)?;
+    let out_trap =
+        compile_link_and_run_c11_with_opts("contract_trap", src, driver_trap, trap_opts)?;
     assert!(!out_trap.status.success(), "expected requires trap on x=20");
 
-    // Reject effectful, non-Bool, Secret<T>, and `result`-shadowing contracts.
+    // Reject impure calls, non-Bool, Secret<T>, and `result`-shadowing contracts.
     let bad_eff = "\
 extern fn ping() -> Bool ! {Io}
 pub fn f(x: U64) -> U64 ! {} requires ping() { x }
@@ -5036,14 +5110,14 @@ pub fn f(x: U64) -> U64 ! {} requires ping() { x }
     assert!(
         check_source("bad_eff.sn", bad_eff)
             .err()
-            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_EFFECT"))
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_IMPURE"))
     );
 
     let bad_ty = "pub fn f(x: U64) -> U64 ! {} requires x + 1 { x }\n";
     assert!(
         check_source("bad_ty.sn", bad_ty)
             .err()
-            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_TYPE"))
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_NOT_BOOL"))
     );
 
     let bad_sec = "pub fn f(k: Secret<Bytes>) -> U64 ! {} requires ct_eq(k, k) { 0 }\n";
@@ -5057,7 +5131,7 @@ pub fn f(x: U64) -> U64 ! {} requires ping() { x }
     assert!(
         check_source("bad_shadow.sn", bad_shadow)
             .err()
-            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_SHADOW"))
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_SHADOW_RESULT"))
     );
 
     Ok(())
@@ -5471,6 +5545,139 @@ pub fn check_tag(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} {
 }
 
 #[test]
+fn phase_a_contract_parser_scoping_mutation_and_crypto_leaf_hygiene() -> Result<(), String> {
+    // Uppercase identifier before `{` must NOT consume the function body as a struct literal.
+    let upper = "\
+const MAX_VAL: U64 = 100
+pub fn bounded(x: U64) -> U64 ! {} requires x <= MAX_VAL ensures result >= x {
+    x
+}
+";
+    let m = check_source("upper.sn", upper).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(m.functions[0].contracts.len(), 2);
+
+    // Unbound identifier, `result` in requires, `result` on Unit, and single-file const `result` collision.
+    let unbound = "pub fn f(x: U64) -> U64 ! {} requires nope > 0 { x }\n";
+    assert!(
+        check_source("unbound.sn", unbound)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_UNBOUND_IDENT"))
+    );
+    let res_in_req = "pub fn f(x: U64) -> U64 ! {} requires result > 0 { x }\n";
+    assert!(
+        check_source("res_in_req.sn", res_in_req)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_UNBOUND_IDENT"))
+    );
+    let unit_res = "pub fn f(x: U64) -> Unit ! {} ensures result == 0 { }\n";
+    assert!(
+        check_source("unit_res.sn", unit_res)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_UNIT_RESULT"))
+    );
+    let const_col = "\
+const result: U64 = 5
+pub fn f(x: U64) -> U64 ! {} ensures result >= x { x }
+";
+    assert!(
+        check_source("const_col.sn", const_col)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_SHADOW_RESULT"))
+    );
+
+    // Unsupported contract expression forms and floats.
+    for (name, src, code) in [
+        (
+            "if_ct.sn",
+            "pub fn f(x: U64) -> U64 ! {} requires if x > 0 { true } else { false } { x }\n",
+            "CONTRACT_UNSUPPORTED_EXPR",
+        ),
+        (
+            "try_ct.sn",
+            "pub fn f(x: Option<U64>) -> U64 ! {} requires x? == 1 { 0 }\n",
+            "CONTRACT_UNSUPPORTED_EXPR",
+        ),
+        (
+            "float_ct.sn",
+            "pub fn f(x: F64) -> U64 ! {} requires x == x { 0 }\n",
+            "CONTRACT_UNSUPPORTED_EXPR",
+        ),
+        (
+            "borrow_ct.sn",
+            "pub fn f(x: U64) -> U64 ! {} requires &x == &x { x }\n",
+            "CONTRACT_UNSUPPORTED_EXPR",
+        ),
+        (
+            "mut_param.sn",
+            "pub fn f(x: U64) -> U64 ! {} ensures result > x {\n    x = x + 1\n    x\n}\n",
+            "CONTRACT_MUTATED_PARAM",
+        ),
+        (
+            "mut_arr.sn",
+            "pub fn f(a: [U64; 4]) -> U64 ! {} ensures result == a[0] {\n    a[0] = 9\n    a[0]\n}\n",
+            "CONTRACT_MUTATED_PARAM",
+        ),
+        (
+            "leaf_ct.sn",
+            "@crypto_leaf\npub fn f(x: U64) -> U64 ! {} requires x > 0 { x }\n",
+            "SN_INV_01",
+        ),
+    ] {
+        let errs = check_source(name, src)
+            .err()
+            .ok_or_else(|| format!("expected failure on {name}"))?;
+        assert!(
+            errs.iter().any(|d| d.code == code),
+            "{name}: expected {code}, got {errs:?}"
+        );
+    }
+
+    // Generic function and impl method carrying `ensures result >= x`.
+    let generic_src = "\
+pub interface Bump {
+    fn bump(self: Adder, x: U64) -> U64 ! {}
+}
+pub struct Adder {
+    delta: U64,
+}
+impl Bump for Adder {
+    fn bump(self: Adder, x: U64) -> U64 ! {} ensures result >= x {
+        x + self.delta
+    }
+}
+pub fn id<T>(x: T) -> T ! {} ensures result == result {
+    x
+}
+pub fn run(a: Adder, x: U64) -> U64 ! {} {
+    id::<U64>(a.bump(x))
+}
+";
+    let gm = check_source("gen_ct.sn", generic_src).map_err(|e| format!("{e:?}"))?;
+    assert!(gm.functions.iter().any(|f| !f.contracts.is_empty()));
+
+    // Multi-file package where another module defines `const result` must NOT collide.
+    let dir = temp_dir("pkg_const_result");
+    fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    fs::write(
+        dir.join("sn.toml"),
+        "[package]\nname = \"ctpkg\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(dir.join("src/other.sn"), "pub const result: U64 = 7\n")
+        .map_err(|e| e.to_string())?;
+    fs::write(
+        dir.join("src/main.sn"),
+        "use other::result\npub fn f(x: U64) -> U64 ! {} ensures result >= x {\n    x + 1\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let (_loaded, pm) =
+        srx_sn::pkg::check_package(&dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    assert!(pm.functions.iter().any(|f| f.contracts.len() == 1));
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn cp3_rp2350_check_sram_script_contract() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let script = manifest_dir.join("probes/rp2350/check_sram.py");
@@ -5501,6 +5708,278 @@ fn cp3_rp2350_check_sram_script_contract() -> Result<(), String> {
     assert!(
         out_str.contains("\"status\":"),
         "expected JSON status in check_sram.py output: {out_str}"
+    );
+    Ok(())
+}
+
+#[test]
+fn phase_a_cas_lock_contracts_emit_candidate_and_json_handles() -> Result<(), String> {
+    let dir = temp_dir("cas_lock");
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cache_dir = dir.join("cache");
+    let target = dir.join("mod.sn");
+    let orig = "\
+pub fn helper(x: U64) -> U64 ! {} {
+    x + 1
+}
+
+pub fn opt_me(x: U64) -> U64 ! {} requires x < 100 ensures result >= x {
+    x + x
+}
+";
+    fs::write(&target, orig).map_err(|e| e.to_string())?;
+
+    let idx = Command::new(bin)
+        .args(["cas-index", "--epoch", "1", "--cache-dir"])
+        .arg(&cache_dir)
+        .arg(&target)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        idx.status.success(),
+        "{}",
+        String::from_utf8_lossy(&idx.stderr)
+    );
+
+    // 1. Weakening contract fails closed with exit 2 and FixKind::ContractChange, zero disk write.
+    let weak = dir.join("weak.sn");
+    fs::write(
+        &weak,
+        "pub fn opt_me(x: U64) -> U64 ! {} requires x < 100 ensures true {\n    x + x\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let weak_out = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "1",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--target",
+            &target.display().to_string(),
+            "--handle",
+            "@fn:1",
+            "--patch-file",
+            &weak.display().to_string(),
+            "--lock-contracts",
+            "--json",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(weak_out.status.code(), Some(2));
+    let weak_json = String::from_utf8_lossy(&weak_out.stdout);
+    assert!(
+        weak_json.contains("\"fix_kind\":\"contract_change\""),
+        "got: {weak_json}"
+    );
+    assert!(
+        weak_json.contains("\"requires_human_approval\":true"),
+        "got: {weak_json}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).map_err(|e| e.to_string())?,
+        orig
+    );
+
+    // 2. Adding a second fn inside patch fails single-FnDecl splice check with exit 2.
+    let splice = dir.join("splice.sn");
+    fs::write(
+        &splice,
+        "pub fn opt_me(x: U64) -> U64 ! {} requires x < 100 ensures result >= x { x * 2 }\npub fn sneaked() -> U64 ! {} { 0 }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let splice_out = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "1",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--target",
+            &target.display().to_string(),
+            "--handle",
+            "@fn:1",
+            "--patch-file",
+            &splice.display().to_string(),
+            "--lock-contracts",
+            "--json",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(splice_out.status.code(), Some(2));
+
+    // 3. Valid optimization with --emit-candidate writes candidate without mutating target.
+    let good = dir.join("good.sn");
+    fs::write(
+        &good,
+        "pub fn opt_me(x: U64) -> U64 ! {} requires x < 100 ensures result >= x {\n    x * 2\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let cand = dir.join("candidate.sn");
+    let cand_out = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "1",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--target",
+            &target.display().to_string(),
+            "--handle",
+            "@fn:1",
+            "--patch-file",
+            &good.display().to_string(),
+            "--lock-contracts",
+            "--emit-candidate",
+            &cand.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        cand_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cand_out.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&target).map_err(|e| e.to_string())?,
+        orig
+    );
+    assert!(
+        fs::read_to_string(&cand)
+            .map_err(|e| e.to_string())?
+            .contains("x * 2")
+    );
+
+    // 4. Valid optimization without --emit-candidate commits atomically.
+    let ok_out = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--epoch",
+            "1",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--target",
+            &target.display().to_string(),
+            "--handle",
+            "@fn:1",
+            "--patch-file",
+            &good.display().to_string(),
+            "--lock-contracts",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        ok_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert!(
+        fs::read_to_string(&target)
+            .map_err(|e| e.to_string())?
+            .contains("x * 2")
+    );
+
+    // 5. `check --json` reports assigned `@fn:k` handle (here `@fn:1`, not `@fn:0`).
+    let bad = dir.join("bad.sn");
+    fs::write(
+        &bad,
+        "pub fn ok_fn(x: U64) -> U64 ! {} { x }\npub fn bad_fn(x: U64) -> U64 ! {} requires x + 1 { x }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let chk = Command::new(bin)
+        .args(["check", "--json"])
+        .arg(&bad)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(chk.status.code(), Some(1));
+    let chk_json = String::from_utf8_lossy(&chk.stdout);
+    assert!(chk_json.contains("\"h\":\"@fn:1\""), "got: {chk_json}");
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_a_contracts_trap_early_return_try_unit_and_yield() -> Result<(), String> {
+    let trap_opts = srx_sn::c11::C11Options {
+        contract_mode: srx_sn::c11::ContractMode::Trap,
+        target_profile: srx_sn::ir::TargetProfile::HOST,
+    };
+    let early_ret = "\
+pub fn pick(x: U64) -> U64 ! {} ensures result > 0 {
+    if x == 0 {
+        return 0
+    }
+    x
+}
+";
+    let driver_early = r#"
+#include "ct_early.h"
+int main(void) {
+    (void)sn_pick(0u);
+    return 0;
+}
+"#;
+    let out_early =
+        compile_link_and_run_c11_with_opts("ct_early", early_ret, driver_early, trap_opts)?;
+    assert!(
+        !out_early.status.success(),
+        "expected ensures trap on early return 0"
+    );
+
+    let try_src = "\
+pub fn unwrap_or_err(v: Option<U64>) -> Option<U64> ! {} ensures result.is_some == 1 {
+    let inner = v?
+    Some(inner)
+}
+";
+    let try_mod = check_source("ct_try.sn", try_src).map_err(|e| format!("{e:?}"))?;
+    let try_art = srx_sn::c11::emit_c11_with_options(&try_mod, "ct_try", trap_opts)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(try_art.c_source.matches("sn_trap();").count() >= 2);
+
+    let unit_src = "pub fn noop(x: U64) -> Unit ! {} requires x > 0 ensures x > 0 { }\n";
+    let unit_mod = check_source("ct_unit.sn", unit_src).map_err(|e| format!("{e:?}"))?;
+    let unit_art = srx_sn::c11::emit_c11_with_options(&unit_mod, "ct_unit", trap_opts)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(unit_art.c_source.contains("sn_trap();"));
+
+    let yield_src = "\
+extern fn tick() -> Unit ! {Timer}
+pub fn yfn(x: U64) -> U64 ! {Timer} requires x > 0 ensures result > x {
+    tick()
+    x + 1
+}
+";
+    let yield_mod = check_source("ct_yield.sn", yield_src).map_err(|e| format!("{e:?}"))?;
+    let yield_art = srx_sn::c11::emit_c11_with_options(&yield_mod, "ct_yield", trap_opts)
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(yield_art.c_source.matches("sn_trap();").count() >= 2);
+    Ok(())
+}
+
+#[test]
+fn phase_a_ten_thousand_loc_with_contracts_within_100ms() -> Result<(), String> {
+    let mut src = String::with_capacity(280_000);
+    for i in 0..2_500usize {
+        src.push_str(&format!(
+            "fn f{i}(x: U32) -> U32 ! {{}} requires x < 1000 ensures result >= x {{\n    let y = x + 1\n    y\n}}\n"
+        ));
+    }
+    assert_eq!(src.lines().count(), 10_000);
+    let _ = check_source("bench10k_ct.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let mut best_ms = u128::MAX;
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let module = check_source("bench10k_ct.sn", &src).map_err(|e| format!("{e:?}"))?;
+        let elapsed_ms = start.elapsed().as_millis();
+        assert_eq!(module.functions.len(), 2_500);
+        best_ms = best_ms.min(elapsed_ms);
+    }
+    let budget_ms: u128 = if cfg!(debug_assertions) { 5_000 } else { 100 };
+    assert!(
+        best_ms <= budget_ms,
+        "10k LOC with contracts took {best_ms} ms (budget {budget_ms} ms)"
     );
     Ok(())
 }

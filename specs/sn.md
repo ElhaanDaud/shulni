@@ -67,7 +67,8 @@ impl_decl     := "impl" path_ident "for" type "{" fn_decl* "}"
 extern_decl   := "extern" "fn" IDENT "(" params? ")" ("->" type)? effect_row? ";"?
 fn_decl       := ("@" "crypto_leaf")? "pub"? "fn" IDENT type_params? "(" params? ")" ("->" type)? effect_row? contract* block
 effect_row    := "!" "{" (EFFECT ("," EFFECT)* ","?)? "}"
-contract      := ("requires" | "ensures") expr
+contract      := ("requires" | "ensures") contract_expr
+contract_expr := pure scalar, bool, comparison, field, and fixed-index expr (no calls, loops, if, match, borrow, ?, or float)
 type          := "&" "mut"? type | "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
 block         := "{" stmt* "}"
 stmt          := "let" IDENT (":" type)? "=" expr ";"?
@@ -152,17 +153,24 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 
 Canonical plain-text `.sn` files in Git stay authoritative. Regenerable sidecars live strictly under gitignored `target/sn-cache/<hash16>.yaml` (outside protected `.srx/`).
 
-### Sidecar Schema (`target/sn-cache/<hash16>.yaml`)
+* **Contracts in `Check Tier 0`:** `requires` and `ensures` accept pure `contract_expr` predicates only.
+  * `result` binds only inside `ensures` on non-`Unit` functions.
+  * Parameters or module constants named `result` fail with `CONTRACT_SHADOW_RESULT` when `ensures` exists.
+  * Parameters read in `ensures` cannot mutate in the body (`CONTRACT_MUTATED_PARAM`).
+  * Contracts on `@crypto_leaf` or touching `Secret<T>` / `ct_eq` fail with `SN_INV_01`.
+  * `contract_hash` folds into `sig_hash` and stays outside `body_hash`.
+* **Sidecar schema (`target/sn-cache/leases/<epoch>_<path_hash16>.yaml`):**
 
 ```yaml
-schema_version: 1
+schema_version: 2
+hash_alg: "sha256"
 prompt_epoch: 7
 file_path: "src/ui.sn"
-file_blake3: "hex64_or_sha256"
+file_hash: "hex64_sha256"
 functions:
   - handle: "@fn:3"
     name: "render_bar"
-    span: { start_line: 38, end_line: 52 }
+    span: { start_line: 38, end_line: 52, start_byte: 840, end_byte: 1210 }
     body_hash: "hex64"
     sig_hash: "hex64"
     dep_env_hash: "hex64"
@@ -182,8 +190,8 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 {"ep":7,"h":"@fn:3","op":"err","code":"EFF_LEAK","loc":"src/ui.sn:42:5","fn":"render_bar","msg":"callee log_warn requires !{Io}","fix_kind":"signature_widening","auto_fixable":false,"requires_human_approval":true,"delta":"- pub fn render_bar(v: View) -> Frame ! {}\n+ pub fn render_bar(v: View) -> Frame ! {Io}","check_ms":14}
 ```
 
-* **`fix_kind` values:** `mechanical`, `signature_widening`, `capability_change`, `stale_handle`, `split_required`, `pqc_unsafe`.
-* **Safety rule:** Any `pqc_unsafe`, `capability_change`, or `signature_widening` suggestion sets `auto_fixable: false` and `requires_human_approval: true`.
+* **`fix_kind` values:** `mechanical`, `signature_widening`, `capability_change`, `contract_change`, `stale_handle`, `split_required`, `pqc_unsafe`.
+* **Safety rule:** Any `pqc_unsafe`, `capability_change`, `contract_change`, or `signature_widening` suggestion sets `auto_fixable: false` and `requires_human_approval: true`.
 
 ---
 
@@ -195,14 +203,14 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | :--- | :--- |
 | `srx-sn fmt [--check] <path...>` | Formats `.sn` files canonically. `--check` exits `1` on diff without writes. |
 | `srx-sn check [--json] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics. |
-| `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and tracked `<crate>.h` into `--abi-dir`. |
-| `srx-sn cas-index --cache-dir <dir> --epoch <n> <path...>` | Rebuilds sidecar YAML under `--cache-dir` (`target/sn-cache/`). |
-| `srx-sn cas-patch --cache-dir <dir> --epoch <n> --handle <@fn:k> --patch-file <path>` | Verifies lease, applies atomic `K <= 4` patch, or rolls back with exit `2`. |
+| `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and `<crate>.h` into `--abi-dir`. Defaults to `--contracts=erase`; `--contracts=trap` rejects `rp2350`. |
+| `srx-sn cas-index --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v2 lease sidecars under `--cache-dir/leases/`. |
+| `srx-sn cas-patch --cache-dir <dir> --epoch <n> --handle <@fn:k> --patch-file <path> [--lock-contracts] [--emit-candidate <path>] [--json]` | Verifies lease and optional contract lock before atomic `K <= 4` swap. `--emit-candidate` writes merged output without target edits. |
 | `srx-sn map-trap --map <path> <--symbol <sym> \| --line <n>>` | Maps a C11 trap symbol or line to canonical `.sn` coordinates and scrubs secrets. |
 | `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
 | `srx-sn grammar-ebnf` | Prints the `llguidance` Lark EBNF grammar with zero forbidden keywords (`G2`). |
 
-* **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract error; `2` = stale `edit-CAS` handle or `K > 4` rejection; `3` = internal or I/O error.
+* **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract check error; `2` = stale `edit-CAS` handle, `K > 4` rejection, or `--lock-contracts` drift; `3` = internal or I/O error.
 
 ### `crates/srx-xtask/src/sn.rs` Isolation Contract
 

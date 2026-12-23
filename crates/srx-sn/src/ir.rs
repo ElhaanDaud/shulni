@@ -1,6 +1,8 @@
 //! Typed SSA IR, static invariant checks (`SN-IR-01`..`SN-IR-05`), and Tarjan SCC memoization.
 
-use crate::frontend::{BinOp, Diagnostic, Effect, Expr, FixKind, Module, Span, Stmt, Ty, UnOp};
+use crate::frontend::{
+    BinOp, Diagnostic, Effect, Expr, FixKind, Module, Param, Span, Stmt, Ty, UnOp,
+};
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1337,12 +1339,25 @@ pub fn lower_and_check_with_config(
             }
         }
 
-        // Check contracts (Q1: pure, non-secret, Bool predicates; `result` reserved for ensures).
+        // Check contracts (Phase 0: pure, non-secret, Bool predicates; `result` reserved for ensures).
         let mut checked_contracts = Vec::with_capacity(f.contracts.len());
+        if f.is_crypto_leaf && !f.contracts.is_empty() {
+            errs.push(make_diag(
+                "SN_INV_01",
+                &module.file,
+                f.contracts[0].span,
+                &f.name,
+                format!(
+                    "Contracts are forbidden on @crypto_leaf function '{}' (SN-INV-01).",
+                    f.name
+                ),
+                FixKind::PqcUnsafe,
+            ));
+        }
         let has_ensures = f.contracts.iter().any(|c| c.is_ensures);
         if has_ensures && f.params.iter().any(|p| p.name == "result") {
             errs.push(make_diag(
-                "CONTRACT_SHADOW",
+                "CONTRACT_SHADOW_RESULT",
                 &module.file,
                 f.span,
                 &f.name,
@@ -1353,6 +1368,19 @@ pub fn lower_and_check_with_config(
                 FixKind::Mechanical,
             ));
         }
+        if has_ensures && ty_ctx.consts_ty.contains_key("result") {
+            errs.push(make_diag(
+                "CONTRACT_SHADOW_RESULT",
+                &module.file,
+                f.span,
+                &f.name,
+                "Module const 'result' collides with the reserved ensures return binding."
+                    .to_owned(),
+                FixKind::Mechanical,
+            ));
+        }
+        let param_name_set: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        let mut ensures_params: BTreeSet<String> = BTreeSet::new();
         for c in &f.contracts {
             let kind = if c.is_ensures {
                 ContractKind::Ensures
@@ -1364,38 +1392,29 @@ pub fn lower_and_check_with_config(
                 c_scope.insert("result".to_owned(), fn_ret_ir.clone());
             }
             locals_scope.push(c_scope);
-            let mut c_inferred = EffectSet::default();
-            let mut c_callees = Vec::new();
-            let mut c_locks = vec![BTreeSet::new()];
-            check_expr(
+            let prev_errs_len = errs.len();
+            validate_contract_ir_expr(
                 &c.expr,
+                c.is_ensures,
                 &module.file,
                 &f.name,
                 &fn_ret_ir,
-                &secrets,
-                &ref_params,
-                &mut c_locks,
-                0,
-                &extern_effects,
-                &declared_map,
+                f.ret_ty.contains_secret(),
+                &locals_scope,
                 &ty_ctx,
-                &mut locals_scope,
-                &mut let_candidates,
-                &mut c_inferred,
-                &mut c_callees,
                 &mut errs,
             );
-            if !c_inferred.is_empty() {
-                errs.push(make_diag(
-                    "CONTRACT_EFFECT",
-                    &module.file,
-                    c.span,
-                    &f.name,
-                    "Contract predicate must be pure with zero effects (Q1).".to_owned(),
-                    FixKind::CapabilityChange,
-                ));
+            let mut has_secret_ref =
+                expr_references_secret(&c.expr, &secrets, &locals_scope, &ty_ctx);
+            if !has_secret_ref {
+                has_secret_ref = contract_expr_mentions_secret_param(
+                    &c.expr,
+                    &f.params,
+                    f.ret_ty.contains_secret(),
+                    c.is_ensures,
+                );
             }
-            if expr_references_secret(&c.expr, &secrets, &locals_scope, &ty_ctx) {
+            if has_secret_ref {
                 errs.push(make_diag(
                     "SN_INV_01",
                     &module.file,
@@ -1405,10 +1424,13 @@ pub fn lower_and_check_with_config(
                     FixKind::PqcUnsafe,
                 ));
             }
+            if c.is_ensures {
+                collect_expr_idents(&c.expr, &param_name_set, &mut ensures_params);
+            }
             let c_ty = infer_ir_expr_ty(&c.expr, &locals_scope, &ty_ctx);
-            if !matches!(c_ty, IrTy::Bool) {
+            if errs.len() == prev_errs_len && !matches!(c_ty, IrTy::Bool) {
                 errs.push(make_diag(
-                    "CONTRACT_TYPE",
+                    "CONTRACT_NOT_BOOL",
                     &module.file,
                     c.span,
                     &f.name,
@@ -1422,6 +1444,15 @@ pub fn lower_and_check_with_config(
                 expr: c.expr.clone(),
                 span: c.span,
             });
+        }
+        if !ensures_params.is_empty() {
+            check_stmts_for_mutated_ensures_params(
+                &f.body,
+                &ensures_params,
+                &module.file,
+                &f.name,
+                &mut errs,
+            );
         }
 
         for st in &f.body {
@@ -1855,9 +1886,7 @@ pub fn lower_and_check_with_config(
 
         let contract_text = canonical_contracts(&checked_contracts);
         let contract_hash = sha256_hex(contract_text.as_bytes());
-        let mut body_text = canonical_stmts(&f.body);
-        body_text.push('|');
-        body_text.push_str(&contract_text);
+        let body_text = canonical_stmts(&f.body);
         let sig_text = format!(
             "pub={}|leaf={}|name={}|params=[{}]|ret={}|eff={}|contract={}",
             f.is_pub,
@@ -4610,6 +4639,440 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
         }
     }
     out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_contract_ir_expr(
+    expr: &Expr,
+    is_ensures: bool,
+    file: &str,
+    fn_name: &str,
+    ret_ty: &IrTy,
+    ret_contains_secret: bool,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+    errs: &mut Vec<Diagnostic>,
+) {
+    let sub_ty = infer_ir_expr_ty(expr, locals_scope, ty_ctx);
+    if is_ir_float(&sub_ty) {
+        errs.push(make_diag(
+            "CONTRACT_UNSUPPORTED_EXPR",
+            file,
+            expr.span(),
+            fn_name,
+            "Floating-point types F32/F64 are forbidden in contract predicates.".to_owned(),
+            FixKind::Mechanical,
+        ));
+    }
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => {}
+        Expr::Ident(id, sp) => {
+            if id == "result" {
+                if !is_ensures {
+                    errs.push(make_diag(
+                        "CONTRACT_UNBOUND_IDENT",
+                        file,
+                        *sp,
+                        fn_name,
+                        "'result' is only bound inside ensures clauses.".to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                } else if matches!(ret_ty, IrTy::Unit) {
+                    errs.push(make_diag(
+                        "CONTRACT_UNIT_RESULT",
+                        file,
+                        *sp,
+                        fn_name,
+                        "'result' cannot be used in ensures on a Unit-returning function."
+                            .to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                } else if matches!(ret_ty, IrTy::SecretHandle) || ret_contains_secret {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *sp,
+                        fn_name,
+                        "Contract predicate cannot inspect Secret<T> return value (SN-INV-01)."
+                            .to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+            } else {
+                let is_enum_variant = ty_ctx
+                    .enum_variants
+                    .values()
+                    .any(|vs| vs.iter().any(|v| v == id))
+                    || id.split_once("::").is_some_and(|(en, var)| {
+                        ty_ctx
+                            .enum_variants
+                            .get(en)
+                            .is_some_and(|vs| vs.iter().any(|v| v == var))
+                    });
+                let resolved = lookup_local_ty(locals_scope, id).is_some()
+                    || ty_ctx.consts_ty.contains_key(id)
+                    || ty_ctx.tagged_variants.contains_key(id)
+                    || is_enum_variant;
+                if !resolved {
+                    errs.push(make_diag(
+                        "CONTRACT_UNBOUND_IDENT",
+                        file,
+                        *sp,
+                        fn_name,
+                        format!("Unbound identifier '{id}' in contract predicate."),
+                        FixKind::Mechanical,
+                    ));
+                }
+            }
+        }
+        Expr::Field { target, .. } => {
+            validate_contract_ir_expr(
+                target,
+                is_ensures,
+                file,
+                fn_name,
+                ret_ty,
+                ret_contains_secret,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+        }
+        Expr::Index { target, index, .. } => {
+            validate_contract_ir_expr(
+                target,
+                is_ensures,
+                file,
+                fn_name,
+                ret_ty,
+                ret_contains_secret,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+            validate_contract_ir_expr(
+                index,
+                is_ensures,
+                file,
+                fn_name,
+                ret_ty,
+                ret_contains_secret,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            validate_contract_ir_expr(
+                lhs,
+                is_ensures,
+                file,
+                fn_name,
+                ret_ty,
+                ret_contains_secret,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+            validate_contract_ir_expr(
+                rhs,
+                is_ensures,
+                file,
+                fn_name,
+                ret_ty,
+                ret_contains_secret,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+        }
+        Expr::Unary { expr: inner, .. } => {
+            validate_contract_ir_expr(
+                inner,
+                is_ensures,
+                file,
+                fn_name,
+                ret_ty,
+                ret_contains_secret,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+        }
+        Expr::Call { callee, span, .. } if callee == "ct_eq" => {
+            errs.push(make_diag(
+                "SN_INV_01",
+                file,
+                *span,
+                fn_name,
+                "Contract predicate cannot call ct_eq or inspect Secret<T> (SN-INV-01).".to_owned(),
+                FixKind::PqcUnsafe,
+            ));
+        }
+        Expr::Call { span, .. } | Expr::MethodCall { span, .. } => {
+            errs.push(make_diag(
+                "CONTRACT_IMPURE",
+                file,
+                *span,
+                fn_name,
+                "Contract predicate cannot call functions or methods; only pure expressions are allowed."
+                    .to_owned(),
+                FixKind::Mechanical,
+            ));
+        }
+        Expr::If { span, .. }
+        | Expr::Match { span, .. }
+        | Expr::Loop { span, .. }
+        | Expr::Borrow { span, .. }
+        | Expr::Try(_, span)
+        | Expr::StructLit { span, .. }
+        | Expr::ArrayLit(_, span)
+        | Expr::ArrayRepeat { span, .. } => {
+            errs.push(make_diag(
+                "CONTRACT_UNSUPPORTED_EXPR",
+                file,
+                *span,
+                fn_name,
+                "Unsupported expression form in contract predicate.".to_owned(),
+                FixKind::Mechanical,
+            ));
+        }
+    }
+}
+
+fn contract_expr_mentions_secret_param(
+    expr: &Expr,
+    params: &[Param],
+    ret_contains_secret: bool,
+    is_ensures: bool,
+) -> bool {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => false,
+        Expr::Ident(id, _) => {
+            if is_ensures && id == "result" {
+                return ret_contains_secret;
+            }
+            params
+                .iter()
+                .find(|p| p.name == *id)
+                .is_some_and(|p| p.ty.contains_secret())
+        }
+        Expr::Field { target, .. } | Expr::Unary { expr: target, .. } => {
+            contract_expr_mentions_secret_param(target, params, ret_contains_secret, is_ensures)
+        }
+        Expr::Index { target, index, .. } => {
+            contract_expr_mentions_secret_param(target, params, ret_contains_secret, is_ensures)
+                || contract_expr_mentions_secret_param(
+                    index,
+                    params,
+                    ret_contains_secret,
+                    is_ensures,
+                )
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            contract_expr_mentions_secret_param(lhs, params, ret_contains_secret, is_ensures)
+                || contract_expr_mentions_secret_param(rhs, params, ret_contains_secret, is_ensures)
+        }
+        _ => false,
+    }
+}
+
+fn collect_expr_idents(expr: &Expr, allowed: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Ident(id, _) => {
+            if allowed.contains(id) {
+                out.insert(id.clone());
+            }
+        }
+        Expr::Field { target, .. } | Expr::Unary { expr: target, .. } => {
+            collect_expr_idents(target, allowed, out);
+        }
+        Expr::Index { target, index, .. } => {
+            collect_expr_idents(target, allowed, out);
+            collect_expr_idents(index, allowed, out);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_idents(lhs, allowed, out);
+            collect_expr_idents(rhs, allowed, out);
+        }
+        _ => {}
+    }
+}
+
+fn root_ident_of_expr(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(id, _) => Some(id.as_str()),
+        Expr::Field { target, .. } | Expr::Index { target, .. } => root_ident_of_expr(target),
+        _ => None,
+    }
+}
+
+fn check_expr_for_mutated_ensures_params(
+    expr: &Expr,
+    ensures_params: &BTreeSet<String>,
+    file: &str,
+    fn_name: &str,
+    errs: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        Expr::Borrow {
+            is_mut: true,
+            target,
+            span,
+        } => {
+            if let Some(root) = root_ident_of_expr(target)
+                && ensures_params.contains(root)
+            {
+                errs.push(make_diag(
+                    "CONTRACT_MUTATED_PARAM",
+                    file,
+                    *span,
+                    fn_name,
+                    format!(
+                        "Parameter '{root}' is referenced in an ensures clause and cannot be mutably borrowed in '{fn_name}'."
+                    ),
+                    FixKind::Mechanical,
+                ));
+            }
+            check_expr_for_mutated_ensures_params(target, ensures_params, file, fn_name, errs);
+        }
+        Expr::Borrow { target, .. }
+        | Expr::Field { target, .. }
+        | Expr::Unary { expr: target, .. }
+        | Expr::Try(target, _) => {
+            check_expr_for_mutated_ensures_params(target, ensures_params, file, fn_name, errs);
+        }
+        Expr::Index { target, index, .. } => {
+            check_expr_for_mutated_ensures_params(target, ensures_params, file, fn_name, errs);
+            check_expr_for_mutated_ensures_params(index, ensures_params, file, fn_name, errs);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            check_expr_for_mutated_ensures_params(lhs, ensures_params, file, fn_name, errs);
+            check_expr_for_mutated_ensures_params(rhs, ensures_params, file, fn_name, errs);
+        }
+        Expr::Call { args, .. } | Expr::ArrayLit(args, _) => {
+            for a in args {
+                check_expr_for_mutated_ensures_params(a, ensures_params, file, fn_name, errs);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => {
+            check_expr_for_mutated_ensures_params(value, ensures_params, file, fn_name, errs);
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            check_expr_for_mutated_ensures_params(receiver, ensures_params, file, fn_name, errs);
+            for a in args {
+                check_expr_for_mutated_ensures_params(a, ensures_params, file, fn_name, errs);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                check_expr_for_mutated_ensures_params(v, ensures_params, file, fn_name, errs);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            check_expr_for_mutated_ensures_params(cond, ensures_params, file, fn_name, errs);
+            check_stmts_for_mutated_ensures_params(then_body, ensures_params, file, fn_name, errs);
+            check_stmts_for_mutated_ensures_params(else_body, ensures_params, file, fn_name, errs);
+        }
+        Expr::Loop { body, .. } => {
+            check_stmts_for_mutated_ensures_params(body, ensures_params, file, fn_name, errs);
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            check_expr_for_mutated_ensures_params(scrutinee, ensures_params, file, fn_name, errs);
+            for arm in arms {
+                check_expr_for_mutated_ensures_params(
+                    &arm.expr,
+                    ensures_params,
+                    file,
+                    fn_name,
+                    errs,
+                );
+            }
+        }
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+    }
+}
+
+fn check_stmts_for_mutated_ensures_params(
+    stmts: &[Stmt],
+    ensures_params: &BTreeSet<String>,
+    file: &str,
+    fn_name: &str,
+    errs: &mut Vec<Diagnostic>,
+) {
+    for st in stmts {
+        match st {
+            Stmt::Let { value, .. } => {
+                check_expr_for_mutated_ensures_params(value, ensures_params, file, fn_name, errs);
+            }
+            Stmt::Assign {
+                name, value, span, ..
+            } => {
+                if ensures_params.contains(name) {
+                    errs.push(make_diag(
+                        "CONTRACT_MUTATED_PARAM",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Parameter '{name}' is referenced in an ensures clause and cannot be mutated in '{fn_name}'."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+                check_expr_for_mutated_ensures_params(value, ensures_params, file, fn_name, errs);
+            }
+            Stmt::IndexAssign {
+                name,
+                index,
+                value,
+                span,
+                ..
+            } => {
+                if ensures_params.contains(name) {
+                    errs.push(make_diag(
+                        "CONTRACT_MUTATED_PARAM",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Parameter '{name}' is referenced in an ensures clause and cannot be mutated in '{fn_name}'."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+                check_expr_for_mutated_ensures_params(index, ensures_params, file, fn_name, errs);
+                check_expr_for_mutated_ensures_params(value, ensures_params, file, fn_name, errs);
+            }
+            Stmt::While { cond, body, .. } => {
+                check_expr_for_mutated_ensures_params(cond, ensures_params, file, fn_name, errs);
+                check_stmts_for_mutated_ensures_params(body, ensures_params, file, fn_name, errs);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                check_expr_for_mutated_ensures_params(start, ensures_params, file, fn_name, errs);
+                check_expr_for_mutated_ensures_params(end, ensures_params, file, fn_name, errs);
+                check_stmts_for_mutated_ensures_params(body, ensures_params, file, fn_name, errs);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    check_expr_for_mutated_ensures_params(v, ensures_params, file, fn_name, errs);
+                }
+            }
+            Stmt::Expr(e) => {
+                check_expr_for_mutated_ensures_params(e, ensures_params, file, fn_name, errs);
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
 }
 
 fn canonical_contracts(contracts: &[ContractIr]) -> String {

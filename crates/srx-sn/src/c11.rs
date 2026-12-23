@@ -66,6 +66,16 @@ struct ModuleCtx<'a> {
     tagged_variants: BTreeMap<&'a str, (&'a EnumIr, usize)>,
 }
 
+type ContractCSpan = (usize, usize, u32, u32);
+
+struct FnSpan<'a> {
+    func: &'a FnIr,
+    c_symbol: String,
+    c_start_line: u32,
+    c_end_line: u32,
+    contract_c_spans: Vec<ContractCSpan>,
+}
+
 /// Per-function C11 lowering state.
 struct FnLowerCtx<'a, 'b> {
     mod_ctx: &'a ModuleCtx<'b>,
@@ -82,8 +92,25 @@ struct FnLowerCtx<'a, 'b> {
     ret_ty: IrTy,
     file_path: &'b str,
     fn_name: &'b str,
-    ensures: Vec<&'b Expr>,
+    contract_mode: ContractMode,
+    ensures: Vec<&'b ContractIr>,
+    contract_c_spans: Vec<ContractCSpan>,
     errors: Vec<Diagnostic>,
+}
+
+/// Controls whether `requires`/`ensures` predicates emit runtime traps in C11.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContractMode {
+    #[default]
+    Erase,
+    Trap,
+}
+
+/// Options for [`emit_c11_with_options`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct C11Options {
+    pub contract_mode: ContractMode,
+    pub target_profile: crate::ir::TargetProfile,
 }
 
 /// ISO C11 §5.2.4.1 minimum translation limit for `switch` cases per statement.
@@ -197,7 +224,30 @@ fn scan_stmts_for_crypto_token(stmts: &[Stmt]) -> Option<&'static str> {
 
 /// Emits strict ISO C11 source, tracked `<crate>.h` header, and YAML source map.
 pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec<Diagnostic>> {
+    emit_c11_with_options(module, crate_name, C11Options::default())
+}
+
+/// Emits strict ISO C11 artifacts with explicit contract and target profile options.
+pub fn emit_c11_with_options(
+    module: &ModuleIr,
+    crate_name: &str,
+    options: C11Options,
+) -> Result<C11Artifacts, Vec<Diagnostic>> {
     let mut errs = Vec::new();
+    if options.contract_mode == ContractMode::Trap && options.target_profile.is_mcu() {
+        errs.push(Diagnostic {
+            code: "C11_CONTRACT_TRAP_MCU".to_owned(),
+            file: module.module_path.clone(),
+            span: Span::single(1, 1),
+            fn_name: String::new(),
+            message:
+                "Host-only --contracts=trap is forbidden on RP2350 McuStaticVault profile (G5)."
+                    .to_owned(),
+            fix_kind: FixKind::CapabilityChange,
+            delta: String::new(),
+        });
+        return Err(errs);
+    }
     for ex in &module.externs {
         if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
             errs.push(Diagnostic {
@@ -566,22 +616,29 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         let _ = writeln!(proto_and_impls);
     }
 
-    let mut fn_spans: Vec<(&FnIr, String, u32, u32)> = Vec::with_capacity(module.functions.len());
+    let mut fn_spans: Vec<FnSpan<'_>> = Vec::with_capacity(module.functions.len());
     for f in &module.functions {
         let c_start_line = u32::try_from(proto_and_impls.lines().count())
             .unwrap_or(0)
             .saturating_add(1);
-        emit_fn_impl(
+        let contract_c_spans = emit_fn_impl(
             f,
             &mod_ctx,
             &module.module_path,
+            options.contract_mode,
             &mut c_typedefs,
             &mut emitted_types,
             &mut proto_and_impls,
             &mut errs,
         );
         let c_end_line = u32::try_from(proto_and_impls.lines().count()).unwrap_or(c_start_line);
-        fn_spans.push((f, format!("sn_{}", f.name), c_start_line, c_end_line));
+        fn_spans.push(FnSpan {
+            func: f,
+            c_symbol: format!("sn_{}", f.name),
+            c_start_line,
+            c_end_line,
+            contract_c_spans,
+        });
     }
 
     if !errs.is_empty() {
@@ -598,9 +655,11 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
     let _ = writeln!(map, "file: \"{}\"", module.module_path);
     let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
     let _ = writeln!(map, "entries:");
-    for (f, c_symbol, rel_start, rel_end) in fn_spans {
-        let c_start_line = prefix_lines.saturating_add(rel_start);
-        let c_end_line = prefix_lines.saturating_add(rel_end);
+    for span in fn_spans {
+        let f = span.func;
+        let c_symbol = span.c_symbol;
+        let c_start_line = prefix_lines.saturating_add(span.c_start_line);
+        let c_end_line = prefix_lines.saturating_add(span.c_end_line);
         let _ = writeln!(map, "  - fn_path: \"{}\"", f.name);
         let _ = writeln!(map, "    c_symbol: \"{c_symbol}\"");
         let _ = writeln!(map, "    line: {}", f.span.line);
@@ -609,6 +668,18 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         let _ = writeln!(map, "    c_end_line: {c_end_line}");
         let _ = writeln!(map, "    body_hash: \"{}\"", f.body_hash);
         let _ = writeln!(map, "    frame_bytes: {}", f.frame_layout.frame_bytes);
+        for (sn_line, sn_col, c_rel_start, c_rel_end) in span.contract_c_spans {
+            let cs = prefix_lines.saturating_add(c_rel_start);
+            let ce = prefix_lines.saturating_add(c_rel_end);
+            let _ = writeln!(map, "  - fn_path: \"{}\"", f.name);
+            let _ = writeln!(map, "    c_symbol: \"{c_symbol}\"");
+            let _ = writeln!(map, "    line: {sn_line}");
+            let _ = writeln!(map, "    col: {sn_col}");
+            let _ = writeln!(map, "    c_start_line: {cs}");
+            let _ = writeln!(map, "    c_end_line: {ce}");
+            let _ = writeln!(map, "    body_hash: \"{}\"", f.body_hash);
+            let _ = writeln!(map, "    frame_bytes: {}", f.frame_layout.frame_bytes);
+        }
     }
 
     Ok(C11Artifacts {
@@ -966,15 +1037,17 @@ fn emit_fn_proto(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
     let _ = write!(out, ")");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_fn_impl(
     f: &FnIr,
     mod_ctx: &ModuleCtx<'_>,
     file_path: &str,
+    contract_mode: ContractMode,
     body_typedefs: &mut String,
     emitted_types: &mut BTreeSet<String>,
     out: &mut String,
     errs: &mut Vec<Diagnostic>,
-) {
+) -> Vec<(usize, usize, u32, u32)> {
     let mut yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)> = BTreeMap::new();
     let mut param_slots: BTreeMap<String, (String, IrTy)> = BTreeMap::new();
     if f.has_yield {
@@ -1027,12 +1100,14 @@ fn emit_fn_impl(
     emit_fn_proto(f, mod_ctx, out);
     let _ = writeln!(out, " {{");
 
-    let ensures: Vec<&Expr> = f
-        .contracts
-        .iter()
-        .filter(|c| matches!(c.kind, ContractKind::Ensures))
-        .map(|c| &c.expr)
-        .collect();
+    let ensures: Vec<&ContractIr> = if contract_mode == ContractMode::Trap {
+        f.contracts
+            .iter()
+            .filter(|c| matches!(c.kind, ContractKind::Ensures))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut ctx = FnLowerCtx {
         mod_ctx,
         out: String::new(),
@@ -1048,7 +1123,9 @@ fn emit_fn_impl(
         ret_ty: f.ret_ty.clone(),
         file_path,
         fn_name: &f.name,
+        contract_mode,
         ensures,
+        contract_c_spans: Vec::new(),
         errors: Vec::new(),
     };
 
@@ -1154,9 +1231,23 @@ fn emit_fn_impl(
     }
     errs.extend(ctx.errors);
 
+    let ctx_base_line = u32::try_from(out.lines().count()).unwrap_or(0);
+    let contract_c_spans: Vec<(usize, usize, u32, u32)> = ctx
+        .contract_c_spans
+        .into_iter()
+        .map(|(sl, sc, cs, ce)| {
+            (
+                sl,
+                sc,
+                ctx_base_line.saturating_add(cs),
+                ctx_base_line.saturating_add(ce),
+            )
+        })
+        .collect();
     out.push_str(&ctx.out);
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
+    contract_c_spans
 }
 
 fn callee_is_yielding(callee: &str, mod_ctx: &ModuleCtx<'_>) -> bool {
@@ -1807,19 +1898,28 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     }
 
     fn emit_requires_checks(&mut self, contracts: &[ContractIr], indent: usize) {
+        if self.contract_mode != ContractMode::Trap {
+            return;
+        }
         for c in contracts {
             if matches!(c.kind, ContractKind::Requires) {
+                let c_start = u32::try_from(self.out.lines().count())
+                    .unwrap_or(0)
+                    .saturating_add(1);
                 let (val_expr, _) = self.lower_expr(&c.expr, indent);
                 self.writeln(indent, &format!("if (!({val_expr})) {{ sn_trap(); }}"));
+                let c_end = u32::try_from(self.out.lines().count()).unwrap_or(c_start);
+                self.contract_c_spans
+                    .push((c.span.line, c.span.col, c_start, c_end));
             }
         }
     }
 
     fn emit_ensures_checks(&mut self, ret_var: Option<&str>, indent: usize) {
-        if self.ensures.is_empty() {
+        if self.contract_mode != ContractMode::Trap || self.ensures.is_empty() {
             return;
         }
-        let ensures_list: Vec<&'b Expr> = self.ensures.clone();
+        let ensures_list: Vec<&'b ContractIr> = self.ensures.clone();
         let ret_ty = self.ret_ty.clone();
         let mut scope = BTreeMap::new();
         if let Some(rv) = ret_var
@@ -1828,9 +1928,15 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             scope.insert("result".to_owned(), (rv.to_owned(), ret_ty));
         }
         self.scopes.push(scope);
-        for expr in ensures_list {
-            let (val_expr, _) = self.lower_expr(expr, indent);
+        for c in ensures_list {
+            let c_start = u32::try_from(self.out.lines().count())
+                .unwrap_or(0)
+                .saturating_add(1);
+            let (val_expr, _) = self.lower_expr(&c.expr, indent);
             self.writeln(indent, &format!("if (!({val_expr})) {{ sn_trap(); }}"));
+            let c_end = u32::try_from(self.out.lines().count()).unwrap_or(c_start);
+            self.contract_c_spans
+                .push((c.span.line, c.span.col, c_start, c_end));
         }
         self.scopes.pop();
     }
@@ -3142,6 +3248,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             let r_cty = c_type_name(&r_ty, self.mod_ctx);
                             let e_tmp = self.fresh_tmp();
                             self.writeln(indent + 1, &format!("{r_cty} {e_tmp} = {{0}};"));
+                            self.emit_ensures_checks(Some(&e_tmp), indent + 1);
                             self.writeln(indent + 1, &format!("return {e_tmp};"));
                         } else {
                             self.writeln(indent + 1, "sn_trap();");
@@ -3175,6 +3282,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     coerce_value(&err_expr, &err_ty, &ret_err, self.mod_ctx);
                                 self.writeln(indent + 1, &format!("{e_tmp}.data.err = {coerced};"));
                             }
+                            self.emit_ensures_checks(Some(&e_tmp), indent + 1);
                             self.writeln(indent + 1, &format!("return {e_tmp};"));
                         } else {
                             self.writeln(indent + 1, "sn_trap();");
@@ -3542,12 +3650,13 @@ pub fn lookup_trap_by_c_symbol(yaml: &str, c_symbol: &str) -> Result<SourceMapEn
         .ok_or_else(|| format!("Source map has no entry for symbol '{c_symbol}'."))
 }
 
-/// Resolves a 1-based line inside emitted `<crate>.c` back to its `.sn` source entry.
+/// Resolves a 1-based line inside emitted `<crate>.c` back to its narrowest `.sn` source entry.
 pub fn lookup_trap_by_c_line(yaml: &str, c_line: u32) -> Result<SourceMapEntry, String> {
     let entries = parse_source_map_yaml(yaml)?;
     entries
         .into_iter()
-        .find(|entry| entry.c_start_line <= c_line && c_line <= entry.c_end_line)
+        .filter(|entry| entry.c_start_line <= c_line && c_line <= entry.c_end_line)
+        .min_by_key(|entry| entry.c_end_line.saturating_sub(entry.c_start_line))
         .ok_or_else(|| format!("Source map has no entry covering C line {c_line}."))
 }
 

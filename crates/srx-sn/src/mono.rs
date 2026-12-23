@@ -1694,7 +1694,15 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
         }
         let mut scopes = vec![param_scope];
         for ct in &mut f.contracts {
-            let _ = ctx.rewrite_expr(&mut ct.expr, &subst, &mut scopes, None, depth);
+            if ct.is_ensures {
+                let mut c_scope = BTreeMap::new();
+                c_scope.insert("result".to_owned(), f.ret_ty.clone());
+                scopes.push(c_scope);
+                let _ = ctx.rewrite_expr(&mut ct.expr, &subst, &mut scopes, None, depth);
+                scopes.pop();
+            } else {
+                let _ = ctx.rewrite_expr(&mut ct.expr, &subst, &mut scopes, None, depth);
+            }
         }
         let ret_ty = f.ret_ty.clone();
         ctx.rewrite_stmts(&mut f.body, &subst, &mut scopes, &ret_ty, depth);

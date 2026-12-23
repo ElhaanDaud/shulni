@@ -109,7 +109,7 @@ fn json_escape(input: &str) -> String {
     out
 }
 
-fn scrub_secret_text(raw: &str) -> String {
+pub fn scrub_secret_text(raw: &str) -> String {
     c11::redact_secret_spans(raw)
 }
 
@@ -382,6 +382,7 @@ fn action_for_fix_kind(kind: FixKind) -> &'static str {
         FixKind::Mechanical => "apply_mechanical_fix",
         FixKind::SignatureWidening => "review_signature_change",
         FixKind::CapabilityChange => "review_effect_grant",
+        FixKind::ContractChange => "review_contract_change",
         FixKind::StaleHandle => "refresh_cas_handle",
         FixKind::SplitRequired => "split_edit_batch",
         FixKind::PqcUnsafe => "reject_pqc_unsafe_op",

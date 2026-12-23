@@ -553,6 +553,9 @@ fn collect_module_refs(ast: &Module) -> Vec<(Vec<String>, Span)> {
                 collect_qualified_paths_in_ty(&p.ty, &mut out, m.span);
             }
             collect_qualified_paths_in_ty(&m.ret_ty, &mut out, m.span);
+            for c in &m.contracts {
+                collect_qualified_paths_in_expr(&c.expr, &mut out);
+            }
             collect_qualified_paths_in_stmts(&m.body, &mut out);
         }
     }
@@ -1073,7 +1076,15 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             }
             rewriter.rewrite_ty(&mut f2.ret_ty);
             for ct in &mut f2.contracts {
-                rewriter.rewrite_expr(&mut ct.expr);
+                if ct.is_ensures {
+                    let mut c_scope = BTreeSet::new();
+                    c_scope.insert("result".to_owned());
+                    rewriter.local_scopes.push(c_scope);
+                    rewriter.rewrite_expr(&mut ct.expr);
+                    rewriter.local_scopes.pop();
+                } else {
+                    rewriter.rewrite_expr(&mut ct.expr);
+                }
             }
             rewriter.rewrite_stmts(&mut f2.body);
             rewriter.local_scopes.pop();
@@ -1094,6 +1105,17 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
                     }
                 }
                 rewriter.rewrite_ty(&mut m.ret_ty);
+                for ct in &mut m.contracts {
+                    if ct.is_ensures {
+                        let mut c_scope = BTreeSet::new();
+                        c_scope.insert("result".to_owned());
+                        rewriter.local_scopes.push(c_scope);
+                        rewriter.rewrite_expr(&mut ct.expr);
+                        rewriter.local_scopes.pop();
+                    } else {
+                        rewriter.rewrite_expr(&mut ct.expr);
+                    }
+                }
                 rewriter.rewrite_stmts(&mut m.body);
                 rewriter.local_scopes.pop();
             }
