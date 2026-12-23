@@ -117,3 +117,60 @@ fn plan_cycle_detection_rejects_cycles() {
     let err = validate_model(&model);
     assert!(err.is_err());
 }
+
+#[test]
+fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-xtask");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or(std::time::Duration::ZERO)
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "shulni-xtask-verify-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let sample = dir.join("sample.sn");
+    std::fs::write(
+        &sample,
+        "@no_trap\npub fn safe_div(a: U64, b: U64) -> Option<U64> ! {} requires b != 0 else None {\n    Some(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let out = std::process::Command::new(bin)
+        .args(["verify", "check"])
+        .arg(&sample)
+        .arg("--json")
+        .arg("--strict-no-trap")
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify check: {e}"))?;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "expected exit 0 from verify check: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"no_trap\":true"), "got: {stdout}");
+    assert!(stdout.contains("\"verdict\":\"proved\""), "got: {stdout}");
+
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/sn.toml");
+    let pkg_out = std::process::Command::new(bin)
+        .args(["verify", "pkg-check"])
+        .arg(&manifest)
+        .arg("--json")
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify pkg-check: {e}"))?;
+    assert!(
+        pkg_out.status.success(),
+        "expected exit 0 from verify pkg-check: {}",
+        String::from_utf8_lossy(&pkg_out.stderr)
+    );
+    let pkg_stdout = String::from_utf8_lossy(&pkg_out.stdout);
+    assert!(
+        pkg_stdout.contains("\"verdict\":\"proved\""),
+        "got: {pkg_stdout}"
+    );
+    assert!(pkg_stdout.contains("\"no_trap\":"), "got: {pkg_stdout}");
+    Ok(())
+}

@@ -1,0 +1,293 @@
+//! Zero-dependency wrapper invoking the excluded `crates/sn-verify` static checker.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const STDLIB_MANIFESTS: &[&str] = &[
+    "stdlib/sn-base/sn.toml",
+    "stdlib/sn-sys/sn.toml",
+    "stdlib/prangri-core/sn.toml",
+    "stdlib/sharbh-core/sn.toml",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyAction {
+    Help,
+    Check { path: PathBuf },
+    PkgCheck { path: PathBuf },
+    Stdlib,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyArgs {
+    pub action: VerifyAction,
+    pub json: bool,
+    pub cache_dir: Option<PathBuf>,
+    pub strict_no_trap: bool,
+}
+
+pub fn print_usage() {
+    println!("Usage: cargo xtask verify <subcommand> [flags]");
+    println!("  check <file.sn>         Run Verify Lane V1 on a single .sn file");
+    println!("  pkg-check <sn.toml>     Run Verify Lane V1 on a sn.toml package");
+    println!("  stdlib                  Run Verify Lane V1 on all 4 stdlib/ packages");
+    println!("  --json                  Emit K-INV-12 scrubbed JSONL lines");
+    println!("  --cache-dir <dir>       Enable opt-in SHA-256 verdict cache");
+    println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
+}
+
+pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
+    let Some(first) = args.first().map(String::as_str) else {
+        return Err("Missing verify subcommand (expected check, pkg-check, or stdlib).".to_owned());
+    };
+    if matches!(first, "-h" | "--help" | "help") {
+        return Ok(VerifyArgs {
+            action: VerifyAction::Help,
+            json: false,
+            cache_dir: None,
+            strict_no_trap: false,
+        });
+    }
+
+    let mut json = false;
+    let mut cache_dir: Option<PathBuf> = None;
+    let mut strict_no_trap = false;
+    let mut target: Option<PathBuf> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--strict-no-trap" => strict_no_trap = true,
+            "--cache-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --cache-dir.".to_owned());
+                };
+                cache_dir = Some(PathBuf::from(val));
+            }
+            "-h" | "--help" => {
+                return Ok(VerifyArgs {
+                    action: VerifyAction::Help,
+                    json: false,
+                    cache_dir: None,
+                    strict_no_trap: false,
+                });
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown verify flag: '{other}'."));
+            }
+            path => {
+                if target.is_some() {
+                    return Err(format!("Unexpected extra argument: '{path}'."));
+                }
+                target = Some(PathBuf::from(path));
+            }
+        }
+        i += 1;
+    }
+
+    let action = match first {
+        "check" => {
+            let Some(path) = target else {
+                return Err("Missing <file.sn> path for 'verify check'.".to_owned());
+            };
+            VerifyAction::Check { path }
+        }
+        "pkg-check" => {
+            let Some(path) = target else {
+                return Err("Missing <sn.toml> path for 'verify pkg-check'.".to_owned());
+            };
+            VerifyAction::PkgCheck { path }
+        }
+        "stdlib" => {
+            if let Some(extra) = target {
+                return Err(format!(
+                    "Unexpected path argument '{}' for 'verify stdlib'.",
+                    extra.display()
+                ));
+            }
+            VerifyAction::Stdlib
+        }
+        other => return Err(format!("Unknown verify subcommand: '{other}'.")),
+    };
+
+    Ok(VerifyArgs {
+        action,
+        json,
+        cache_dir,
+        strict_no_trap,
+    })
+}
+
+fn build_sn_verify(repo_root: &Path) -> Result<PathBuf, String> {
+    let manifest = repo_root.join("crates/sn-verify/Cargo.toml");
+    if !manifest.is_file() {
+        return Err(format!(
+            "Missing sn-verify manifest at '{}'.",
+            manifest.display()
+        ));
+    }
+    let status = Command::new("cargo")
+        .args(["build", "--quiet", "--manifest-path"])
+        .arg(&manifest)
+        .status()
+        .map_err(|e| format!("Failed spawning cargo build for sn-verify: {e}"))?;
+    if !status.success() {
+        return Err(format!(
+            "Failed building crates/sn-verify (exit {:?}).",
+            status.code()
+        ));
+    }
+    Ok(manifest)
+}
+
+fn invoke_sn_verify(
+    manifest: &Path,
+    subcmd: &str,
+    target: &Path,
+    args: &VerifyArgs,
+) -> Result<bool, String> {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["run", "--quiet", "--manifest-path"])
+        .arg(manifest)
+        .arg("--")
+        .arg(subcmd)
+        .arg(target);
+    if args.json {
+        cmd.arg("--json");
+    }
+    if let Some(dir) = &args.cache_dir {
+        cmd.arg("--cache-dir").arg(dir);
+    }
+    if args.strict_no_trap {
+        cmd.arg("--strict-no-trap");
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("Failed spawning sn-verify: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        other => Err(format!(
+            "sn-verify {subcmd} '{}' failed with exit {other:?}.",
+            target.display()
+        )),
+    }
+}
+
+pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
+    let parsed = parse_args(raw_args)?;
+    match &parsed.action {
+        VerifyAction::Help => {
+            print_usage();
+            Ok(())
+        }
+        VerifyAction::Check { path } => {
+            let manifest = build_sn_verify(repo_root)?;
+            if !invoke_sn_verify(&manifest, "check", path, &parsed)? {
+                return Err(format!(
+                    "sn-verify reported refutations or strict @no_trap failures in '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        VerifyAction::PkgCheck { path } => {
+            let manifest = build_sn_verify(repo_root)?;
+            if !invoke_sn_verify(&manifest, "pkg-check", path, &parsed)? {
+                return Err(format!(
+                    "sn-verify reported refutations or strict @no_trap failures in '{}'.",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        VerifyAction::Stdlib => {
+            let manifest = build_sn_verify(repo_root)?;
+            let mut failed = Vec::new();
+            for rel in STDLIB_MANIFESTS {
+                if !parsed.json {
+                    println!("=== {rel} ===");
+                }
+                let pkg_manifest = repo_root.join(rel);
+                if !invoke_sn_verify(&manifest, "pkg-check", &pkg_manifest, &parsed)? {
+                    failed.push(*rel);
+                }
+            }
+            if !failed.is_empty() {
+                return Err(format!(
+                    "sn-verify reported refutations or strict @no_trap failures in: {}",
+                    failed.join(", ")
+                ));
+            }
+            if !parsed.json {
+                println!("Verified {} stdlib packages.", STDLIB_MANIFESTS.len());
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VerifyAction, parse_args};
+    use std::path::PathBuf;
+
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_check_pkg_check_stdlib_and_flags() {
+        let chk = parse_args(&strs(&[
+            "check",
+            "foo.sn",
+            "--json",
+            "--cache-dir",
+            ".cache",
+            "--strict-no-trap",
+        ]));
+        assert_eq!(
+            chk.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::Check {
+                path: PathBuf::from("foo.sn")
+            })
+        );
+        if let Ok(a) = chk {
+            assert!(a.json);
+            assert!(a.strict_no_trap);
+            assert_eq!(a.cache_dir, Some(PathBuf::from(".cache")));
+        }
+
+        let pkg = parse_args(&strs(&["pkg-check", "stdlib/sn-base/sn.toml"]));
+        assert_eq!(
+            pkg.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::PkgCheck {
+                path: PathBuf::from("stdlib/sn-base/sn.toml")
+            })
+        );
+
+        let stdlib = parse_args(&strs(&["stdlib", "--json"]));
+        assert_eq!(
+            stdlib.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::Stdlib)
+        );
+
+        let help = parse_args(&strs(&["--help"]));
+        assert_eq!(
+            help.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::Help)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_args() {
+        assert!(parse_args(&[]).is_err());
+        assert!(parse_args(&strs(&["check"])).is_err());
+        assert!(parse_args(&strs(&["pkg-check"])).is_err());
+        assert!(parse_args(&strs(&["stdlib", "extra.toml"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--bogus"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir"])).is_err());
+        assert!(parse_args(&strs(&["unknown", "a.sn"])).is_err());
+    }
+}

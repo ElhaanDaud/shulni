@@ -37,6 +37,9 @@ fn print_usage() {
     );
     println!("  sn-diff [flags]         Run stateless host C11 + UBSan differential equivalence");
     println!(
+        "  verify <subcmd>         Run Verify Lane V1 static checks (check, pkg-check, stdlib)"
+    );
+    println!(
         "  g2 [flags]              Run pure-Rust G2 local-LLM benchmark and BPE checks via Ollama"
     );
     println!(
@@ -89,6 +92,7 @@ fn run() -> Result<(), String> {
         },
         "release" => sn_xtask::release::run(&root, &args[1..]),
         "sn-diff" => sn_xtask::sn_diff::run(&root, &args[1..]),
+        "verify" => sn_xtask::verify::run(&root, &args[1..]),
         "g2" => sn_xtask::g2::run(&root, &args[1..]),
         "bench" => sn_xtask::bench::run(&root, &args[1..]),
         "install-hooks" => sn_xtask::hook::install_hooks(&root),

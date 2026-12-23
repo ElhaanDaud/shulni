@@ -471,3 +471,196 @@ fn sn_diff_handles_no_trap_attribute_functions() -> Result<(), String> {
     assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
     Ok(())
 }
+
+#[test]
+fn sn_diff_requires_else_result_and_option_equiv_and_refuted() -> Result<(), String> {
+    let tmp = TempDir::new("req-else-res-opt")?;
+
+    // 1. Result<U64, U32> with `requires b != 0 else Err(1)`.
+    let r_base = tmp.path.join("r_base.sn");
+    let r_ok = tmp.path.join("r_ok.sn");
+    let r_bad_fb = tmp.path.join("r_bad_fb.sn");
+    fs::write(
+        &r_base,
+        "pub fn safe_div(a: U64, b: U64) -> Result<U64, U32> ! {} requires b != 0 else Err(1) {\n    Ok(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &r_ok,
+        "pub fn safe_div(a: U64, b: U64) -> Result<U64, U32> ! {} requires b != 0 else Err(1) {\n    let q = a / b\n    Ok(q)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &r_bad_fb,
+        "pub fn safe_div(a: U64, b: U64) -> Result<U64, U32> ! {} requires b != 0 else Err(2) {\n    Ok(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&r_base, &r_ok, "safe_div", &["--samples", "200"])?;
+    assert!(
+        ok,
+        "expected equiv_sampled for requires-else Result: {json}"
+    );
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&r_base, &r_bad_fb, "safe_div", &["--samples", "64"])?;
+    assert!(!ok, "expected refuted for divergent fallback Err: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("Err(1)") && json.contains("Err(2)"),
+        "expected Err(1) vs Err(2) counterexample: {json}"
+    );
+
+    // 2. Off-by-one guard caught immediately via contract boundary hint seeding.
+    let g_base = tmp.path.join("g_base.sn");
+    let g_bad = tmp.path.join("g_bad.sn");
+    fs::write(
+        &g_base,
+        "pub fn check_lt(x: U64) -> Result<U64, U32> ! {} requires x < 42 else Err(1) {\n    Ok(x)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &g_bad,
+        "pub fn check_lt(x: U64) -> Result<U64, U32> ! {} requires x <= 42 else Err(1) {\n    Ok(x)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let (ok, json) = run_sn_diff(&g_base, &g_bad, "check_lt", &["--samples", "32"])?;
+    assert!(!ok, "expected refuted at x=42: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("inputs=(42)"),
+        "expected exact boundary counterexample inputs=(42): {json}"
+    );
+
+    // 3. @no_trap Option<U64> with `requires b != 0 else None`.
+    let o_base = tmp.path.join("o_base.sn");
+    let o_ok = tmp.path.join("o_ok.sn");
+    let o_bad = tmp.path.join("o_bad.sn");
+    fs::write(
+        &o_base,
+        "@no_trap\npub fn opt_div(a: U64, b: U64) -> Option<U64> ! {} requires b != 0 else None {\n    Some(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &o_ok,
+        "@no_trap\npub fn opt_div(a: U64, b: U64) -> Option<U64> ! {} requires b != 0 else None {\n    let q = a / b\n    Some(q)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &o_bad,
+        "@no_trap\npub fn opt_div(a: U64, b: U64) -> Option<U64> ! {} requires b != 0 else None {\n    if b == 1 {\n        return None\n    }\n    Some(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&o_base, &o_ok, "opt_div", &["--samples", "200"])?;
+    assert!(ok, "expected equiv_sampled for @no_trap Option div: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&o_base, &o_bad, "opt_div", &["--samples", "64"])?;
+    assert!(!ok, "expected refuted for Option guard mismatch: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("None") && json.contains("Some("),
+        "expected None vs Some counterexample: {json}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sn_diff_combined_plain_requires_and_requires_else() -> Result<(), String> {
+    let tmp = TempDir::new("req-combined")?;
+    let base = tmp.path.join("c_base.sn");
+    let cand_ok = tmp.path.join("c_ok.sn");
+    let cand_bad = tmp.path.join("c_bad.sn");
+    fs::write(
+        &base,
+        "pub fn bounded_div(a: U64, b: U64) -> Result<U64, U32> ! {} requires a <= 100 requires b != 0 else Err(7) {\n    Ok(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_ok,
+        "pub fn bounded_div(a: U64, b: U64) -> Result<U64, U32> ! {} requires a <= 100 requires b != 0 else Err(7) {\n    let q = a / b\n    Ok(q)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_bad,
+        "pub fn bounded_div(a: U64, b: U64) -> Result<U64, U32> ! {} requires a <= 100 requires b != 0 else Err(9) {\n    Ok(a / b)\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&base, &cand_ok, "bounded_div", &["--samples", "200"])?;
+    assert!(ok, "expected equiv_sampled for combined requires: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&base, &cand_bad, "bounded_div", &["--samples", "64"])?;
+    assert!(!ok, "expected refuted for divergent fallback Err: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("Err(7)") && json.contains("Err(9)"),
+        "expected Err(7) vs Err(9) counterexample: {json}"
+    );
+    Ok(())
+}
+
+#[test]
+fn sn_diff_requires_else_tagged_enum_and_struct_fallback() -> Result<(), String> {
+    let tmp = TempDir::new("req-else-enum")?;
+    let base = tmp.path.join("e_base.sn");
+    let cand_ok = tmp.path.join("e_ok.sn");
+    let cand_bad = tmp.path.join("e_bad.sn");
+    let defs = "\
+pub enum CheckOut {
+    Good(U32),
+    Bad(U32),
+}
+";
+    fs::write(
+        &base,
+        format!(
+            "{defs}\npub fn check_small(x: U32) -> CheckOut ! {{}} requires x < 10 else Bad(x) {{\n    Good(x)\n}}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_ok,
+        format!(
+            "{defs}\npub fn check_small(x: U32) -> CheckOut ! {{}} requires x < 10 else Bad(x) {{\n    let y = x\n    Good(y)\n}}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_bad,
+        format!(
+            "{defs}\npub fn check_small(x: U32) -> CheckOut ! {{}} requires x < 10 else Bad(0) {{\n    Good(x)\n}}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&base, &cand_ok, "check_small", &["--samples", "200"])?;
+    assert!(
+        ok,
+        "expected equiv_sampled for tagged enum fallback: {json}"
+    );
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&base, &cand_bad, "check_small", &["--samples", "64"])?;
+    assert!(!ok, "expected refuted for divergent enum fallback: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    assert!(
+        json.contains("CheckOut::Bad"),
+        "expected CheckOut::Bad counterexample: {json}"
+    );
+    Ok(())
+}

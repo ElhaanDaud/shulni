@@ -148,7 +148,6 @@ struct FnHeader {
     ret_ty_raw: String,
     effects: Vec<String>,
     requires: Vec<String>,
-    #[cfg_attr(not(test), allow(dead_code))]
     requires_else: Vec<String>,
 }
 
@@ -561,6 +560,7 @@ fn execute_diff(repo_root: &Path, args: &DiffArgs, start: Instant) -> Verdict {
         &base_parsed.enums,
         &base_parsed.consts,
         &base_fn.requires,
+        &base_fn.requires_else,
         args.seed,
         args.samples,
     ) {
@@ -1981,6 +1981,7 @@ fn generate_driver_c(
     enums: &BTreeMap<String, EnumDef>,
     consts: &BTreeMap<String, u64>,
     requires: &[String],
+    requires_else: &[String],
     seed: u64,
     samples: usize,
 ) -> Result<String, String> {
@@ -2149,9 +2150,13 @@ fn generate_driver_c(
     } else {
         // Boundary vectors for scalar parameters (capped at MAX_BOUNDARY_VECTORS).
         if params.iter().all(|(_, t)| t.is_scalar()) && params.len() <= 3 {
+            let mut all_clauses = Vec::with_capacity(requires.len() + requires_else.len());
+            all_clauses.extend(requires.iter().cloned());
+            all_clauses.extend(requires_else.iter().cloned());
+            let hints = extract_contract_boundary_hints(&all_clauses, consts);
             let mut bvecs: Vec<Vec<String>> = vec![Vec::new()];
             for (_, ty) in params {
-                let vals = boundary_literals(ty, enums);
+                let vals = boundary_literals_with_hints(ty, enums, &hints);
                 let mut next = Vec::new();
                 for prefix in &bvecs {
                     for v in &vals {
@@ -2196,6 +2201,149 @@ fn generate_driver_c(
     let _ = writeln!(out, "    return 0;");
     let _ = writeln!(out, "}}");
     Ok(out)
+}
+
+fn push_hint(vals: &mut BTreeSet<i128>, v: i128, max_hints: usize) {
+    for cand in [v.checked_sub(1), Some(v), v.checked_add(1)]
+        .into_iter()
+        .flatten()
+    {
+        if vals.len() >= max_hints {
+            break;
+        }
+        vals.insert(cand);
+    }
+}
+
+fn extract_contract_boundary_hints(
+    clauses: &[String],
+    consts: &BTreeMap<String, u64>,
+) -> Vec<i128> {
+    const MAX_HINTS: usize = 16;
+    let mut vals = BTreeSet::new();
+
+    for clause in clauses {
+        let bytes = clause.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() && vals.len() < MAX_HINTS {
+            let b = bytes[i];
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let ident = &clause[start..i];
+                if let Some(&cv) = consts.get(ident) {
+                    push_hint(&mut vals, i128::from(cv), MAX_HINTS);
+                }
+                continue;
+            }
+            if b.is_ascii_digit() {
+                let prev_is_ident =
+                    i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                if prev_is_ident {
+                    i += 1;
+                    continue;
+                }
+                let neg = i > 0 && bytes[i - 1] == b'-' && {
+                    let before_minus = i.checked_sub(2).and_then(|k| bytes.get(k)).copied();
+                    before_minus
+                        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != b'_' && c != b')')
+                };
+                let start = i;
+                let parsed = if b == b'0' && matches!(bytes.get(i + 1), Some(b'x' | b'X')) {
+                    i += 2;
+                    let hex_start = i;
+                    while i < bytes.len() && (bytes[i].is_ascii_hexdigit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                    let clean: String =
+                        clause[hex_start..i].chars().filter(|c| *c != '_').collect();
+                    u128::from_str_radix(&clean, 16).ok()
+                } else {
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                    let clean: String = clause[start..i].chars().filter(|c| *c != '_').collect();
+                    clean.parse::<u128>().ok()
+                };
+                if let Some(mag) = parsed
+                    && let Ok(pos) = i128::try_from(mag)
+                {
+                    let val = if neg { -pos } else { pos };
+                    push_hint(&mut vals, val, MAX_HINTS);
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    vals.into_iter().collect()
+}
+
+fn format_hint_literal(ty: &DiffTy, v: i128) -> Option<String> {
+    match ty {
+        DiffTy::Bool => match v {
+            0 => Some("0u".to_owned()),
+            1 => Some("1u".to_owned()),
+            _ => None,
+        },
+        DiffTy::U8 => u8::try_from(v).ok().map(|n| format!("{n}u")),
+        DiffTy::U16 => u16::try_from(v).ok().map(|n| format!("{n}u")),
+        DiffTy::U32 => u32::try_from(v).ok().map(|n| format!("{n}u")),
+        DiffTy::U64 => u64::try_from(v).ok().map(|n| format!("UINT64_C({n})")),
+        DiffTy::I8 => i8::try_from(v).ok().map(|n| {
+            if n == i8::MIN {
+                "INT8_MIN".to_owned()
+            } else {
+                format!("{n}")
+            }
+        }),
+        DiffTy::I16 => i16::try_from(v).ok().map(|n| {
+            if n == i16::MIN {
+                "INT16_MIN".to_owned()
+            } else {
+                format!("{n}")
+            }
+        }),
+        DiffTy::I32 => i32::try_from(v).ok().map(|n| {
+            if n == i32::MIN {
+                "INT32_MIN".to_owned()
+            } else {
+                format!("INT32_C({n})")
+            }
+        }),
+        DiffTy::I64 => i64::try_from(v).ok().map(|n| {
+            if n == i64::MIN {
+                "INT64_MIN".to_owned()
+            } else {
+                format!("INT64_C({n})")
+            }
+        }),
+        DiffTy::Unit
+        | DiffTy::UnitEnum(_)
+        | DiffTy::Option(_)
+        | DiffTy::Result(_, _)
+        | DiffTy::Array(_, _)
+        | DiffTy::TaggedEnum(_)
+        | DiffTy::Struct(_) => None,
+    }
+}
+
+fn boundary_literals_with_hints(
+    ty: &DiffTy,
+    enums: &BTreeMap<String, EnumDef>,
+    hints: &[i128],
+) -> Vec<String> {
+    let mut out = boundary_literals(ty, enums);
+    for &h in hints {
+        if let Some(lit) = format_hint_literal(ty, h)
+            && !out.contains(&lit)
+        {
+            out.push(lit);
+        }
+    }
+    out
 }
 
 fn boundary_literals(ty: &DiffTy, enums: &BTreeMap<String, EnumDef>) -> Vec<String> {
@@ -2751,7 +2899,8 @@ fn json_escape(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_sn_file;
+    use super::{extract_contract_boundary_hints, parse_sn_file};
+    use std::collections::BTreeMap;
 
     #[test]
     fn parses_no_trap_trusted_extern_and_requires_else_separately() {
@@ -2780,5 +2929,22 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             f.requires_else,
             vec!["x > 0 else (Pair { a: 0, b: 0 })".to_owned()]
         );
+    }
+
+    #[test]
+    fn extracts_contract_boundary_hints_from_literals_and_consts() {
+        let mut consts = BTreeMap::new();
+        consts.insert("LIMIT".to_owned(), 100u64);
+        let clauses = vec![
+            "x1 < 42 else Err(1)".to_owned(),
+            "x1 <= LIMIT && y >= -5".to_owned(),
+        ];
+        let hints = extract_contract_boundary_hints(&clauses, &consts);
+        for expected in [-6i128, -5, -4, 0, 1, 2, 41, 42, 43, 99, 100, 101] {
+            assert!(
+                hints.contains(&expected),
+                "missing hint {expected} in {hints:?}"
+            );
+        }
     }
 }

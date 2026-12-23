@@ -12,6 +12,7 @@ pub mod release;
 pub mod sha256;
 pub mod site;
 pub mod sn_diff;
+pub mod verify;
 
 use std::path::{Path, PathBuf};
 
