@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod changelog;
 pub mod docs;
+pub mod g2;
 pub mod gates;
 pub mod hook;
 pub mod plan;

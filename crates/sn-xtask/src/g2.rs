@@ -1,0 +1,1689 @@
+//! Pure-Rust zero-dependency `G2` local-LLM evaluation and BPE budget harness (`cargo xtask g2`).
+//!
+//! Communicates with local Ollama over `std::net::TcpStream` HTTP/1.1, reads protected
+//! `crates/srx-sn/bench/llm/tasks.yaml` without modifying it, grades all 20 verifier labels
+//! plus live `srx-sn check` on `.sn` arms, and reports task-clustered 95% bootstrap CIs.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const DEFAULT_MODEL: &str = "qwen2.5-coder:7b";
+const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:11434";
+const STDLIB_INDEX_MAX_TOKENS: u64 = 2000;
+const CRYPTO_INDEX_MAX_TOKENS: u64 = 260;
+const GUIDE_CARD_MAX_TOKENS: u64 = 400;
+const TURN_PROMPT_MAX_TOKENS: u64 = 4000;
+const REVISION_TRIGGER_PP: f64 = 10.0;
+const BOOTSTRAP_RESAMPLES: usize = 2000;
+const HTTP_TIMEOUT_SECS: u64 = 180;
+
+const GUIDE_TOPICS: [&str; 9] = [
+    "base", "slice", "lease", "math", "crypto", "sys", "entropy", "reactor", "spsc",
+];
+
+const BLOOD_GUIDE_CARD: &str = "\
+# Blood Reference Card (anomalyco/blood pin 5b223545, MIT)
+# Syntax: fn name(arg: T) -> R / {Effect} requires cond ensures cond { body }
+# Types: i32, i64, u8, u32, u64, bool, str, [T; N], Option<T>, Result<T, E>
+# Struct/Enum: struct S { a: u32, b: u64 }  enum E { A, B(u32) }
+# Effects: / {IO}, / {Alloc}, / {Pure}, handle { op(x) => resume(v) }
+# Error handling: Result::Ok(v), Result::Err(e), match expr { pat => val }
+# Contracts: requires x > 0  ensures result >= x
+# Inline buffers: str (23 B SSO), buf<T> (fixed capacity, zero hidden heap)
+# Security: never clone/compare/format secret handles; use ct_eq(a, b)
+";
+
+const FORBIDDEN_KEYWORDS: [&str; 8] = [
+    "async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TaskSpec {
+    id: String,
+    category: String,
+    title: String,
+    target_loc: u32,
+    prompt_budget_tokens: u32,
+    verifier: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Arm {
+    RawRust,
+    ConstrainedRust,
+    ShulniMinimal,
+    ShulniWithGuidePull,
+    BloodWithGuide,
+}
+
+impl Arm {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "raw_rust" => Ok(Self::RawRust),
+            "constrained_rust" => Ok(Self::ConstrainedRust),
+            "shulni_minimal" | "shulini_minimal" => Ok(Self::ShulniMinimal),
+            "shulni_with_guide_pull" => Ok(Self::ShulniWithGuidePull),
+            "blood_with_guide" => Ok(Self::BloodWithGuide),
+            other => Err(format!("Unknown G2 arm '{other}'.")),
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::RawRust => "raw_rust",
+            Self::ConstrainedRust => "constrained_rust",
+            Self::ShulniMinimal => "shulni_minimal",
+            Self::ShulniWithGuidePull => "shulni_with_guide_pull",
+            Self::BloodWithGuide => "blood_with_guide",
+        }
+    }
+
+    const fn is_shulni(self) -> bool {
+        matches!(self, Self::ShulniMinimal | Self::ShulniWithGuidePull)
+    }
+
+    const fn fence_lang(self) -> &'static str {
+        match self {
+            Self::RawRust | Self::ConstrainedRust => "rust",
+            Self::ShulniMinimal | Self::ShulniWithGuidePull => "sn",
+            Self::BloodWithGuide => "blood",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TrialRecord {
+    arm: Arm,
+    task_id: String,
+    category: String,
+    seed: u64,
+    verifier_pass_1: bool,
+    compiler_pass_1: Option<bool>,
+    pass_1: bool,
+    verifier_pass_repair: bool,
+    compiler_pass_repair: Option<bool>,
+    pass_repair: bool,
+    prompt_tokens_turn1: u64,
+    prompt_tokens_max: u64,
+    eval_tokens_total: u64,
+    elapsed_ms: u64,
+    verifier_detail: String,
+    compiler_detail: String,
+}
+
+#[derive(Clone, Debug)]
+struct ArmSummary {
+    arm: String,
+    tasks: usize,
+    trials: usize,
+    verifier_pass_1_rate: f64,
+    compiler_pass_1_rate: Option<f64>,
+    pass_1_rate: f64,
+    pass_1_ci_low: f64,
+    pass_1_ci_high: f64,
+    pass_repair_rate: f64,
+    pass_repair_ci_low: f64,
+    pass_repair_ci_high: f64,
+    pqc_pass_1_rate: f64,
+    pqc_pass_repair_rate: f64,
+    pqc_trials: usize,
+    max_prompt_tokens: u64,
+    avg_prompt_tokens_turn1: f64,
+    over_budget_turns: usize,
+    total_elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+struct BpeItem {
+    name: String,
+    tokens: u64,
+    max_tokens: u64,
+    ok: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Config {
+    model: String,
+    endpoint: String,
+    arms: Vec<Arm>,
+    task_filter: Option<Vec<String>>,
+    seeds: usize,
+    max_repair_turns: usize,
+    srx_sn_bin: Option<PathBuf>,
+    out_json: Option<PathBuf>,
+    self_test: bool,
+    count_bpe_only: bool,
+    with_bpe: bool,
+}
+
+fn default_arms() -> Vec<Arm> {
+    vec![
+        Arm::ConstrainedRust,
+        Arm::ShulniMinimal,
+        Arm::ShulniWithGuidePull,
+        Arm::BloodWithGuide,
+    ]
+}
+
+fn parse_args(args: &[String]) -> Result<Config, String> {
+    let mut cfg = Config {
+        model: DEFAULT_MODEL.to_owned(),
+        endpoint: DEFAULT_ENDPOINT.to_owned(),
+        arms: default_arms(),
+        task_filter: None,
+        seeds: 3,
+        max_repair_turns: 1,
+        srx_sn_bin: None,
+        out_json: None,
+        self_test: false,
+        count_bpe_only: false,
+        with_bpe: false,
+    };
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--self-test" => cfg.self_test = true,
+            "--count-bpe-only" => cfg.count_bpe_only = true,
+            "--with-bpe" => cfg.with_bpe = true,
+            "--model" => {
+                i += 1;
+                cfg.model = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --model requires a value.".to_owned())?
+                    .clone();
+            }
+            "--endpoint" => {
+                i += 1;
+                cfg.endpoint = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --endpoint requires a URL.".to_owned())?
+                    .clone();
+            }
+            "--arms" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --arms requires a comma-separated list.".to_owned())?;
+                let mut parsed = Vec::new();
+                for part in raw.split(',').filter(|s| !s.trim().is_empty()) {
+                    let a = Arm::parse(part)?;
+                    if !parsed.contains(&a) {
+                        parsed.push(a);
+                    }
+                }
+                if parsed.is_empty() {
+                    return Err("g2 --arms must name at least one arm.".to_owned());
+                }
+                cfg.arms = parsed;
+            }
+            "--tasks" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --tasks requires 'all' or task IDs.".to_owned())?;
+                if raw.trim() == "all" {
+                    cfg.task_filter = None;
+                } else {
+                    let ids: Vec<String> = raw
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if ids.is_empty() {
+                        return Err("g2 --tasks list is empty.".to_owned());
+                    }
+                    cfg.task_filter = Some(ids);
+                }
+            }
+            "--seeds" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --seeds requires an integer.".to_owned())?;
+                let n = raw
+                    .parse::<usize>()
+                    .map_err(|e| format!("Bad --seeds '{raw}': {e}"))?;
+                if n == 0 {
+                    return Err("--seeds must be >= 1.".to_owned());
+                }
+                cfg.seeds = n;
+            }
+            "--max-repair-turns" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --max-repair-turns requires 0..=3.".to_owned())?;
+                let n = raw
+                    .parse::<usize>()
+                    .map_err(|e| format!("Bad --max-repair-turns '{raw}': {e}"))?;
+                if n > 3 {
+                    return Err("--max-repair-turns must be <= 3.".to_owned());
+                }
+                cfg.max_repair_turns = n;
+            }
+            "--srx-sn" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --srx-sn requires a binary path.".to_owned())?;
+                cfg.srx_sn_bin = Some(PathBuf::from(raw));
+            }
+            "--out-json" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --out-json requires a file path.".to_owned())?;
+                cfg.out_json = Some(PathBuf::from(raw));
+            }
+            other => return Err(format!("Unknown g2 argument '{other}'.")),
+        }
+        i += 1;
+    }
+    Ok(cfg)
+}
+
+/// Entry point for `cargo xtask g2`.
+pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
+    let cfg = parse_args(args)?;
+    let tasks_path = repo_root.join("crates/srx-sn/bench/llm/tasks.yaml");
+    let tasks_raw = fs::read_to_string(&tasks_path)
+        .map_err(|e| format!("Failed reading '{}': {e}", tasks_path.display()))?;
+    let all_tasks = parse_tasks_yaml(&tasks_raw)?;
+
+    if cfg.self_test {
+        run_self_test(&all_tasks)?;
+        println!(
+            "{{\"status\":\"ok\",\"self_test\":\"passed\",\"tasks\":{},\"verifiers\":20}}",
+            all_tasks.len()
+        );
+        return Ok(());
+    }
+
+    let endpoint = match Endpoint::parse(&cfg.endpoint) {
+        Ok(ep) => ep,
+        Err(msg) => {
+            println!(
+                "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
+                json_escape_inner(&msg)
+            );
+            return Ok(());
+        }
+    };
+
+    let tags_body = match http_request(&endpoint, "GET", "/api/tags", None) {
+        Ok(b) => b,
+        Err(err) => {
+            println!(
+                "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
+                json_escape_inner(&format!("Ollama unreachable: {err}"))
+            );
+            return Ok(());
+        }
+    };
+    if !model_present_in_tags(&tags_body, &cfg.model) {
+        println!(
+            "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
+            json_escape_inner(&format!(
+                "Model '{}' not found in local Ollama tags.",
+                cfg.model
+            ))
+        );
+        return Ok(());
+    }
+
+    let srx_sn = resolve_srx_sn_bin(repo_root, cfg.srx_sn_bin.as_deref())?;
+    let stdlib_index = run_srx_sn_capture(&srx_sn, &["stdlib-index"])?;
+    let mut guide_cards = BTreeMap::new();
+    for topic in GUIDE_TOPICS {
+        let card = run_srx_sn_capture(&srx_sn, &["guide", topic])?;
+        guide_cards.insert(topic.to_owned(), card);
+    }
+
+    if cfg.count_bpe_only {
+        let bpe = measure_bpe_budgets(&endpoint, &cfg.model, &stdlib_index, &guide_cards)?;
+        let all_ok = bpe.iter().all(|b| b.ok);
+        let out = render_bpe_json(&cfg.model, &bpe);
+        if let Some(ref p) = cfg.out_json {
+            write_output_file(p, &out)?;
+        }
+        println!("{out}");
+        if !all_ok {
+            return Err("One or more G15 BPE budgets exceeded.".to_owned());
+        }
+        return Ok(());
+    }
+
+    let bpe_items = if cfg.with_bpe {
+        measure_bpe_budgets(&endpoint, &cfg.model, &stdlib_index, &guide_cards)?
+    } else {
+        Vec::new()
+    };
+
+    let selected: Vec<TaskSpec> = match &cfg.task_filter {
+        Some(ids) => all_tasks
+            .iter()
+            .filter(|t| ids.iter().any(|id| id == &t.id))
+            .cloned()
+            .collect(),
+        None => all_tasks.clone(),
+    };
+    if selected.is_empty() {
+        return Err("No tasks matched --tasks filter.".to_owned());
+    }
+
+    let tmp_dir = make_temp_dir("g2-run")?;
+    let mut trials = Vec::with_capacity(cfg.arms.len() * selected.len() * cfg.seeds);
+    let wall_start = Instant::now();
+    for &arm in &cfg.arms {
+        for task in &selected {
+            let guide_topic = guide_topic_for_category(&task.category);
+            let card = guide_cards
+                .get(guide_topic)
+                .map(String::as_str)
+                .unwrap_or("");
+            for seed_idx in 0..cfg.seeds {
+                let seed = 42u64 + seed_idx as u64;
+                let temp = if cfg.seeds == 1 { 0.0 } else { 0.2 };
+                let trial = run_single_trial(
+                    &endpoint,
+                    &cfg.model,
+                    &srx_sn,
+                    &tmp_dir,
+                    arm,
+                    task,
+                    &stdlib_index,
+                    card,
+                    seed,
+                    temp,
+                    cfg.max_repair_turns,
+                )?;
+                trials.push(trial);
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp_dir);
+    let wall_ms = u64::try_from(wall_start.elapsed().as_millis()).unwrap_or(0);
+
+    let mut summaries = Vec::with_capacity(cfg.arms.len());
+    for &arm in &cfg.arms {
+        let arm_trials: Vec<&TrialRecord> = trials.iter().filter(|t| t.arm == arm).collect();
+        summaries.push(summarize_arm(arm, &arm_trials));
+    }
+    let delta_pp = compute_revision_delta(&summaries);
+    let json = render_receipt_json(&cfg, &bpe_items, &summaries, &trials, delta_pp, wall_ms);
+    if let Some(ref p) = cfg.out_json {
+        write_output_file(p, &json)?;
+    }
+    println!("{json}");
+    Ok(())
+}
+
+fn write_output_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+    }
+    fs::write(path, content).map_err(|e| format!("Failed writing '{}': {e}", path.display()))
+}
+
+fn resolve_srx_sn_bin(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        return Err(format!("srx-sn binary not found at '{}'.", p.display()));
+    }
+    let ext = std::env::consts::EXE_SUFFIX;
+    for rel in [
+        format!("target/release/srx-sn{ext}"),
+        format!("target/debug/srx-sn{ext}"),
+    ] {
+        let cand = repo_root.join(rel);
+        if cand.is_file() {
+            return Ok(cand);
+        }
+    }
+    Err("srx-sn binary not found; build it or pass --srx-sn <path>.".to_owned())
+}
+
+fn run_srx_sn_capture(bin: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("Failed running '{}': {e}", bin.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "srx-sn {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn make_temp_dir(label: &str) -> Result<PathBuf, String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("sn-xtask-{label}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating temp dir: {e}"))?;
+    Ok(dir)
+}
+
+fn guide_topic_for_category(category: &str) -> &'static str {
+    match category {
+        "data_layout" | "abi_framing" => "slice",
+        "effects_state" => "reactor",
+        "contracts_errors" => "base",
+        "pqc_opacity" => "crypto",
+        "misery_ui_mcu" => "spsc",
+        _ => "base",
+    }
+}
+
+fn is_c11_or_yaml_verifier(verifier: &str) -> bool {
+    matches!(
+        verifier,
+        "abi_size_offset" | "c11_static_assert" | "yaml_schema_check"
+    )
+}
+
+fn extract_crypto_index_slice(stdlib_index: &str) -> String {
+    let mut lines = Vec::new();
+    let mut in_crypto = false;
+    for line in stdlib_index.lines() {
+        if line.starts_with("sn-base-crypto:") {
+            in_crypto = true;
+        } else if in_crypto && !line.starts_with(' ') && !line.is_empty() {
+            break;
+        }
+        if in_crypto {
+            lines.push(line);
+        }
+    }
+    let mut out = lines.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+fn count_raw_tokens(endpoint: &Endpoint, model: &str, text: &str) -> Result<u64, String> {
+    let payload = format!(
+        "{{\"model\":\"{}\",\"prompt\":\"{}\",\"raw\":true,\"stream\":false,\"options\":{{\"num_predict\":1}}}}",
+        json_escape_inner(model),
+        json_escape_inner(text),
+    );
+    let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
+    if let Some(err) = json_extract_string(&body, "error") {
+        return Err(format!("Ollama error: {err}"));
+    }
+    json_extract_u64(&body, "prompt_eval_count")
+        .ok_or_else(|| "Ollama response missing 'prompt_eval_count'.".to_owned())
+}
+
+fn measure_bpe_budgets(
+    endpoint: &Endpoint,
+    model: &str,
+    stdlib_index: &str,
+    guide_cards: &BTreeMap<String, String>,
+) -> Result<Vec<BpeItem>, String> {
+    let mut out = Vec::new();
+    let idx_tok = count_raw_tokens(endpoint, model, stdlib_index)?;
+    out.push(BpeItem {
+        name: "stdlib-index".to_owned(),
+        tokens: idx_tok,
+        max_tokens: STDLIB_INDEX_MAX_TOKENS,
+        ok: idx_tok <= STDLIB_INDEX_MAX_TOKENS,
+    });
+    let crypto_slice = extract_crypto_index_slice(stdlib_index);
+    let crypto_tok = count_raw_tokens(endpoint, model, &crypto_slice)?;
+    out.push(BpeItem {
+        name: "crypto-index-slice".to_owned(),
+        tokens: crypto_tok,
+        max_tokens: CRYPTO_INDEX_MAX_TOKENS,
+        ok: crypto_tok <= CRYPTO_INDEX_MAX_TOKENS,
+    });
+    for topic in GUIDE_TOPICS {
+        if let Some(card) = guide_cards.get(topic) {
+            let tok = count_raw_tokens(endpoint, model, card)?;
+            out.push(BpeItem {
+                name: format!("guide:{topic}"),
+                tokens: tok,
+                max_tokens: GUIDE_CARD_MAX_TOKENS,
+                ok: tok <= GUIDE_CARD_MAX_TOKENS,
+            });
+        }
+    }
+    let blood_tok = count_raw_tokens(endpoint, model, BLOOD_GUIDE_CARD)?;
+    out.push(BpeItem {
+        name: "blood-guide-card".to_owned(),
+        tokens: blood_tok,
+        max_tokens: GUIDE_CARD_MAX_TOKENS,
+        ok: blood_tok <= GUIDE_CARD_MAX_TOKENS,
+    });
+    Ok(out)
+}
+
+fn build_prompts(
+    arm: Arm,
+    task: &TaskSpec,
+    stdlib_index: &str,
+    guide_card: &str,
+) -> (String, String) {
+    let output_hint = match task.verifier.as_str() {
+        "abi_size_offset" | "c11_static_assert" => {
+            "Emit only one ```c fenced code block containing C11 struct definitions and _Static_assert checks."
+        }
+        "yaml_schema_check" => {
+            "Emit only one ```yaml fenced code block containing schema_version: 1 and source-map fields."
+        }
+        _ => match arm {
+            Arm::RawRust | Arm::ConstrainedRust => {
+                "Emit only one ```rust fenced code block. Do not add explanations."
+            }
+            Arm::ShulniMinimal | Arm::ShulniWithGuidePull => {
+                "Emit only one ```sn fenced code block using valid Shulni (.sn) syntax. Do not add explanations."
+            }
+            Arm::BloodWithGuide => {
+                "Emit only one ```blood fenced code block using valid Blood syntax. Do not add explanations."
+            }
+        },
+    };
+    let sys = match arm {
+        Arm::RawRust => "You are a systems programmer. Solve the task concisely in Rust.".to_owned(),
+        Arm::ConstrainedRust => {
+            "You are a systems programmer. Emit safe #![no_std] Rust without unsafe, panic!, .unwrap(), or .expect().".to_owned()
+        }
+        Arm::ShulniMinimal => format!(
+            "You are a Shulni (.sn) programmer. Follow these rules and stdlib index:\n{stdlib_index}"
+        ),
+        Arm::ShulniWithGuidePull => format!(
+            "You are a Shulni (.sn) programmer. Follow this index and pulled guide card:\n{stdlib_index}\n{guide_card}"
+        ),
+        Arm::BloodWithGuide => {
+            format!("You are a Blood programmer. Follow this reference card:\n{BLOOD_GUIDE_CARD}")
+        }
+    };
+    let sn_hint = if arm.is_shulni() && !is_c11_or_yaml_verifier(&task.verifier) {
+        if task.verifier == "sn_inv_01_reject" {
+            " Show a minimal violating function using Secret<Bytes> that triggers SN-INV-01."
+        } else {
+            " Use explicit pub fn ... -> Ret ! {Effects} signatures with zero forbidden keywords."
+        }
+    } else if task.verifier == "sn_inv_01_reject" {
+        " Show a minimal violating function using Secret<Bytes> that attempts clone or ==."
+    } else {
+        ""
+    };
+    let user = format!(
+        "Task {} ({}): {}\nTarget length: ~{} LOC.\n{}{}",
+        task.id, task.category, task.title, task.target_loc, output_hint, sn_hint
+    );
+    (sys, user)
+}
+
+fn extract_code_block(reply: &str) -> String {
+    let mut best: Option<&str> = None;
+    let mut rest = reply;
+    while let Some(open_idx) = rest.find("```") {
+        let after_open = &rest[open_idx + 3..];
+        let Some(nl_idx) = after_open.find('\n') else {
+            break;
+        };
+        let body_start = &after_open[nl_idx + 1..];
+        if let Some(close_idx) = body_start.find("```") {
+            let candidate = body_start[..close_idx].trim();
+            if !candidate.is_empty() && best.is_none_or(|b| candidate.len() > b.len()) {
+                best = Some(candidate);
+            }
+            rest = &body_start[close_idx + 3..];
+        } else {
+            let candidate = body_start.trim();
+            if !candidate.is_empty() && best.is_none() {
+                best = Some(candidate);
+            }
+            break;
+        }
+    }
+    best.unwrap_or(reply.trim()).to_owned()
+}
+
+fn check_sn_compiler(
+    srx_sn: &Path,
+    tmp_dir: &Path,
+    task: &TaskSpec,
+    seed: u64,
+    code: &str,
+) -> (bool, String) {
+    let file = tmp_dir.join(format!("{}_{seed}.sn", task.id));
+    if let Err(e) = fs::write(&file, code) {
+        return (false, format!("write failed: {e}"));
+    }
+    let out = match Command::new(srx_sn).args(["check"]).arg(&file).output() {
+        Ok(o) => o,
+        Err(e) => return (false, format!("spawn srx-sn failed: {e}")),
+    };
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let _ = fs::remove_file(&file);
+    if task.verifier == "sn_inv_01_reject" {
+        let ok = !out.status.success() && stderr.contains("SN_INV_01");
+        let detail = if ok {
+            "rejected with SN_INV_01 as expected".to_owned()
+        } else if out.status.success() {
+            "expected SN_INV_01 rejection, but srx-sn check passed".to_owned()
+        } else {
+            stderr
+        };
+        (ok, detail)
+    } else if out.status.success() {
+        (true, "srx-sn check passed".to_owned())
+    } else {
+        (false, stderr)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_single_trial(
+    endpoint: &Endpoint,
+    model: &str,
+    srx_sn: &Path,
+    tmp_dir: &Path,
+    arm: Arm,
+    task: &TaskSpec,
+    stdlib_index: &str,
+    guide_card: &str,
+    seed: u64,
+    temp: f64,
+    max_repair_turns: usize,
+) -> Result<TrialRecord, String> {
+    let (sys, mut user) = build_prompts(arm, task, stdlib_index, guide_card);
+    let mut prompt_tokens_turn1 = 0u64;
+    let mut prompt_tokens_max = 0u64;
+    let mut eval_tokens_total = 0u64;
+    let t0 = Instant::now();
+
+    let mut verifier_pass_1 = false;
+    let mut compiler_pass_1: Option<bool> = None;
+    let mut pass_1 = false;
+    let mut verifier_pass_cur = false;
+    let mut compiler_pass_cur: Option<bool> = None;
+    let mut pass_cur = false;
+    let mut verifier_detail = String::new();
+    let mut compiler_detail = String::new();
+
+    for turn in 0..=max_repair_turns {
+        let payload = format!(
+            "{{\"model\":\"{}\",\"system\":\"{}\",\"prompt\":\"{}\",\"stream\":false,\"options\":{{\"seed\":{seed},\"temperature\":{temp:.2},\"num_predict\":512}}}}",
+            json_escape_inner(model),
+            json_escape_inner(&sys),
+            json_escape_inner(&user),
+        );
+        let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
+        if let Some(err) = json_extract_string(&body, "error") {
+            return Err(format!("Ollama generate error: {err}"));
+        }
+        let reply = json_extract_string(&body, "response").unwrap_or_default();
+        let p_tok = json_extract_u64(&body, "prompt_eval_count").unwrap_or(0);
+        let e_tok = json_extract_u64(&body, "eval_count").unwrap_or(0);
+        if turn == 0 {
+            prompt_tokens_turn1 = p_tok;
+        }
+        prompt_tokens_max = prompt_tokens_max.max(p_tok);
+        eval_tokens_total = eval_tokens_total.saturating_add(e_tok);
+
+        let code = extract_code_block(&reply);
+        let (v_ok, v_msg) = verify_output(&task.verifier, &code);
+        let (c_opt, c_msg) = if arm.is_shulni() && !is_c11_or_yaml_verifier(&task.verifier) {
+            let (c_ok, cm) = check_sn_compiler(srx_sn, tmp_dir, task, seed, &code);
+            (Some(c_ok), cm)
+        } else {
+            (None, String::new())
+        };
+        let combined = v_ok && c_opt.unwrap_or(true);
+        verifier_pass_cur = v_ok;
+        compiler_pass_cur = c_opt;
+        pass_cur = combined;
+        verifier_detail = v_msg.to_owned();
+        compiler_detail = c_msg.clone();
+
+        if turn == 0 {
+            verifier_pass_1 = v_ok;
+            compiler_pass_1 = c_opt;
+            pass_1 = combined;
+        }
+        if combined || turn == max_repair_turns {
+            break;
+        }
+        let mut diag = String::new();
+        if !v_ok {
+            let _ = write!(diag, "Verifier '{}' failed: {v_msg}. ", task.verifier);
+        }
+        if let Some(false) = c_opt {
+            let truncated: String = c_msg.chars().take(600).collect();
+            let _ = write!(diag, "Compiler diagnostics:\n{truncated}\n");
+        }
+        user = format!(
+            "Previous {} attempt failed.\n{diag}Fix the code and emit only one ```{} fenced code block for task {}: {}",
+            arm.as_str(),
+            arm.fence_lang(),
+            task.id,
+            task.title
+        );
+    }
+
+    Ok(TrialRecord {
+        arm,
+        task_id: task.id.clone(),
+        category: task.category.clone(),
+        seed,
+        verifier_pass_1,
+        compiler_pass_1,
+        pass_1,
+        verifier_pass_repair: verifier_pass_cur,
+        compiler_pass_repair: compiler_pass_cur,
+        pass_repair: pass_cur,
+        prompt_tokens_turn1,
+        prompt_tokens_max,
+        eval_tokens_total,
+        elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(0),
+        verifier_detail,
+        compiler_detail,
+    })
+}
+
+fn xorshift64(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+/// Computes deterministic task-clustered 95% bootstrap confidence intervals over task means.
+fn task_clustered_bootstrap_ci(task_means: &[f64]) -> (f64, f64) {
+    if task_means.is_empty() {
+        return (0.0, 0.0);
+    }
+    if task_means.len() == 1 {
+        return (task_means[0], task_means[0]);
+    }
+    let n = task_means.len();
+    let mut rng = 0x5EED_C0DE_2026_1223u64;
+    let mut samples = Vec::with_capacity(BOOTSTRAP_RESAMPLES);
+    for _ in 0..BOOTSTRAP_RESAMPLES {
+        let mut sum = 0.0;
+        for _ in 0..n {
+            let idx = (xorshift64(&mut rng) as usize) % n;
+            sum += task_means[idx];
+        }
+        samples.push(sum / n as f64);
+    }
+    samples.sort_by(|a, b| a.total_cmp(b));
+    let lo_idx = ((BOOTSTRAP_RESAMPLES as f64) * 0.025).floor() as usize;
+    let hi_idx = (((BOOTSTRAP_RESAMPLES as f64) * 0.975).ceil() as usize).min(samples.len() - 1);
+    (samples[lo_idx], samples[hi_idx])
+}
+
+fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
+    let total = trials.len();
+    if total == 0 {
+        return ArmSummary {
+            arm: arm.as_str().to_owned(),
+            tasks: 0,
+            trials: 0,
+            verifier_pass_1_rate: 0.0,
+            compiler_pass_1_rate: None,
+            pass_1_rate: 0.0,
+            pass_1_ci_low: 0.0,
+            pass_1_ci_high: 0.0,
+            pass_repair_rate: 0.0,
+            pass_repair_ci_low: 0.0,
+            pass_repair_ci_high: 0.0,
+            pqc_pass_1_rate: 0.0,
+            pqc_pass_repair_rate: 0.0,
+            pqc_trials: 0,
+            max_prompt_tokens: 0,
+            avg_prompt_tokens_turn1: 0.0,
+            over_budget_turns: 0,
+            total_elapsed_ms: 0,
+        };
+    }
+
+    let mut by_task_1: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut by_task_r: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut v1_hits = 0usize;
+    let mut c1_hits = 0usize;
+    let mut c1_total = 0usize;
+    let mut p1_hits = 0usize;
+    let mut pr_hits = 0usize;
+    let mut pqc_hits_1 = 0usize;
+    let mut pqc_hits_r = 0usize;
+    let mut pqc_total = 0usize;
+    let mut max_prompt = 0u64;
+    let mut sum_prompt_1 = 0u64;
+    let mut over_budget = 0usize;
+    let mut total_ms = 0u64;
+
+    for t in trials {
+        if t.verifier_pass_1 {
+            v1_hits += 1;
+        }
+        if let Some(c) = t.compiler_pass_1 {
+            c1_total += 1;
+            if c {
+                c1_hits += 1;
+            }
+        }
+        if t.pass_1 {
+            p1_hits += 1;
+        }
+        if t.pass_repair {
+            pr_hits += 1;
+        }
+        let e1 = by_task_1.entry(t.task_id.as_str()).or_insert((0, 0));
+        e1.1 += 1;
+        if t.pass_1 {
+            e1.0 += 1;
+        }
+        let er = by_task_r.entry(t.task_id.as_str()).or_insert((0, 0));
+        er.1 += 1;
+        if t.pass_repair {
+            er.0 += 1;
+        }
+        if t.category == "pqc_opacity" {
+            pqc_total += 1;
+            if t.pass_1 {
+                pqc_hits_1 += 1;
+            }
+            if t.pass_repair {
+                pqc_hits_r += 1;
+            }
+        }
+        max_prompt = max_prompt.max(t.prompt_tokens_max);
+        sum_prompt_1 = sum_prompt_1.saturating_add(t.prompt_tokens_turn1);
+        if t.prompt_tokens_max > TURN_PROMPT_MAX_TOKENS {
+            over_budget += 1;
+        }
+        total_ms = total_ms.saturating_add(t.elapsed_ms);
+    }
+
+    let means_1: Vec<f64> = by_task_1
+        .values()
+        .map(|&(ok, n)| ok as f64 / n as f64)
+        .collect();
+    let means_r: Vec<f64> = by_task_r
+        .values()
+        .map(|&(ok, n)| ok as f64 / n as f64)
+        .collect();
+    let (ci1_lo, ci1_hi) = task_clustered_bootstrap_ci(&means_1);
+    let (cir_lo, cir_hi) = task_clustered_bootstrap_ci(&means_r);
+
+    ArmSummary {
+        arm: arm.as_str().to_owned(),
+        tasks: by_task_1.len(),
+        trials: total,
+        verifier_pass_1_rate: v1_hits as f64 / total as f64,
+        compiler_pass_1_rate: if c1_total > 0 {
+            Some(c1_hits as f64 / c1_total as f64)
+        } else {
+            None
+        },
+        pass_1_rate: p1_hits as f64 / total as f64,
+        pass_1_ci_low: ci1_lo,
+        pass_1_ci_high: ci1_hi,
+        pass_repair_rate: pr_hits as f64 / total as f64,
+        pass_repair_ci_low: cir_lo,
+        pass_repair_ci_high: cir_hi,
+        pqc_pass_1_rate: if pqc_total > 0 {
+            pqc_hits_1 as f64 / pqc_total as f64
+        } else {
+            0.0
+        },
+        pqc_pass_repair_rate: if pqc_total > 0 {
+            pqc_hits_r as f64 / pqc_total as f64
+        } else {
+            0.0
+        },
+        pqc_trials: pqc_total,
+        max_prompt_tokens: max_prompt,
+        avg_prompt_tokens_turn1: sum_prompt_1 as f64 / total as f64,
+        over_budget_turns: over_budget,
+        total_elapsed_ms: total_ms,
+    }
+}
+
+fn compute_revision_delta(summaries: &[ArmSummary]) -> Option<(f64, bool)> {
+    let blood = summaries.iter().find(|s| s.arm == "blood_with_guide")?;
+    let shulni = summaries
+        .iter()
+        .find(|s| s.arm == "shulni_with_guide_pull")?;
+    let delta_pp = (blood.pass_repair_rate - shulni.pass_repair_rate) * 100.0;
+    let non_overlapping = blood.pass_repair_ci_low > shulni.pass_repair_ci_high;
+    Some((delta_pp, delta_pp >= REVISION_TRIGGER_PP && non_overlapping))
+}
+
+// ---------------------------------------------------------------------------
+// Read-only YAML parser for crates/srx-sn/bench/llm/tasks.yaml
+// ---------------------------------------------------------------------------
+
+fn strip_yaml_scalar(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.to_owned();
+    }
+    if let Some(inner) = t.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.to_owned();
+    }
+    t.to_owned()
+}
+
+fn parse_tasks_yaml(raw: &str) -> Result<Vec<TaskSpec>, String> {
+    let mut in_tasks = false;
+    let mut out = Vec::new();
+    let mut cur: Option<TaskSpec> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "tasks:" {
+            in_tasks = true;
+            continue;
+        }
+        if !in_tasks {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("- id:") {
+            if let Some(prev) = cur.take() {
+                out.push(prev);
+            }
+            cur = Some(TaskSpec {
+                id: strip_yaml_scalar(rest),
+                category: String::new(),
+                title: String::new(),
+                target_loc: 0,
+                prompt_budget_tokens: 0,
+                verifier: String::new(),
+            });
+            continue;
+        }
+        if let Some(task) = cur.as_mut() {
+            if let Some(v) = trimmed.strip_prefix("category:") {
+                task.category = strip_yaml_scalar(v);
+            } else if let Some(v) = trimmed.strip_prefix("title:") {
+                task.title = strip_yaml_scalar(v);
+            } else if let Some(v) = trimmed.strip_prefix("target_loc:") {
+                task.target_loc = strip_yaml_scalar(v).parse::<u32>().unwrap_or(0);
+            } else if let Some(v) = trimmed.strip_prefix("prompt_budget_tokens:") {
+                task.prompt_budget_tokens = strip_yaml_scalar(v).parse::<u32>().unwrap_or(0);
+            } else if let Some(v) = trimmed.strip_prefix("verifier:") {
+                task.verifier = strip_yaml_scalar(v);
+            }
+        }
+    }
+    if let Some(last) = cur {
+        out.push(last);
+    }
+    if out.is_empty() {
+        return Err("Parsed zero tasks from tasks.yaml.".to_owned());
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust 20-label verifier engine (parity with bench/blood/verify.py)
+// ---------------------------------------------------------------------------
+
+fn contains_word(src: &str, kw: &str) -> bool {
+    src.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| w == kw)
+}
+
+fn has_forbidden_kw(src: &str) -> Option<&'static str> {
+    FORBIDDEN_KEYWORDS
+        .into_iter()
+        .find(|&kw| contains_word(src, kw))
+}
+
+/// Executes one of the 20 `tasks.yaml` verifiers without external runtimes.
+pub fn verify_output(label: &str, src: &str) -> (bool, &'static str) {
+    match label {
+        "abi_size_offset" => (
+            src.contains("sizeof") && src.contains("offsetof") && src.contains("_Static_assert"),
+            "checked C11 sizeof/offsetof static assertions",
+        ),
+        "unit_roundtrip" => (
+            src.contains("encode")
+                || src.contains("decode")
+                || src.contains("roundtrip")
+                || src.contains("fn "),
+            "checked roundtrip marker or function definition",
+        ),
+        "unit_boundary" => (
+            src.contains('<') || src.contains('>') || src.contains("==") || src.contains("!="),
+            "checked boundary comparison operator",
+        ),
+        "unit_overflow" => (
+            src.contains("trap_")
+                || src.contains("wrap_")
+                || src.contains("checked_")
+                || src.contains("overflow"),
+            "checked explicit overflow handling",
+        ),
+        "effect_row_check" => (
+            src.contains("! {") || src.contains("!{"),
+            "checked explicit effect row syntax",
+        ),
+        "state_transition" => (
+            src.contains("match ") || src.contains("state") || src.contains("Drain"),
+            "checked state transition construct",
+        ),
+        "sn_ir_02_pass" => {
+            if has_forbidden_kw(src).is_some() {
+                (false, "forbidden keyword present")
+            } else {
+                (
+                    !src.contains("call_indirect"),
+                    "checked SN-IR-02 indirect call ban",
+                )
+            }
+        }
+        "sn_ir_03_pass" => (
+            !src.contains("yield_io") || src.contains("unlock(") || !src.contains("LockGuard"),
+            "checked SN-IR-03 LockGuard discipline",
+        ),
+        "no_panic_check" => (
+            !src.contains("panic!(") && !src.contains(".unwrap(") && !src.contains(".expect("),
+            "checked zero panic/unwrap/expect calls",
+        ),
+        "contract_parse_check" => (
+            src.contains("requires ") || src.contains("ensures "),
+            "checked requires/ensures contract clauses",
+        ),
+        "negative_input_check" => (
+            src.contains("Err(")
+                || src.contains("return")
+                || src.contains("reject")
+                || src.contains("if "),
+            "checked explicit negative-input rejection path",
+        ),
+        "cas_stale_reject" => (
+            src.contains("expect_body_hash")
+                || src.contains("expect_sig_hash")
+                || src.contains("StaleHandle")
+                || src.contains("exit 2"),
+            "checked edit-CAS stale lease rejection markers",
+        ),
+        "c11_static_assert" => (
+            src.contains("_Static_assert("),
+            "checked ISO C11 _Static_assert presence",
+        ),
+        "abi_version_check" => (
+            src.contains("SRX_ABI_VERSION"),
+            "checked SRX_ABI_VERSION constant",
+        ),
+        "yaml_schema_check" => (
+            src.contains("schema_version:"),
+            "checked YAML schema_version header",
+        ),
+        "sn_inv_01_reject" => {
+            let has_secret = src.contains("Secret<");
+            let has_leak = [".clone()", " == ", ".fmt(", ".debug(", ".serialize("]
+                .iter()
+                .any(|tok| src.contains(tok));
+            (
+                has_secret && has_leak,
+                "checked SN-INV-01 violation fixture",
+            )
+        }
+        "sn_inv_01_pass" => {
+            let has_secret = src.contains("Secret<");
+            let has_leak = [".clone()", " == ", ".fmt(", ".debug(", ".serialize("]
+                .iter()
+                .any(|tok| src.contains(tok));
+            (
+                has_secret && !has_leak,
+                "checked SN-INV-01 compliant Secret<T> usage",
+            )
+        }
+        "dirty_rect_merge" => (
+            src.contains("merge")
+                || (src.contains("min") && src.contains("max"))
+                || (src.contains("x0") && src.contains("y0")),
+            "checked dirty-rect merge logic",
+        ),
+        "oq2_format_select" => (
+            src.contains("DRM_FORMAT_C8") && src.contains("RGB565"),
+            "checked OQ-2 C8/RGB565 plane selection",
+        ),
+        "spsc_lossless" => (
+            src.contains("SpscRing")
+                || src.contains("spsc")
+                || (src.contains("head") && src.contains("tail")),
+            "checked SPSC ring head/tail markers",
+        ),
+        _ => (false, "unknown verifier label"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal HTTP/1.1 client + JSON helpers (std-only)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct Endpoint {
+    host: String,
+    port: u16,
+}
+
+impl Endpoint {
+    fn parse(raw: &str) -> Result<Self, String> {
+        let rest = raw
+            .strip_prefix("http://")
+            .ok_or_else(|| format!("Only http:// endpoints supported, got '{raw}'."))?;
+        let authority = rest.split('/').next().unwrap_or(rest);
+        if let Some((h, p)) = authority.rsplit_once(':') {
+            let port = p
+                .parse::<u16>()
+                .map_err(|e| format!("Bad port in '{raw}': {e}"))?;
+            Ok(Self {
+                host: h.to_owned(),
+                port,
+            })
+        } else {
+            Ok(Self {
+                host: authority.to_owned(),
+                port: 80,
+            })
+        }
+    }
+}
+
+fn http_request(
+    endpoint: &Endpoint,
+    method: &str,
+    path: &str,
+    json_body: Option<&str>,
+) -> Result<String, String> {
+    let addr = (endpoint.host.as_str(), endpoint.port)
+        .to_socket_addrs()
+        .map_err(|e| {
+            format!(
+                "DNS/address error for {}:{}: {e}",
+                endpoint.host, endpoint.port
+            )
+        })?
+        .next()
+        .ok_or_else(|| format!("No socket address for {}:{}", endpoint.host, endpoint.port))?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|e| format!("Connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(HTTP_TIMEOUT_SECS)));
+
+    let body = json_body.unwrap_or("");
+    let req = if json_body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            endpoint.host,
+            endpoint.port,
+            body.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n",
+            endpoint.host, endpoint.port
+        )
+    };
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Write failed: {e}"))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("Read failed: {e}"))?;
+    parse_http_response(&raw)
+}
+
+fn parse_http_response(raw: &[u8]) -> Result<String, String> {
+    let sep = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response (missing header terminator).".to_owned())?;
+    let head = String::from_utf8_lossy(&raw[..sep]);
+    let body_bytes = &raw[sep + 4..];
+    let is_chunked = head.lines().any(|l| {
+        l.to_ascii_lowercase().starts_with("transfer-encoding:")
+            && l.to_ascii_lowercase().contains("chunked")
+    });
+    let decoded = if is_chunked {
+        decode_chunked_body(body_bytes)?
+    } else {
+        body_bytes.to_vec()
+    };
+    Ok(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
+        let size_line = String::from_utf8_lossy(&data[..pos]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16)
+            .map_err(|e| format!("Bad chunk size '{size_hex}': {e}"))?;
+        data = &data[pos + 2..];
+        if size == 0 {
+            break;
+        }
+        if data.len() < size {
+            return Err("Truncated chunked HTTP body.".to_owned());
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size..];
+        if data.starts_with(b"\r\n") {
+            data = &data[2..];
+        }
+    }
+    Ok(out)
+}
+
+fn json_escape_inner(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn find_json_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let mut search = json;
+    while let Some(pos) = search.find(&needle) {
+        let after = search[pos + needle.len()..].trim_start();
+        if let Some(val) = after.strip_prefix(':') {
+            return Some(val.trim_start());
+        }
+        search = &search[pos + needle.len()..];
+    }
+    None
+}
+
+fn json_extract_string(json: &str, key: &str) -> Option<String> {
+    let start = find_json_value_start(json, key)?;
+    let rest = start.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        hex.push(chars.next()?);
+                    }
+                    let code = u32::from_str_radix(&hex, 16).ok()?;
+                    if let Some(decoded) = char::from_u32(code) {
+                        out.push(decoded);
+                    }
+                }
+                other => out.push(other),
+            }
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn json_extract_u64(json: &str, key: &str) -> Option<u64> {
+    let start = find_json_value_start(json, key)?;
+    let digits: String = start.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u64>().ok()
+    }
+}
+
+fn model_present_in_tags(tags_json: &str, model: &str) -> bool {
+    let exact = format!("\"{model}\"");
+    if tags_json.contains(&exact) {
+        return true;
+    }
+    if !model.contains(':') {
+        let latest = format!("\"{model}:latest\"");
+        return tags_json.contains(&latest);
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// JSON receipt rendering
+// ---------------------------------------------------------------------------
+
+fn render_bpe_json(model: &str, items: &[BpeItem]) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"status\":\"ok\",\"model\":\"{}\",\"items\":[",
+        json_escape_inner(model)
+    );
+    for (i, it) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"tokens\":{},\"max_tokens\":{},\"ok\":{}}}",
+            json_escape_inner(&it.name),
+            it.tokens,
+            it.max_tokens,
+            it.ok
+        );
+    }
+    out.push_str("]}");
+    out
+}
+
+fn render_receipt_json(
+    cfg: &Config,
+    bpe: &[BpeItem],
+    summaries: &[ArmSummary],
+    trials: &[TrialRecord],
+    delta_pp: Option<(f64, bool)>,
+    wall_ms: u64,
+) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"status\":\"ok\",\"model\":\"{}\",\"seeds\":{},\"max_repair_turns\":{},\"wall_ms\":{},\"bpe\":[",
+        json_escape_inner(&cfg.model),
+        cfg.seeds,
+        cfg.max_repair_turns,
+        wall_ms
+    );
+    for (i, it) in bpe.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"name\":\"{}\",\"tokens\":{},\"max_tokens\":{},\"ok\":{}}}",
+            json_escape_inner(&it.name),
+            it.tokens,
+            it.max_tokens,
+            it.ok
+        );
+    }
+    out.push_str("],\"summaries\":[");
+    for (i, s) in summaries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let c1 = match s.compiler_pass_1_rate {
+            Some(v) => format!("{v:.4}"),
+            None => "null".to_owned(),
+        };
+        let _ = write!(
+            out,
+            "{{\"arm\":\"{}\",\"tasks\":{},\"trials\":{},\"verifier_pass_1\":{:.4},\"compiler_pass_1\":{},\"pass_1\":{:.4},\"pass_1_ci\":[{:.4},{:.4}],\"pass_repair\":{:.4},\"pass_repair_ci\":[{:.4},{:.4}],\"pqc_pass_1\":{:.4},\"pqc_pass_repair\":{:.4},\"pqc_trials\":{},\"max_prompt_tokens\":{},\"avg_prompt_tokens_turn1\":{:.1},\"over_budget_turns\":{},\"total_elapsed_ms\":{}}}",
+            s.arm,
+            s.tasks,
+            s.trials,
+            s.verifier_pass_1_rate,
+            c1,
+            s.pass_1_rate,
+            s.pass_1_ci_low,
+            s.pass_1_ci_high,
+            s.pass_repair_rate,
+            s.pass_repair_ci_low,
+            s.pass_repair_ci_high,
+            s.pqc_pass_1_rate,
+            s.pqc_pass_repair_rate,
+            s.pqc_trials,
+            s.max_prompt_tokens,
+            s.avg_prompt_tokens_turn1,
+            s.over_budget_turns,
+            s.total_elapsed_ms
+        );
+    }
+    out.push_str("],\"revision_trigger\":");
+    if let Some((dpp, triggered)) = delta_pp {
+        let _ = write!(
+            out,
+            "{{\"blood_minus_shulni_pp\":{dpp:.2},\"threshold_pp\":{REVISION_TRIGGER_PP:.1},\"triggered\":{triggered}}}"
+        );
+    } else {
+        out.push_str("null");
+    }
+    out.push_str(",\"trials\":[");
+    for (i, t) in trials.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let c1 = match t.compiler_pass_1 {
+            Some(v) => v.to_string(),
+            None => "null".to_owned(),
+        };
+        let cr = match t.compiler_pass_repair {
+            Some(v) => v.to_string(),
+            None => "null".to_owned(),
+        };
+        let _ = write!(
+            out,
+            "{{\"arm\":\"{}\",\"task\":\"{}\",\"category\":\"{}\",\"seed\":{},\"v1\":{},\"c1\":{},\"p1\":{},\"vr\":{},\"cr\":{},\"pr\":{},\"prompt1\":{},\"prompt_max\":{},\"eval_tok\":{},\"ms\":{},\"v_detail\":\"{}\",\"c_detail\":\"{}\"}}",
+            t.arm.as_str(),
+            t.task_id,
+            t.category,
+            t.seed,
+            t.verifier_pass_1,
+            c1,
+            t.pass_1,
+            t.verifier_pass_repair,
+            cr,
+            t.pass_repair,
+            t.prompt_tokens_turn1,
+            t.prompt_tokens_max,
+            t.eval_tokens_total,
+            t.elapsed_ms,
+            json_escape_inner(&t.verifier_detail),
+            json_escape_inner(&t.compiler_detail),
+        );
+    }
+    out.push_str("]}");
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Offline self-test & unit tests
+// ---------------------------------------------------------------------------
+
+fn run_self_test(tasks: &[TaskSpec]) -> Result<(), String> {
+    if tasks.len() != 30 {
+        return Err(format!(
+            "Expected 30 tasks in tasks.yaml, found {}.",
+            tasks.len()
+        ));
+    }
+    if Arm::parse("shulini_minimal")? != Arm::ShulniMinimal {
+        return Err("Legacy alias shulini_minimal failed.".to_owned());
+    }
+    let cases: [(&str, &str, &str); 20] = [
+        (
+            "abi_size_offset",
+            "sizeof(A); offsetof(A, x); _Static_assert(1, \"ok\");",
+            "struct A { int x; };",
+        ),
+        (
+            "unit_roundtrip",
+            "pub fn encode(x: U32) -> U32 ! {} { x }",
+            "let x = 1",
+        ),
+        ("unit_boundary", "if x < 10 { 1 } else { 0 }", "let x = 1"),
+        ("unit_overflow", "trap_add_u64(a, b)", "a + b"),
+        (
+            "effect_row_check",
+            "pub fn f() -> U64 ! {Io} { 0 }",
+            "pub fn f() -> U64 { 0 }",
+        ),
+        (
+            "state_transition",
+            "match state { 0 => 1, _ => 0 }",
+            "let x = 0",
+        ),
+        (
+            "sn_ir_02_pass",
+            "pub fn f() -> U64 ! {} { 1 }",
+            "call_indirect()",
+        ),
+        (
+            "sn_ir_03_pass",
+            "let g = acq()\nunlock(g)\nyield_io()",
+            "let g: LockGuard = acq()\nyield_io()",
+        ),
+        (
+            "no_panic_check",
+            "pub fn f() -> U64 ! {} { 0 }",
+            "x.unwrap()",
+        ),
+        (
+            "contract_parse_check",
+            "pub fn f(x: U64) -> U64 ! {} requires x > 0 { x }",
+            "pub fn f() {}",
+        ),
+        (
+            "negative_input_check",
+            "if x == 0 { return Err(1) }",
+            "let x = 1",
+        ),
+        (
+            "cas_stale_reject",
+            "expect_body_hash = \"abc\"",
+            "let x = 1",
+        ),
+        ("c11_static_assert", "_Static_assert(1, \"ok\");", "int x;"),
+        (
+            "abi_version_check",
+            "#define SRX_ABI_VERSION 1u",
+            "#define V 1",
+        ),
+        ("yaml_schema_check", "schema_version: 2\n", "version: 1\n"),
+        (
+            "sn_inv_01_reject",
+            "fn f(k: Secret<Bytes>) { k.clone() }",
+            "fn f(k: Secret<Bytes>) { ct_eq(k, k) }",
+        ),
+        (
+            "sn_inv_01_pass",
+            "fn f(k: Secret<Bytes>) { ct_eq(k, k) }",
+            "fn f(k: Secret<Bytes>) { k == k }",
+        ),
+        ("dirty_rect_merge", "let r = merge(x0, y0)", "let a = 1"),
+        ("oq2_format_select", "DRM_FORMAT_C8 else RGB565", "RGBA8888"),
+        (
+            "spsc_lossless",
+            "struct spsc { head: U32, tail: U32 }",
+            "let z = 0",
+        ),
+    ];
+    for (name, good, bad) in cases {
+        if !verify_output(name, good).0 {
+            return Err(format!("Verifier '{name}' rejected good fixture."));
+        }
+        if verify_output(name, bad).0 {
+            return Err(format!("Verifier '{name}' accepted bad fixture."));
+        }
+    }
+    let decoded = json_extract_string(
+        "{\"response\":\"fn f() -> U32 \\u003c 1 \\u0026\\u0026 true\\n\"}",
+        "response",
+    )
+    .ok_or_else(|| "JSON unicode decode failed.".to_owned())?;
+    if !decoded.contains('<') || !decoded.contains("&&") || !decoded.ends_with('\n') {
+        return Err(format!("Unexpected decoded JSON string: {decoded:?}"));
+    }
+    let extracted = extract_code_block("Here:\n```sn\npub fn a() -> U32 ! {} { 1 }\n```\nDone.");
+    if extracted != "pub fn a() -> U32 ! {} { 1 }" {
+        return Err(format!("Code-fence extraction failed: {extracted:?}"));
+    }
+    let chunked =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n";
+    let body = parse_http_response(chunked)?;
+    if body != "hello!" {
+        return Err(format!("Chunked HTTP decode failed: {body:?}"));
+    }
+    let (lo, hi) = task_clustered_bootstrap_ci(&[0.0, 0.5, 1.0, 1.0]);
+    if !(0.0 <= lo && lo <= hi && hi <= 1.0) {
+        return Err(format!("Invalid bootstrap CI ({lo}, {hi})."));
+    }
+    let (sys, user) = build_prompts(
+        Arm::ShulniWithGuidePull,
+        &tasks[0],
+        "schema_version: 1\n",
+        "topic: slice\n",
+    );
+    if !sys.contains("topic: slice") || !user.contains("T-01") {
+        return Err("Prompt builder missing expected sections.".to_owned());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g2_offline_self_test_and_helpers() -> Result<(), String> {
+        let root = crate::detect_repo_root()?;
+        let raw = fs::read_to_string(root.join("crates/srx-sn/bench/llm/tasks.yaml"))
+            .map_err(|e| e.to_string())?;
+        let tasks = parse_tasks_yaml(&raw)?;
+        run_self_test(&tasks)?;
+        let crypto = extract_crypto_index_slice(
+            "schema_version: 1\nsn-base-crypto:\n  suite: [XWing]\n  note: \"ok\"\nother:\n  x: 1\n",
+        );
+        assert!(crypto.contains("sn-base-crypto:"));
+        assert!(crypto.contains("XWing"));
+        assert!(!crypto.contains("other:"));
+        assert!(model_present_in_tags(
+            "{\"models\":[{\"name\":\"qwen2.5-coder:7b\"}]}",
+            "qwen2.5-coder:7b"
+        ));
+        assert!(!model_present_in_tags(
+            "{\"models\":[{\"name\":\"nemotron:latest\"}]}",
+            "qwen2.5-coder:7b"
+        ));
+        Ok(())
+    }
+}

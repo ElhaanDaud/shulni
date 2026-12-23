@@ -33,6 +33,9 @@ fn print_usage() {
         "  site check              Verify sn-site dual-target static builds (website and gh-pages)"
     );
     println!("  sn-diff [flags]         Run stateless host C11 + UBSan differential equivalence");
+    println!(
+        "  g2 [flags]              Run pure-Rust G2 local-LLM benchmark and BPE checks via Ollama"
+    );
     println!("  install-hooks           Configure git core.hooksPath .githooks");
     println!("  hook pre-commit         Run docs, plan, agents, gates, and fmt checks");
     println!("  hook commit-msg <file>  Verify DCO 1.1 Signed-off-by trailer");
@@ -79,6 +82,7 @@ fn run() -> Result<(), String> {
             other => Err(format!("Unknown site subcommand: {other:?}")),
         },
         "sn-diff" => sn_xtask::sn_diff::run(&root, &args[1..]),
+        "g2" => sn_xtask::g2::run(&root, &args[1..]),
         "install-hooks" => sn_xtask::hook::install_hooks(&root),
         "hook" => match args.get(1).map(String::as_str) {
             Some("pre-commit") => sn_xtask::hook::pre_commit(&root),
