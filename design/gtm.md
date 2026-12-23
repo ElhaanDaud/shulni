@@ -15,7 +15,7 @@
 | :--- | :--- | :--- |
 | [**Sharbh**](https://sharbh.dev/) | `sr` / `srx` | Sharbh runs local code agents across six native surfaces with Cedar policies and OS sandboxes. Track A stays permanently in stable Rust per ADR-0009. |
 | [**Shulni**](https://shulni.dev) | `sn` / `.sn` | Shulni compiles explicit effects and lexical arenas to strict ISO C11 and WASI 0.3. It powers Prangri UIs, constrained boards, MCUs, and local AI workflows. |
-| [**Prangri**](https://prangri.dev/) | `pn` | Prangri renders UI for desktop, web, TV, and 512 MiB boards behind StranglerSeam. All runtime code targets Shulni (.sn) exclusively per ADR-0003. |
+| [**Prangri**](https://prangri.dev/) | `pn` | Prangri builds security-hardened Apache-2.0 UI in Shulni (.sn) for 512 MiB boards, mobile, tablet, desktop, web, and TV. It ships Safety Capsules behind StranglerSeam per ADR-0003. |
 <!-- srx:sync:end:trinity_matrix -->
 
 **Anti-hype rule:** Do not market Shulni as a "Rust killer" or cite unmeasured speed claims. Lead with reproducible benchmarks, tracked `abi/*.h` drop-in C11 compatibility, and real production dogfooding in `Prangri` and `Sharbh`.
