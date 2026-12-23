@@ -205,6 +205,8 @@ mod tests {
             "arcade-rule",
             "arcade-overdrive",
             "boss_hp",
+            "\"danger\"",
+            "\"perfect\"",
         ] {
             assert!(js.contains(needle), "missing {needle} in boot.js");
         }
@@ -441,6 +443,24 @@ mod tests {
         gp.apply_action(Action::Deny, &mut Vec::new());
         assert_eq!(gp.score - far_score, 150);
         assert_eq!(gp.focus - far_focus, 10);
+        assert!(gp.perfect_timer > 0.0);
+        assert!(gp.hud_json().contains("\"perfect\":true"));
+        let mut gp_out = Vec::new();
+        gp.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 1,
+            z: -2.2,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+            boss_hp: 0,
+        });
+        let draws_fx = gp.emit_draw_commands(&mut gp_out, 16.0 / 9.0);
+        gp.reduced_motion = true;
+        gp.recoil = 0.0;
+        gp.payloads.clear();
+        gp_out.clear();
+        assert!(draws_fx > gp.emit_draw_commands(&mut gp_out, 16.0 / 9.0));
 
         let mut b = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
         b.payloads.clear();
@@ -474,6 +494,7 @@ mod tests {
 
         b.streak = 6;
         assert!(b.hud_json().contains("\"overdrive\":true"));
+        b.hp = 20;
         let mut out = Vec::new();
         assert!(b.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
         b.reduced_motion = true;

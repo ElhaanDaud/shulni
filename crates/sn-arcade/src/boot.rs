@@ -31,8 +31,8 @@ const cue=id=>{{
 if(ac?.state!=="running")return;
 const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),g=ac.createGain(),f=ac.createBiquadFilter(),lo=id===1||id===4||id===7,fq=[0,110,440,293,185,220,523,98,392][id]||220;
 o.type=lo?"sawtooth":"triangle";o2.type="sine";
-o.frequency.setValueAtTime(fq,t);o.frequency.exponentialRampToValueAtTime(Math.max(50,id===1?46:fq*1.2),t+.14);
-o2.frequency.setValueAtTime(fq*(lo?.5:1.5),t);
+o.frequency.setValueAtTime(fq,t);o.frequency.exponentialRampToValueAtTime(Math.max(40,id===1?42:fq*1.2),t+.14);
+o2.frequency.setValueAtTime(fq*(id===6?1.5:lo?.5:1.5),t);
 f.type="lowpass";f.Q.value=2.4;f.frequency.setValueAtTime(id===5?620:1800,t);
 g.gain.setValueAtTime(.001,t);g.gain.linearRampToValueAtTime(.14,t+.012);g.gain.exponentialRampToValueAtTime(.001,t+.19);
 o.connect(f);o2.connect(f);f.connect(g);g.connect(ac.destination);o.start(t);o2.start(t);o.stop(t+.2);o2.stop(t+.2);
@@ -90,7 +90,7 @@ const ho=m.getUint32(p+OH,true),hl=m.getUint32(p+OL,true);
 if(hl>0)try{{
 const h=JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer,p+ho,hl)));sum=h.summary||"";
 tx(elW,h.wave);tx(elH,h.hp);tx(elS,h.score);tx(elF,h.focus);tx(elSr,h.sram_kib);tx(elStr,h.streak);tx(elGr,h.grade);tx(elRu,h.rule_sn||"");tx(elSt,h.caption);
-[["veil",h.veil],["preset",h.preset],["xray",h.xray],["focus",h.focus_on],["boss",h.boss_hp>0]].forEach(([k,v])=>R.classList.toggle("arcade-"+k+"-open",!!v));R.classList.toggle("arcade-overdrive",!!h.overdrive);
+[["veil",h.veil],["preset",h.preset],["xray",h.xray],["focus",h.focus_on],["boss",h.boss_hp>0],["danger",h.hp<=30],["perfect",h.perfect]].forEach(([k,v])=>R.classList.toggle("arcade-"+k+"-open",!!v));R.classList.toggle("arcade-overdrive",!!h.overdrive);
 }}catch{{}}
 raf=requestAnimationFrame(frame);
 }};

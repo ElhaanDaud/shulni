@@ -79,6 +79,8 @@ void main(){
     float pz = smoothstep(1.15, 0.0, abs(vPos.z + 2.2));
     float bar = smoothstep(0.14, 0.0, abs(vPos.z + 2.2));
     base += gateTint * (pz * 0.16 + bar * (0.45 + 0.15 * sin(uTime * 6.0)));
+    float ch = smoothstep(0.42, 0.50, abs(fract((vPos.z + abs(fract(vPos.x * 0.435 + 0.5) - 0.5) * 2.2) * 0.35 - uTime * 0.9) - 0.5)) * smoothstep(3.4, 2.8, abs(vPos.x));
+    base += rimTint * ch * 0.14;
   }
   vec3 F0 = mix(vec3(0.04), base, metal);
   vec3 F = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
@@ -94,7 +96,11 @@ void main(){
     pulse = smoothstep(0.85, 0.0, d) * (1.0 - uRipple) * 0.65;
   }
   float vein = em > 0.12 ? (0.86 + 0.14 * sin(vPos.z * 5.0 - uTime * 9.0)) : 1.0;
-  vec3 col = diff + spec + rimCol + base * (em * vein + fl * 0.28) + rimTint * pulse;
+  float holo = em > 0.35 ? (0.88 + 0.12 * sin(vPos.y * 28.0 - uTime * 14.0)) : 1.0;
+  vec3 col = diff + spec + rimCol + base * (em * vein * holo + fl * 0.28 + pow(1.0 - ndv, 3.5) * (em > 0.35 ? 0.42 : 0.0)) + mix(rimTint, gateTint, 0.45) * pulse;
+  if (vPos.y > 4.10 && N.y < -0.5) {
+    col += rimTint * smoothstep(3.8, 0.6, abs(vPos.x)) * (0.48 + 0.12 * sin(uTime * 3.0 + vPos.z * 0.25));
+  }
   float dist = length(uEye - vPos);
   float fog = clamp((dist - 10.0) / 36.0, 0.0, 1.0);
   float shaft = smoothstep(4.5, 0.0, abs(vPos.x)) * smoothstep(12.0, 34.0, -vPos.z) * 0.22;

@@ -597,8 +597,12 @@ pub struct EffectsGame {
     rng: SplitMix64,
     pub(crate) shake_timer: f32,
     pub(crate) boss_spawned: bool,
+    pub(crate) perfect_timer: f32,
+    last_hit_lane: u8,
+    last_hit_z: f32,
+    last_hit_color: [f32; 4],
     cam_x: f32,
-    recoil: f32,
+    pub(crate) recoil: f32,
     pub(crate) payloads: Vec<Payload>,
     shards: Vec<Shard>,
     last_actions: u8,
@@ -655,6 +659,10 @@ impl EffectsGame {
             rng,
             shake_timer: 0.0,
             boss_spawned: false,
+            perfect_timer: 0.0,
+            last_hit_lane: 1,
+            last_hit_z: INTERCEPT_Z,
+            last_hit_color: [0.96, 0.62, 0.04, 1.0],
             cam_x: 0.0,
             recoil: 0.0,
             payloads: vec![first],
@@ -758,6 +766,12 @@ impl EffectsGame {
             self.hitstop_timer = 0.04;
             self.ripple = 0.02;
             self.recoil = 1.0;
+            self.last_hit_lane = lane;
+            self.last_hit_z = p.z;
+            self.last_hit_color = color;
+            if perfect {
+                self.perfect_timer = 0.45;
+            }
             if p.boss_hp > 1 {
                 self.payloads[idx].boss_hp -= 1;
                 self.payloads[idx].lane = (p.lane + 1) % 3;
@@ -994,6 +1008,7 @@ impl EffectsGame {
         let target_cx = LANE_X[usize::from(self.player_lane.min(2))] * 0.30;
         self.cam_x += (target_cx - self.cam_x) * (dt_s * 12.0).min(1.0);
         self.shake_timer = (self.shake_timer - dt_s).max(0.0);
+        self.perfect_timer = (self.perfect_timer - dt_s).max(0.0);
         self.recoil = (self.recoil - dt_s * 6.0).max(0.0);
         self.flash_timer = (self.flash_timer - dt_s).max(0.0);
         self.flash_cooldown = (self.flash_cooldown - dt_s).max(0.0);
@@ -1160,17 +1175,25 @@ impl EffectsGame {
             [0.13, 0.08, 0.16, 1.0],
             [0.25, 0.65, 0.0, 0.0],
         );
+        let danger = self.hp <= 30;
+        let arch_col = if danger {
+            [0.30, 0.09, 0.12, 1.0]
+        } else {
+            spec.arch_rgba
+        };
+        let arch_speed = if overdrive { 2.4 } else { 1.4 };
         let arch_em = if self.xray {
             0.3
         } else {
-            0.05 + (self.time_s * spec.gate_pulse_hz).sin().abs() * 0.08
+            (if overdrive || danger { 0.12 } else { 0.05 })
+                + (self.time_s * spec.gate_pulse_hz).sin().abs() * 0.08
         };
         for i in 0..5 {
-            let z = -34.0 + i as f32 * 8.5 + (self.time_s * 1.4) % 8.5;
+            let z = -34.0 + i as f32 * 8.5 + (self.time_s * arch_speed) % 8.5;
             draw(
                 MeshId::ConduitArch,
                 Mat4::translation(0.0, 0.0, z),
-                spec.arch_rgba,
+                arch_col,
                 [0.65, 0.35, arch_em, 0.0],
             );
         }
@@ -1224,7 +1247,28 @@ impl EffectsGame {
                 }
             }
         }
-        for p in &self.payloads {
+        if self.recoil > 0.12 && !self.reduced_motion {
+            let blen = ((INTERCEPT_Z - self.last_hit_z).abs() / 44.0).max(0.03);
+            draw(
+                MeshId::GuideRail,
+                Mat4::translation(
+                    LANE_X[usize::from(self.last_hit_lane.min(2))],
+                    0.95,
+                    (INTERCEPT_Z + self.last_hit_z) * 0.5,
+                )
+                .combine(Mat4::scale(1.8 * self.recoil, 1.4 * self.recoil, blen)),
+                self.last_hit_color,
+                [0.9, 0.12, 0.95, 1.0],
+            );
+        }
+        let lock_idx = self
+            .payloads
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.active && p.lane == self.player_lane && p.z > INTERCEPT_Z - 14.0)
+            .max_by(|(_, a), (_, b)| a.z.total_cmp(&b.z))
+            .map(|(i, _)| i);
+        for (idx, p) in self.payloads.iter().enumerate() {
             if !p.active {
                 continue;
             }
@@ -1246,6 +1290,36 @@ impl EffectsGame {
                 col,
                 [0.55, 0.28, 0.24, self.flash_timer * 4.0],
             );
+            if Some(idx) == lock_idx {
+                let in_perf = (INTERCEPT_Z - 2.2..=INTERCEPT_Z + 0.6).contains(&p.z);
+                let pulse = if self.reduced_motion {
+                    0.0
+                } else {
+                    (self.time_s * 14.0).sin() * 0.08
+                };
+                let r_sc = (if p.boss_hp > 0 {
+                    2.2
+                } else if in_perf {
+                    1.15
+                } else {
+                    1.38
+                }) + pulse;
+                let r_col = if in_perf {
+                    [1.0, 0.88, 0.25, 1.0]
+                } else {
+                    [0.22, 0.74, 0.97, 1.0]
+                };
+                draw(
+                    MeshId::DoubleTorus,
+                    pos.combine(Mat4::rotate_y(
+                        self.time_s * if in_perf { 4.2 } else { 1.8 },
+                    ))
+                    .combine(Mat4::rotate_x(0.75))
+                    .combine(Mat4::scale(r_sc, r_sc, r_sc)),
+                    r_col,
+                    [0.9, 0.15, if in_perf { 0.95 } else { 0.55 }, 0.0],
+                );
+            }
             if p.boss_hp > 0 {
                 draw(
                     MeshId::DoubleTorus,
@@ -1300,8 +1374,9 @@ impl EffectsGame {
             .unwrap_or(0);
         let focus_on = self.focus_timer > 0.0;
         let overdrive = self.streak >= 6;
+        let perfect = self.perfect_timer > 0.0;
         format!(
-            "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"focus_on\":{focus_on},\"overdrive\":{overdrive},\"boss_hp\":{boss_hp},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",
+            "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"focus_on\":{focus_on},\"overdrive\":{overdrive},\"boss_hp\":{boss_hp},\"perfect\":{perfect},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",
             self.wave,
             self.hp,
             self.score,

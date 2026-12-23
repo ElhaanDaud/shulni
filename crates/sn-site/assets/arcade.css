@@ -47,6 +47,16 @@
   box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.65), 0 0 32px rgba(248, 113, 113, 0.35);
 }
 
+.arcade-root.arcade-danger-open .arcade-canvas-wrap {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.72), 0 0 36px rgba(239, 68, 68, 0.42);
+}
+
+.arcade-root.arcade-perfect-open .arcade-canvas-wrap {
+  border-color: #fde047;
+  box-shadow: 0 0 0 2px rgba(253, 224, 71, 0.75), 0 0 30px rgba(253, 224, 71, 0.40);
+}
+
 .arcade-canvas {
   display: block;
   width: 100%;
@@ -101,6 +111,12 @@
 
 .arcade-controls .btn:active {
   transform: translateY(1px) scale(0.98);
+}
+
+.arcade-controls .btn:focus-visible,
+.arcade-presets .btn:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
 }
 
 .arcade-controls .btn[aria-pressed="true"] {
