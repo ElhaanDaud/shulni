@@ -27,19 +27,8 @@ pub const STE_MAX_DESC_WORDS: U32 = 25
 
 pub const STE_MAX_NOUN_CLUSTER: U32 = 3
 
-pub fn lint_check_sentence(m: &SentenceMetrics) -> LintViolation ! {} {
-    if m.has_secret_prefix {
-        return LintViolation::SecretPrefixLeak
-    }
-    if m.has_contraction {
-        return LintViolation::ContractionFound
-    }
-    if m.has_filler_verb {
-        return LintViolation::BannedFillerVerb
-    }
-    if m.max_noun_cluster > STE_MAX_NOUN_CLUSTER {
-        return LintViolation::NounClusterTooLong
-    }
+@no_trap
+pub fn lint_check_sentence(m: &SentenceMetrics) -> LintViolation ! {} requires !m.has_secret_prefix else LintViolation::SecretPrefixLeak requires !m.has_contraction else LintViolation::ContractionFound requires !m.has_filler_verb else LintViolation::BannedFillerVerb requires m.max_noun_cluster <= STE_MAX_NOUN_CLUSTER else LintViolation::NounClusterTooLong {
     let limit = match m.kind {
         LintKind::Procedural => STE_MAX_PROC_WORDS,
         LintKind::Descriptive => STE_MAX_DESC_WORDS,

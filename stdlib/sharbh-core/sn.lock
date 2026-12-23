@@ -6,31 +6,31 @@ manifest_sha256 = "8099eed8a5993d64385fa2dddbb906be69204035f214783aacd997d269ed0
 [[module]]
 name = "agent"
 path = "src/agent.sn"
-sha256 = "16c7904ffdf229fdb448a9d498a97097bf23e9b11cced11ef68bdd0845786aff"
+sha256 = "0c2d69388c7fd16b95d9e3fc9456edd7efd2a219d0613c86b873ed95b36851d1"
 imports = []
 
 [[module]]
 name = "editor"
 path = "src/editor.sn"
-sha256 = "4662ced40f320c5fcacb9780d71c02ee2c661e79862a99b20e0f24e8448c18d3"
+sha256 = "ba4d98bca6c26edd970905e1530233ea8548a5f47d863074f413f50a20e094b9"
 imports = []
 
 [[module]]
 name = "kit"
 path = "src/kit.sn"
-sha256 = "130520424a3a5a928d005a93f7a5d9e46ca7d583f33f3d15aaa6cedf1685962d"
+sha256 = "05e230d2f707db14cf4eb4aaa10727c4a908a52fd17b65dcc8c59c71af34bcbf"
 imports = []
 
 [[module]]
 name = "lint"
 path = "src/lint.sn"
-sha256 = "44a71b7bc2a959d035ccdeebbb4f1666e555f4173041e13d5463e7c7c372e079"
+sha256 = "320fd83549e17a40f00ce48aecc7d736ffa3bd4b07090745214c2a30e71a2055"
 imports = []
 
 [[module]]
 name = "pty"
 path = "src/pty.sn"
-sha256 = "05f4f013b760dd115681b1674cfc1d58993c17959c663c5575bac6248ca7af91"
+sha256 = "97b8cb747d3cd14191eed092122aceb64ad3d3795d01a1bae4bfc7d8b1fee80e"
 imports = ["sn_sys::spsc"]
 
 [[module]]
@@ -66,11 +66,11 @@ imports = []
 [[module]]
 name = "srxd"
 path = "src/srxd.sn"
-sha256 = "31cc53cc568a3b12fc08d97b4336aa9bae195aedfb87c8d0f410a557ee03adc1"
+sha256 = "e1bd75c3d937a62cef94044c02783b09aeacee7dac2667e4b10e1bee939d0d22"
 imports = ["sn_base::lease", "sn_base::math", "sn_sys::reactor"]
 
 [[module]]
 name = "vcs"
 path = "src/vcs.sn"
-sha256 = "845c8a83249921d2a15a291aeadda7c78cb25743f8372ecf3515519d1193e911"
+sha256 = "c3817280aa8ad7875fc643505754e4814c89f10607d103d560f755844c24b6fd"
 imports = []

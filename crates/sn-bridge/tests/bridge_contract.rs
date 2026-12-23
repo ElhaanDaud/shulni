@@ -468,6 +468,16 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
     let lock_text =
         fs::read_to_string(pkg_dir.join("sn.lock")).map_err(|e| format!("read sn.lock: {e}"))?;
     srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+    assert!(
+        ir_mod.no_trap_fns >= 12,
+        "expected >= 12 @no_trap fns in sharbh-core, got {}",
+        ir_mod.no_trap_fns
+    );
+    assert!(
+        ir_mod.requires_guard_fns >= 10,
+        "expected >= 10 requires-else guards in sharbh-core, got {}",
+        ir_mod.requires_guard_fns
+    );
 
     let dir = temp_dir("sharbh-core-tier12");
 

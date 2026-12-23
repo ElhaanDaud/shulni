@@ -24,6 +24,7 @@ pub enum DaemonError {
     DrainActive,
 }
 
+@no_trap
 fn is_lease_err_handle(r: Result<Handle<U64>, LeaseError>) -> Bool {
     match r {
         Ok(_v) => false,
@@ -31,6 +32,7 @@ fn is_lease_err_handle(r: Result<Handle<U64>, LeaseError>) -> Bool {
     }
 }
 
+@no_trap
 fn is_lease_err_u32(r: Result<U32, LeaseError>) -> Bool {
     match r {
         Ok(_v) => false,
@@ -38,6 +40,7 @@ fn is_lease_err_u32(r: Result<U32, LeaseError>) -> Bool {
     }
 }
 
+@no_trap
 fn map_daemon_err(err: LeaseError) -> DaemonError {
     match err {
         LeaseError::SlabExhausted => DaemonError::PoolExhausted,
@@ -52,17 +55,12 @@ pub fn daemon_new() -> DaemonState16 ! {} {
     DaemonState16 { pool: slab_new(4), session_kinds: [0; 16], abi_version: SRX_ABI_VERSION, active_sessions: 0, total_accepted: 0 }
 }
 
-pub fn daemon_verify_handshake(d: &DaemonState16, caller_abi: U32) -> Result<U32, DaemonError> ! {} {
-    if caller_abi != d.abi_version || PERIODIC_IDLE_TIMERS != 0 || SQPOLL_ENABLED {
-        return Err(DaemonError::AbiMismatch)
-    }
+@no_trap
+pub fn daemon_verify_handshake(d: &DaemonState16, caller_abi: U32) -> Result<U32, DaemonError> ! {} requires caller_abi == d.abi_version && PERIODIC_IDLE_TIMERS == 0 && !SQPOLL_ENABLED else Err(DaemonError::AbiMismatch) {
     Ok(0)
 }
 
-pub fn daemon_open_session(d: &mut DaemonState16, caller_abi: U32, kind: U32) -> Result<Handle<U64>, DaemonError> ! {} {
-    if caller_abi != d.abi_version {
-        return Err(DaemonError::AbiMismatch)
-    }
+pub fn daemon_open_session(d: &mut DaemonState16, caller_abi: U32, kind: U32) -> Result<Handle<U64>, DaemonError> ! {} requires caller_abi == d.abi_version else Err(DaemonError::AbiMismatch) {
     let res = slab_acquire(&mut d.pool)
     if is_lease_err_handle(res) {
         let err = match res {

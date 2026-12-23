@@ -24,15 +24,7 @@ pub const SBC_MAX_RSS_KIB: U32 = 32768
 
 pub const FRAME_BUDGET_US_60FPS: U32 = 16667
 
-pub fn kit_validate_budget(b: &KitBudget) -> Result<U32, KitError> ! {} {
-    if b.rss_kib > SBC_MAX_RSS_KIB {
-        return Err(KitError::RssBudgetExceeded)
-    }
-    if b.frame_us > FRAME_BUDGET_US_60FPS {
-        return Err(KitError::FrameBudgetExceeded)
-    }
-    if b.theme_token_id == 0 || b.theme_token_id > 44 {
-        return Err(KitError::InvalidToken)
-    }
+@no_trap
+pub fn kit_validate_budget(b: &KitBudget) -> Result<U32, KitError> ! {} requires b.rss_kib <= SBC_MAX_RSS_KIB else Err(KitError::RssBudgetExceeded) requires b.frame_us <= FRAME_BUDGET_US_60FPS else Err(KitError::FrameBudgetExceeded) requires b.theme_token_id > 0 && b.theme_token_id <= 44 else Err(KitError::InvalidToken) {
     Ok(0)
 }
