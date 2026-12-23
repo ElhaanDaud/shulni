@@ -121,19 +121,76 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
             refuted.is_empty(),
             "unexpected refuted functions in {rel}: {refuted:#?}"
         );
-        if rel.contains("sn-sys") {
-            let sweep = report
-                .find_fn("reactor_sweep_stuck_drains")
-                .ok_or("missing reactor_sweep_stuck_drains in stdlib/sn-sys")?;
+        if rel.contains("sn-base") {
+            let arena_read = report
+                .find_fn("arena_read_byte")
+                .ok_or("missing arena_read_byte in stdlib/sn-base")?;
             assert_eq!(
-                sweep.verdict,
-                VerifyVerdict::Proved,
-                "expected reactor_sweep_stuck_drains proved, got {sweep:#?}"
+                arena_read.verdict,
+                VerifyVerdict::Unknown,
+                "expected unannotated 'arena_read_byte' to stay unknown, got {arena_read:#?}"
             );
+            let buf_gets: Vec<_> = report
+                .functions
+                .iter()
+                .filter(|f| f.name.contains("inline_buf_get"))
+                .collect();
             assert!(
-                sweep.proved > 0,
-                "expected proved obligations in reactor_sweep_stuck_drains, got {sweep:#?}"
+                !buf_gets.is_empty(),
+                "expected monomorphized inline_buf_get in stdlib/sn-base"
             );
+            for fn_rep in buf_gets {
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Unknown,
+                    "expected unannotated '{}' to stay unknown, got {fn_rep:#?}",
+                    fn_rep.name
+                );
+            }
+        }
+        if rel.contains("sn-sys") {
+            for name in [
+                "reactor_submit_io",
+                "reactor_cancel_io",
+                "reactor_complete_io",
+                "reactor_sweep_stuck_drains",
+            ] {
+                let fn_rep = report
+                    .find_fn(name)
+                    .ok_or_else(|| format!("missing {name} in stdlib/sn-sys"))?;
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected {name} proved in stdlib/sn-sys, got {fn_rep:#?}"
+                );
+                assert!(
+                    fn_rep.proved > 0,
+                    "expected proved obligations in {name} (stdlib/sn-sys), got {fn_rep:#?}"
+                );
+            }
+        }
+        if rel.contains("sharbh-core") {
+            for name in [
+                "reactor_submit_io",
+                "reactor_cancel_io",
+                "reactor_complete_io",
+                "daemon_open_session",
+                "daemon_finish_drain",
+                "daemon_close_session",
+            ] {
+                let fn_rep = report
+                    .find_fn(name)
+                    .ok_or_else(|| format!("missing {name} in stdlib/sharbh-core"))?;
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected {name} proved in stdlib/sharbh-core, got {fn_rep:#?}"
+                );
+                assert!(
+                    fn_rep.proved > 0,
+                    "expected proved obligations in {name} (stdlib/sharbh-core), got {fn_rep:#?}"
+                );
+            }
         }
     }
     Ok(())
@@ -523,5 +580,202 @@ pub fn nt_unknown_ensures(x: U64) -> U64 ! {} ensures result < 10 {
     let c3 = verify_source("toggle.sn", with_attr, &cfg).map_err(|d| format!("{d:?}"))?;
     assert!(c3.functions[0].cache_hit);
     assert!(c3.functions[0].is_no_trap);
+    Ok(())
+}
+
+#[test]
+fn monotone_while_loop_and_offset_bounds_soundness() -> Result<(), String> {
+    let src = "\
+pub struct Buf16 {
+    len: U32,
+    data: [U8; 16],
+}
+
+pub fn signed_while_fill(a: &mut [U32; 16]) -> Unit ! {} {
+    let i: I32 = 0
+    while i < 16 {
+        a[i] = 0
+        i += 1
+    }
+}
+
+pub fn nonzero_while_div(x: U32) -> U32 ! {} {
+    let i: U32 = 1
+    let acc: U32 = 0
+    while i < 16 {
+        acc = acc + (x / i)
+        i += 1
+    }
+    acc
+}
+
+pub fn scan_offset_guarded(s: &Buf16) -> U8 ! {} requires s.len <= 16 {
+    let i: U32 = 0
+    let last: U8 = 0
+    while i < s.len {
+        last = s.data[i]
+        if i + 3 < s.len {
+            last = s.data[i + 3]
+        }
+        i += 1
+    }
+    last
+}
+
+pub fn scan_offset_wrap_risk(s: &Buf16) -> U8 ! {} {
+    let i: U32 = 0
+    let last: U8 = 0
+    while i < s.len {
+        if i + 3 < s.len {
+            last = s.data[i + 3]
+        }
+        i += 1
+    }
+    last
+}
+
+pub fn wrap_risk_while_ne(a: &mut [U32; 16]) -> Unit ! {} {
+    let i: I32 = 0
+    while i != 5 {
+        a[i] = 0
+        i += 1
+    }
+}
+";
+    let report = verify_source("while_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "signed_while_fill",
+        "nonzero_while_div",
+        "scan_offset_guarded",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' proved, got {rep:#?}"
+        );
+        assert!(rep.proved > 0, "expected proved obligations in {name}");
+    }
+
+    for name in ["scan_offset_wrap_risk", "wrap_risk_while_ne"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "unsound proof on '{name}': {rep:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn interprocedural_ok_param_diff_and_mutation_invalidation_soundness() -> Result<(), String> {
+    let src = "\
+pub struct MiniArena {
+    cursor: U32,
+    buf: [U8; 256],
+}
+
+pub struct MiniSlice {
+    offset: U32,
+    len: U32,
+}
+
+fn is_err_u32(r: Result<U32, U32>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn validate_slice(a: &MiniArena, s: MiniSlice) -> Result<U32, U32> {
+    if s.offset > 4294967295 - s.len {
+        return Err(1)
+    }
+    let end = s.offset + s.len
+    if end > a.cursor {
+        return Err(2)
+    }
+    Ok(end)
+}
+
+pub fn read_checked(a: &MiniArena, s: MiniSlice, idx: U32) -> Result<U8, U32> ! {} requires a.cursor <= 256 {
+    let end = validate_slice(a, s)?
+    if idx >= s.len {
+        return Err(3)
+    }
+    let pos = s.offset + idx
+    if pos >= end {
+        return Err(4)
+    }
+    Ok(a.buf[pos])
+}
+
+fn check_handle(lease: Handle<U64>) -> Result<U32, U32> {
+    if !lease.is_valid() {
+        return Err(1)
+    }
+    let idx = lease.index()
+    if idx >= 16 {
+        return Err(2)
+    }
+    Ok(idx)
+}
+
+pub fn mutated_handle_invalidates_fact(arr: [U64; 16], lease: Handle<U64>, other: Handle<U64>) -> Result<U64, U32> ! {} {
+    let res = check_handle(lease)
+    lease = other
+    if is_err_u32(res) {
+        return Err(1)
+    }
+    Ok(arr[lease.index()])
+}
+
+fn callee_mutates_handle(lease: Handle<U64>, other: Handle<U64>) -> Result<U32, U32> {
+    let idx = lease.index()
+    if idx >= 16 {
+        return Err(1)
+    }
+    lease = other
+    Ok(0)
+}
+
+pub fn caller_ignores_mutated_callee_param(arr: [U64; 16], lease: Handle<U64>, other: Handle<U64>) -> Result<U64, U32> ! {} {
+    let _ok = callee_mutates_handle(lease, other)?
+    Ok(arr[lease.index()])
+}
+";
+    let report = verify_source("interproc_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    let rc = report
+        .find_fn("read_checked")
+        .ok_or("missing read_checked")?;
+    assert_eq!(
+        rc.verdict,
+        VerifyVerdict::Proved,
+        "expected read_checked proved, got {rc:#?}"
+    );
+    assert!(rc.proved > 0);
+
+    for name in [
+        "mutated_handle_invalidates_fact",
+        "caller_ignores_mutated_callee_param",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "unsound proof on '{name}': {rep:#?}"
+        );
+    }
     Ok(())
 }

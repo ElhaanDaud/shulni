@@ -214,17 +214,20 @@ pub enum LinearForm {
 }
 
 /// Relational abstract state combining intervals, non-zero marks, difference bounds,
-/// sum upper bounds, and linear aliases.
+/// sum upper bounds, linear aliases, type bounds, and `Result` `Ok`-branch facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelEnv {
     pub unreachable: bool,
     pub vars: BTreeMap<String, Interval>,
+    pub ty_bounds: BTreeMap<String, Interval>,
     pub non_zero: BTreeSet<String>,
     /// `(a, b) -> c` encodes `a - b <= c`.
     pub diffs: BTreeMap<(String, String), i128>,
     /// Canonical `(min(a, b), max(a, b)) -> c` encodes `a + b <= c`.
     pub sum_upper: BTreeMap<(String, String), i128>,
     pub exact_exprs: BTreeMap<String, LinearForm>,
+    /// `res_var -> [(target_path, iv)]` holding whenever `res_var` is `Ok(...)`.
+    pub result_ok_facts: BTreeMap<String, Vec<(String, Interval)>>,
 }
 
 impl RelEnv {
@@ -319,18 +322,73 @@ impl RelEnv {
         self.tighten(b, Interval::new(ia.lo.saturating_sub(c), i128::MAX / 4));
     }
 
-    pub fn tighten(&mut self, name: &str, bound: Interval) {
+    pub fn set_ty_bound(&mut self, name: &str, bound: Interval) {
+        self.ty_bounds.insert(name.to_owned(), bound);
+    }
+
+    pub fn is_offset_wrap_free(&self, path: &str, k: i128) -> bool {
+        if k == 0 {
+            return true;
+        }
+        let Some(ty_iv) = self.ty_bounds.get(path).copied() else {
+            return false;
+        };
+        let cur = self.interval_of(path);
+        !cur.is_empty()
+            && cur.lo.checked_add(k).is_some_and(|v| v >= ty_iv.lo)
+            && cur.hi.checked_add(k).is_some_and(|v| v <= ty_iv.hi)
+    }
+
+    fn tighten_raw(&mut self, name: &str, bound: Interval) -> bool {
         let cur = self.vars.get(name).copied().unwrap_or_else(Interval::top);
         let next = cur.intersect(bound);
         if next.is_empty() {
             self.unreachable = true;
-            return;
+            return true;
         }
+        let changed = next != cur;
         self.vars.insert(name.to_owned(), next);
         if !next.contains(0) {
             self.non_zero.insert(name.to_owned());
         } else if self.non_zero.contains(name) && next.lo == 0 && next.hi == 0 {
             self.unreachable = true;
+            return true;
+        }
+        changed
+    }
+
+    pub fn tighten(&mut self, name: &str, bound: Interval) {
+        if !self.tighten_raw(name, bound) || self.unreachable {
+            return;
+        }
+        // Bounded 1-hop propagation along existing difference-bound edges (zero recursion).
+        let Some(cur) = self.vars.get(name).copied() else {
+            return;
+        };
+        let neighbors: Vec<(String, Interval)> = self
+            .diffs
+            .iter()
+            .filter_map(|((a, b), &c)| {
+                if b == name {
+                    Some((
+                        a.clone(),
+                        Interval::new(i128::MIN / 4, cur.hi.saturating_add(c)),
+                    ))
+                } else if a == name {
+                    Some((
+                        b.clone(),
+                        Interval::new(cur.lo.saturating_sub(c), i128::MAX / 4),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (target, nb) in neighbors {
+            if self.unreachable {
+                break;
+            }
+            let _ = self.tighten_raw(&target, nb);
         }
     }
 
@@ -400,6 +458,20 @@ impl RelEnv {
                 LinearForm::AddVars(a, b) => !matches(a) && !matches(b),
             }
         });
+        let mut next_ok = BTreeMap::new();
+        for (k, facts) in std::mem::take(&mut self.result_ok_facts) {
+            if matches(&k) {
+                continue;
+            }
+            let kept: Vec<(String, Interval)> = facts
+                .into_iter()
+                .filter(|(target, _)| !matches(target))
+                .collect();
+            if !kept.is_empty() {
+                next_ok.insert(k, kept);
+            }
+        }
+        self.result_ok_facts = next_ok;
     }
 
     pub fn join(&self, other: &Self) -> Self {
@@ -438,13 +510,27 @@ impl RelEnv {
                 exact_exprs.insert(k.clone(), f1.clone());
             }
         }
+        let mut ty_bounds = BTreeMap::new();
+        for (k, b1) in &self.ty_bounds {
+            if other.ty_bounds.get(k) == Some(b1) {
+                ty_bounds.insert(k.clone(), *b1);
+            }
+        }
+        let mut result_ok_facts = BTreeMap::new();
+        for (k, f1) in &self.result_ok_facts {
+            if other.result_ok_facts.get(k) == Some(f1) {
+                result_ok_facts.insert(k.clone(), f1.clone());
+            }
+        }
         Self {
             unreachable: false,
             vars,
+            ty_bounds,
             non_zero,
             diffs,
             sum_upper,
             exact_exprs,
+            result_ok_facts,
         }
     }
 
@@ -541,6 +627,20 @@ impl RelEnv {
                     && let Some(cap) = self.get_sum_upper(a, b)
                 {
                     iv = iv.intersect(Interval::new(i128::MIN / 4, cap));
+                }
+                if matches!(op, BinOp::Add)
+                    && let Some(LinearForm::AddConst(p, k)) = &form
+                    && self.is_offset_wrap_free(p, *k)
+                {
+                    for ((a, b), &d) in &self.diffs {
+                        if a == p
+                            && let Some(other_iv) = self.vars.get(b).copied()
+                            && other_iv.hi < i128::MAX / 4
+                        {
+                            let upper = other_iv.hi.saturating_add(d).saturating_add(*k);
+                            iv = iv.intersect(Interval::new(i128::MIN / 4, upper));
+                        }
+                    }
                 }
                 (iv, form)
             }
@@ -706,6 +806,35 @@ impl RelEnv {
             }
         }
 
+        // Handle wrap-safe `(x + k) < y` / `(x + k) <= y` / `(x - k) < y` offset refinement.
+        if matches!(op, BinOp::Lt | BinOp::Le)
+            && let Some((lp, lk)) = self.expr_to_linear_offset(lhs, consts)
+            && lk != 0
+            && self.is_offset_wrap_free(&lp, lk)
+        {
+            let (ri, _) = self.eval_interval(rhs, consts);
+            let rpath = expr_to_path(rhs).filter(|p| !consts.contains_key(p));
+            match op {
+                BinOp::Lt => {
+                    self.tighten(
+                        &lp,
+                        Interval::new(i128::MIN / 4, ri.hi.saturating_sub(lk).saturating_sub(1)),
+                    );
+                    if let Some(rp) = &rpath {
+                        self.add_diff(&lp, rp, lk.saturating_neg().saturating_sub(1));
+                    }
+                }
+                BinOp::Le => {
+                    self.tighten(&lp, Interval::new(i128::MIN / 4, ri.hi.saturating_sub(lk)));
+                    if let Some(rp) = &rpath {
+                        self.add_diff(&lp, rp, lk.saturating_neg());
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
         let (li, _) = self.eval_interval(lhs, consts);
         let (ri, _) = self.eval_interval(rhs, consts);
         let lpath = expr_to_path(lhs).filter(|p| !consts.contains_key(p));
@@ -801,6 +930,46 @@ impl RelEnv {
         let mut negated = self.clone();
         negated.refine_cond(expr, false, consts);
         negated.unreachable
+    }
+
+    fn expr_to_linear_offset(
+        &self,
+        expr: &Expr,
+        consts: &BTreeMap<String, i128>,
+    ) -> Option<(String, i128)> {
+        if let Some(p) = expr_to_path(expr) {
+            return (!consts.contains_key(&p)).then_some((p, 0));
+        }
+        if let Expr::Bin { op, lhs, rhs, .. } = expr {
+            let (li, lf) = self.eval_interval(lhs, consts);
+            let (ri, rf) = self.eval_interval(rhs, consts);
+            match op {
+                BinOp::Add => {
+                    if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
+                        && !consts.contains_key(p)
+                        && ri.lo == ri.hi
+                    {
+                        return Some((p.clone(), ri.lo));
+                    }
+                    if let (None, Some(LinearForm::Alias(p))) = (&lf, &rf)
+                        && !consts.contains_key(p)
+                        && li.lo == li.hi
+                    {
+                        return Some((p.clone(), li.lo));
+                    }
+                }
+                BinOp::Sub => {
+                    if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
+                        && !consts.contains_key(p)
+                        && ri.lo == ri.hi
+                    {
+                        return Some((p.clone(), ri.lo.checked_neg()?));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 }
 

@@ -71,10 +71,23 @@ pub struct FnAnalysis {
     pub obligations: Vec<ObligationReport>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResultPredKind {
+    IsErr,
+    IsOk,
+}
+
 #[derive(Clone, Debug, Default)]
 struct FnSummary {
     direct_ret: Option<Interval>,
     ok_ret: Option<Interval>,
+    direct_handle_idx: Option<Interval>,
+    ok_handle_idx: Option<Interval>,
+    /// Parameter index -> `Handle::index()` interval proved at every `Ok(...)` return.
+    ok_param_handle_idx: BTreeMap<usize, Interval>,
+    /// `(param_idx, optional_field_suffix, c)` meaning `ok_val - param(.field) <= c` at every `Ok(...)` return.
+    ok_ret_param_diffs: Vec<(usize, Option<String>, i128)>,
+    result_pred: Option<ResultPredKind>,
     proved_ensures: Vec<Expr>,
     plain_requires: Vec<Expr>,
     param_names: Vec<String>,
@@ -85,12 +98,19 @@ struct Analyzer<'a> {
     func: &'a FnIr,
     consts: BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
+    mutated_params: BTreeSet<String>,
     obligations: Vec<ObligationReport>,
     summaries: &'a BTreeMap<String, FnSummary>,
     direct_ret: Option<Interval>,
     ok_ret: Option<Interval>,
     direct_ret_seen: bool,
     ok_ret_seen: bool,
+    direct_handle_idx: Option<Interval>,
+    ok_handle_idx: Option<Interval>,
+    direct_handle_idx_seen: bool,
+    ok_handle_idx_seen: bool,
+    ok_param_handle_idx: Option<BTreeMap<usize, Interval>>,
+    ok_ret_param_diffs: Option<BTreeMap<(usize, Option<String>), i128>>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -105,18 +125,34 @@ impl<'a> Analyzer<'a> {
                 consts.insert(c.name.clone(), v);
             }
         }
+        let mut mutated_params = BTreeSet::new();
+        collect_mutated(&func.body, &mut mutated_params);
         Self {
             module,
             func,
             consts,
             var_tys: BTreeMap::new(),
+            mutated_params,
             obligations: Vec::new(),
             summaries,
             direct_ret: None,
             ok_ret: None,
             direct_ret_seen: false,
             ok_ret_seen: false,
+            direct_handle_idx: None,
+            ok_handle_idx: None,
+            direct_handle_idx_seen: false,
+            ok_handle_idx_seen: false,
+            ok_param_handle_idx: None,
+            ok_ret_param_diffs: None,
         }
+    }
+
+    fn is_param_mutated(&self, pname: &str) -> bool {
+        let prefix = format!("{pname}.");
+        self.mutated_params
+            .iter()
+            .any(|m| m == pname || m.starts_with(&prefix))
     }
 
     fn init_env(&mut self) -> RelEnv {
@@ -173,6 +209,53 @@ impl<'a> Analyzer<'a> {
         matched
     }
 
+    fn lookup_fn_ir(&self, callee: &str) -> Option<&'a FnIr> {
+        if let Some(f) = self.module.functions.iter().find(|f| f.name == callee) {
+            return Some(f);
+        }
+        let mut matched: Option<&'a FnIr> = None;
+        for f in &self.module.functions {
+            if f.name.ends_with(&format!("_{callee}")) || f.name.ends_with(&format!("::{callee}")) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(f);
+            }
+        }
+        matched
+    }
+
+    fn refine_result_pred(&self, env: &mut RelEnv, cond: &Expr, mut truth: bool) {
+        let mut cur = cond;
+        while let Expr::Unary {
+            op: srx_sn::frontend::UnOp::Not,
+            expr: inner,
+            ..
+        } = cur
+        {
+            truth = !truth;
+            cur = inner.as_ref();
+        }
+        if let Expr::Call { callee, args, .. } = cur
+            && args.len() == 1
+            && let Some(summary) = self.lookup_summary(callee)
+            && let Some(pred_kind) = summary.result_pred
+        {
+            let is_ok_branch = matches!(
+                (pred_kind, truth),
+                (ResultPredKind::IsErr, false) | (ResultPredKind::IsOk, true)
+            );
+            if is_ok_branch
+                && let Some(res_name) = arg_to_path(&args[0])
+                && let Some(facts) = env.result_ok_facts.get(&res_name).cloned()
+            {
+                for (target, iv) in facts {
+                    env.tighten(&target, iv);
+                }
+            }
+        }
+    }
+
     fn callee_requires_proved(
         &self,
         env: &RelEnv,
@@ -223,6 +306,72 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    fn record_ok_param_facts(&mut self, env: &RelEnv, ret_arg: Option<&Expr>) {
+        let mut cur_handles = BTreeMap::new();
+        for (pidx, (pname, pty, _)) in self.func.params.iter().enumerate() {
+            if !matches!(unwrap_ref_ty(pty), IrTy::Handle(_)) || self.is_param_mutated(pname) {
+                continue;
+            }
+            let hk = handle_idx_key(pname);
+            if let Some(&iv) = env.vars.get(&hk) {
+                cur_handles.insert(pidx, iv);
+            }
+        }
+        self.ok_param_handle_idx = Some(match self.ok_param_handle_idx.take() {
+            None => cur_handles,
+            Some(prev) => {
+                let mut joined = BTreeMap::new();
+                for (k, v1) in prev {
+                    if let Some(v2) = cur_handles.get(&k) {
+                        joined.insert(k, v1.join(*v2));
+                    }
+                }
+                joined
+            }
+        });
+
+        let mut cur_diffs: BTreeMap<(usize, Option<String>), i128> = BTreeMap::new();
+        if let Some(ra) = ret_arg
+            && let Some(ret_path) = expr_to_path(ra)
+        {
+            for ((a, b), &c) in &env.diffs {
+                if a != &ret_path {
+                    continue;
+                }
+                for (pidx, (pname, _, _)) in self.func.params.iter().enumerate() {
+                    if self.is_param_mutated(pname) {
+                        continue;
+                    }
+                    let suffix = if b == pname {
+                        Some(None)
+                    } else {
+                        b.strip_prefix(&format!("{pname}."))
+                            .map(|s| Some(s.to_owned()))
+                    };
+                    if let Some(suf) = suffix {
+                        let key = (pidx, suf);
+                        let entry = cur_diffs.entry(key).or_insert(c);
+                        if c < *entry {
+                            *entry = c;
+                        }
+                    }
+                }
+            }
+        }
+        self.ok_ret_param_diffs = Some(match self.ok_ret_param_diffs.take() {
+            None => cur_diffs,
+            Some(prev) => {
+                let mut joined = BTreeMap::new();
+                for (k, c1) in prev {
+                    if let Some(c2) = cur_diffs.get(&k) {
+                        joined.insert(k, c1.max(*c2));
+                    }
+                }
+                joined
+            }
+        });
+    }
+
     fn record_return_val(&mut self, env: &RelEnv, ret_expr: &Expr) {
         if env.unreachable {
             return;
@@ -233,15 +382,38 @@ impl<'a> Analyzer<'a> {
                     && (callee == "Ok" || callee.ends_with("::Ok"))
                     && args.len() == 1
                 {
-                    let (iv, _) = env.eval_interval(&args[0], &self.consts);
-                    let widened = widen_if_wraps(iv, ok_ty);
-                    self.ok_ret = Some(match (self.ok_ret, widened) {
-                        (None, w) => return self.set_ok_ret(w),
-                        (Some(prev), Some(w)) => prev.join(w),
-                        (Some(prev), None) => prev,
-                    });
-                    self.ok_ret_seen = true;
+                    self.record_ok_param_facts(env, Some(&args[0]));
+                    if matches!(ok_ty.as_ref(), IrTy::Handle(_)) {
+                        let hiv = self
+                            .eval_handle_idx_interval(env, &args[0])
+                            .unwrap_or_else(|| Interval::new(0, i128::from(u32::MAX)));
+                        self.ok_handle_idx = Some(match self.ok_handle_idx {
+                            None => hiv,
+                            Some(prev) => prev.join(hiv),
+                        });
+                        self.ok_handle_idx_seen = true;
+                    }
+                    if Interval::from_ir_ty(ok_ty).is_some() {
+                        let (iv, _) = env.eval_interval(&args[0], &self.consts);
+                        let widened = widen_if_wraps(iv, ok_ty);
+                        self.ok_ret = Some(match (self.ok_ret, widened) {
+                            (None, w) => return self.set_ok_ret(w),
+                            (Some(prev), Some(w)) => prev.join(w),
+                            (Some(prev), None) => prev,
+                        });
+                        self.ok_ret_seen = true;
+                    }
                 }
+            }
+            IrTy::Handle(_) => {
+                let hiv = self
+                    .eval_handle_idx_interval(env, ret_expr)
+                    .unwrap_or_else(|| Interval::new(0, i128::from(u32::MAX)));
+                self.direct_handle_idx = Some(match self.direct_handle_idx {
+                    None => hiv,
+                    Some(prev) => prev.join(hiv),
+                });
+                self.direct_handle_idx_seen = true;
             }
             scalar_ty if Interval::from_ir_ty(scalar_ty).is_some() => {
                 let (iv, _) = env.eval_interval(ret_expr, &self.consts);
@@ -267,10 +439,17 @@ impl<'a> Analyzer<'a> {
     fn bind_ty_in_env(&mut self, env: &mut RelEnv, path: &str, ty: &IrTy) {
         self.var_tys.insert(path.to_owned(), ty.clone());
         if let Some(iv) = Interval::from_ir_ty(ty) {
+            env.set_ty_bound(path, iv);
             env.set_var(path, iv, None);
             return;
         }
         match ty {
+            IrTy::Handle(_) => {
+                let hk = handle_idx_key(path);
+                let hiv = Interval::new(0, i128::from(u32::MAX));
+                env.set_ty_bound(&hk, hiv);
+                env.set_var(&hk, hiv, None);
+            }
             IrTy::Ref { inner, .. } => self.bind_ty_in_env(env, path, inner),
             IrTy::Named(sname) => {
                 if let Some(st) = self.module.structs.iter().find(|s| &s.name == sname) {
@@ -281,6 +460,68 @@ impl<'a> Analyzer<'a> {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn eval_handle_idx_interval(&self, env: &RelEnv, expr: &Expr) -> Option<Interval> {
+        let u32_iv = Interval::new(0, i128::from(u32::MAX));
+        match expr {
+            Expr::Call { callee, args, .. }
+                if (callee == "Handle::new" || callee.ends_with("::Handle::new"))
+                    && args.len() == 2 =>
+            {
+                let (iv, _) = env.eval_interval(&args[0], &self.consts);
+                Some(widen_if_wraps(iv, &IrTy::U32).unwrap_or(u32_iv))
+            }
+            Expr::Call { callee, args, .. } => {
+                let summary = self.lookup_summary(callee)?;
+                self.callee_requires_proved(env, summary, args)?;
+                summary.direct_handle_idx
+            }
+            Expr::Try(inner, _) => {
+                let Expr::Call { callee, args, .. } = inner.as_ref() else {
+                    return None;
+                };
+                let summary = self.lookup_summary(callee)?;
+                self.callee_requires_proved(env, summary, args)?;
+                summary.ok_handle_idx
+            }
+            Expr::Ident(_, _) | Expr::Field { .. } => {
+                let path = expr_to_path(expr)?;
+                let hk = handle_idx_key(&path);
+                env.vars.get(&hk).copied()
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                if arms.is_empty() {
+                    return None;
+                }
+                let ok_iv = expr_to_path(scrutinee)
+                    .and_then(|sp| env.vars.get(&ok_handle_idx_key(&sp)).copied());
+                let mut joined: Option<Interval> = None;
+                for arm in arms {
+                    let is_ok = arm.pat == "Ok" || arm.pat.ends_with("::Ok");
+                    let arm_iv = if is_ok
+                        && let Some(b) = &arm.binding
+                        && let Some(hiv) = ok_iv
+                    {
+                        let mut arm_env = env.clone();
+                        let hk = handle_idx_key(b);
+                        arm_env.set_ty_bound(&hk, u32_iv);
+                        arm_env.set_var(&hk, hiv, None);
+                        self.eval_handle_idx_interval(&arm_env, &arm.expr)
+                    } else {
+                        self.eval_handle_idx_interval(env, &arm.expr)
+                    }?;
+                    joined = Some(match joined {
+                        None => arm_iv,
+                        Some(prev) => prev.join(arm_iv),
+                    });
+                }
+                joined
+            }
+            _ => None,
         }
     }
 
@@ -460,16 +701,69 @@ impl<'a> Analyzer<'a> {
                     name, ty, value, ..
                 } => {
                     let (mut iv, form) = self.eval_expr(&env, value);
-                    if let Some(st) = ty {
-                        let ir_ty = IrTy::from_surface(st);
+                    let resolved_ty = if let Some(st) = ty {
+                        Some(IrTy::from_surface(st))
+                    } else {
+                        self.infer_expr_ty(value)
+                    };
+                    if let Some(ir_ty) = resolved_ty {
                         self.var_tys.insert(name.clone(), ir_ty.clone());
                         if let Some(t_iv) = Interval::from_ir_ty(&ir_ty) {
+                            env.set_ty_bound(name, t_iv);
                             iv = iv.intersect(t_iv);
                         }
-                    } else if let Some(inferred) = self.infer_expr_ty(value) {
-                        self.var_tys.insert(name.clone(), inferred);
                     }
                     env.set_var(name, iv, form);
+                    if let Some(h_iv) = self.eval_handle_idx_interval(&env, value) {
+                        let hk = handle_idx_key(name);
+                        env.set_ty_bound(&hk, Interval::new(0, i128::from(u32::MAX)));
+                        env.set_var(&hk, h_iv, None);
+                    }
+                    if let Expr::Call { callee, args, .. } = value
+                        && let Some(summary) = self.lookup_summary(callee)
+                        && self.callee_requires_proved(&env, summary, args).is_some()
+                    {
+                        if let Some(ok_h_iv) = summary.ok_handle_idx {
+                            let ok_hk = ok_handle_idx_key(name);
+                            env.set_ty_bound(&ok_hk, Interval::new(0, i128::from(u32::MAX)));
+                            env.set_var(&ok_hk, ok_h_iv, None);
+                        }
+                        let mut facts = Vec::new();
+                        for (&pidx, &piv) in &summary.ok_param_handle_idx {
+                            if let Some(arg) = args.get(pidx)
+                                && let Some(ap) = arg_to_path(arg)
+                            {
+                                facts.push((handle_idx_key(&ap), piv));
+                            }
+                        }
+                        if !facts.is_empty() {
+                            env.result_ok_facts.insert(name.clone(), facts);
+                        }
+                    }
+                    if let Expr::Try(inner, _) = value
+                        && let Expr::Call { callee, args, .. } = inner.as_ref()
+                        && let Some(summary) = self.lookup_summary(callee)
+                        && self.callee_requires_proved(&env, summary, args).is_some()
+                    {
+                        for (&pidx, &piv) in &summary.ok_param_handle_idx {
+                            if let Some(arg) = args.get(pidx)
+                                && let Some(ap) = arg_to_path(arg)
+                            {
+                                env.tighten(&handle_idx_key(&ap), piv);
+                            }
+                        }
+                        for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
+                            if let Some(arg) = args.get(*pidx)
+                                && let Some(ap) = arg_to_path(arg)
+                            {
+                                let target_path = match field_opt {
+                                    Some(f) => format!("{ap}.{f}"),
+                                    None => ap,
+                                };
+                                env.add_diff(name, &target_path, *c);
+                            }
+                        }
+                    }
                     self.apply_callee_ensures(&mut env, name, value);
                 }
                 Stmt::Assign {
@@ -586,12 +880,52 @@ impl<'a> Analyzer<'a> {
                 Stmt::While { cond, body, .. } => {
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &mut mutated);
+                    let mut pre_ivs = BTreeMap::new();
+                    for m in &mutated {
+                        pre_ivs.insert(m.clone(), env.interval_of(m));
+                    }
                     for m in &mutated {
                         env.invalidate_var(m);
                         if let Some(ty) = self.var_tys.get(m).cloned()
                             && let Some(t_iv) = Interval::from_ir_ty(&ty)
                         {
+                            env.set_ty_bound(m, t_iv);
                             env.set_var(m, t_iv, None);
+                        }
+                    }
+                    // Sound monotone induction: preserve lower bound for wrap-free incrementing
+                    // counters and upper bound for wrap-free decrementing counters.
+                    let mut probe_env = env.clone();
+                    probe_env.refine_cond(cond, true, &self.consts);
+                    for m in &mutated {
+                        if let Some(ty_iv) = self.var_tys.get(m).and_then(Interval::from_ir_ty)
+                            && let Some(pre) = pre_ivs.get(m).copied()
+                            && !pre.is_empty()
+                            && let Some(dir) = check_monotone_var_updates(body, m)
+                        {
+                            let cond_iv = probe_env.interval_of(m);
+                            match dir {
+                                MonoDir::Inc(max_step) => {
+                                    if !cond_iv.is_empty()
+                                        && cond_iv
+                                            .hi
+                                            .checked_add(max_step)
+                                            .is_some_and(|hi| hi <= ty_iv.hi)
+                                    {
+                                        env.tighten(m, Interval::new(pre.lo, ty_iv.hi));
+                                    }
+                                }
+                                MonoDir::Dec(max_step) => {
+                                    if !cond_iv.is_empty()
+                                        && cond_iv
+                                            .lo
+                                            .checked_sub(max_step)
+                                            .is_some_and(|lo| lo >= ty_iv.lo)
+                                    {
+                                        env.tighten(m, Interval::new(ty_iv.lo, pre.hi));
+                                    }
+                                }
+                            }
                         }
                     }
                     let _ = self.eval_expr(&env, cond);
@@ -611,8 +945,10 @@ impl<'a> Analyzer<'a> {
                         let _ = self.eval_expr(&env, cond);
                         let mut then_env = env.clone();
                         then_env.refine_cond(cond, true, &self.consts);
+                        self.refine_result_pred(&mut then_env, cond, true);
                         let mut else_env = env.clone();
                         else_env.refine_cond(cond, false, &self.consts);
+                        self.refine_result_pred(&mut else_env, cond, false);
                         let (t_out, t_exit) =
                             self.eval_stmts(then_body, then_env, check_tail_return && is_last);
                         let (e_out, e_exit) =
@@ -711,12 +1047,22 @@ impl<'a> Analyzer<'a> {
                 for a in args {
                     let _ = self.eval_expr(env, a);
                 }
-                if matches!(method.as_str(), "index" | "generation")
-                    && self
-                        .resolve_ty(receiver)
-                        .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
+                if self
+                    .resolve_ty(receiver)
+                    .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
                 {
-                    return (Interval::new(0, i128::from(u32::MAX)), None);
+                    if method == "index"
+                        && let Some(p) = expr_to_path(receiver)
+                    {
+                        let hk = handle_idx_key(&p);
+                        let iv = env
+                            .interval_of(&hk)
+                            .intersect(Interval::new(0, i128::from(u32::MAX)));
+                        return (iv, Some(LinearForm::Alias(hk)));
+                    }
+                    if matches!(method.as_str(), "index" | "generation") {
+                        return (Interval::new(0, i128::from(u32::MAX)), None);
+                    }
                 }
                 (Interval::top(), None)
             }
@@ -794,8 +1140,257 @@ impl<'a> Analyzer<'a> {
             Expr::Bool(_, _) => Some(IrTy::Bool),
             Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(expr),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
+            Expr::Call { callee, .. } => {
+                if callee == "Handle::new" || callee.ends_with("::Handle::new") {
+                    return Some(IrTy::Handle(Box::new(IrTy::U64)));
+                }
+                if let Some(f) = self.lookup_fn_ir(callee) {
+                    return Some(f.ret_ty.clone());
+                }
+                self.module
+                    .externs
+                    .iter()
+                    .find(|ex| ex.name == *callee)
+                    .map(|ex| ex.ret_ty.clone())
+            }
+            Expr::Try(inner, _) => match self.infer_expr_ty(inner)? {
+                IrTy::Result(ok, _) => Some(*ok),
+                _ => None,
+            },
+            Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                if matches!(method.as_str(), "index" | "generation")
+                    && self
+                        .resolve_ty(receiver)
+                        .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
+                {
+                    Some(IrTy::U32)
+                } else if method == "is_valid" {
+                    Some(IrTy::Bool)
+                } else {
+                    None
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                if let Some(IrTy::Result(ok, _)) = self.resolve_ty(scrutinee)
+                    && arms.iter().any(|a| {
+                        (a.pat == "Ok" || a.pat.ends_with("::Ok"))
+                            && a.binding.is_some()
+                            && matches!(&a.expr, Expr::Ident(n, _) if Some(n) == a.binding.as_ref())
+                    })
+                {
+                    return Some(*ok);
+                }
+                arms.iter().find_map(|a| self.infer_expr_ty(&a.expr))
+            }
+            Expr::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let tail_then = then_body.last().and_then(|s| match s {
+                    Stmt::Expr(e) => self.infer_expr_ty(e),
+                    _ => None,
+                });
+                tail_then.or_else(|| {
+                    else_body.last().and_then(|s| match s {
+                        Stmt::Expr(e) => self.infer_expr_ty(e),
+                        _ => None,
+                    })
+                })
+            }
             _ => None,
         }
+    }
+}
+
+fn handle_idx_key(path: &str) -> String {
+    format!("{path}.__handle_idx")
+}
+
+fn ok_handle_idx_key(path: &str) -> String {
+    format!("{path}.__ok_handle_idx")
+}
+
+fn arg_to_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Borrow { target, .. } => arg_to_path(target),
+        other => expr_to_path(other),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MonoDir {
+    Inc(i128),
+    Dec(i128),
+}
+
+fn merge_mono_dir(cur: &mut Option<MonoDir>, next: MonoDir) -> bool {
+    match (*cur, next) {
+        (None, n) => {
+            *cur = Some(n);
+            true
+        }
+        (Some(MonoDir::Inc(a)), MonoDir::Inc(b)) => {
+            *cur = Some(MonoDir::Inc(a.max(b)));
+            true
+        }
+        (Some(MonoDir::Dec(a)), MonoDir::Dec(b)) => {
+            *cur = Some(MonoDir::Dec(a.max(b)));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -> bool {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Assign {
+                name,
+                fields,
+                op,
+                value,
+                ..
+            } => {
+                let path = if fields.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}.{}", fields.join("."))
+                };
+                if path != var {
+                    continue;
+                }
+                let step = match op.to_bin_op() {
+                    Some(BinOp::Add) => match value {
+                        Expr::Int(k, _) if (1..=64).contains(k) => {
+                            Some(MonoDir::Inc(i128::from(*k)))
+                        }
+                        _ => None,
+                    },
+                    Some(BinOp::Sub) => match value {
+                        Expr::Int(k, _) if (1..=64).contains(k) => {
+                            Some(MonoDir::Dec(i128::from(*k)))
+                        }
+                        _ => None,
+                    },
+                    None => match value {
+                        Expr::Bin {
+                            op: BinOp::Add,
+                            lhs,
+                            rhs,
+                            ..
+                        } => {
+                            if expr_to_path(lhs).as_deref() == Some(var)
+                                && let Expr::Int(k, _) = rhs.as_ref()
+                                && (1..=64).contains(k)
+                            {
+                                Some(MonoDir::Inc(i128::from(*k)))
+                            } else if expr_to_path(rhs).as_deref() == Some(var)
+                                && let Expr::Int(k, _) = lhs.as_ref()
+                                && (1..=64).contains(k)
+                            {
+                                Some(MonoDir::Inc(i128::from(*k)))
+                            } else {
+                                None
+                            }
+                        }
+                        Expr::Bin {
+                            op: BinOp::Sub,
+                            lhs,
+                            rhs,
+                            ..
+                        } if expr_to_path(lhs).as_deref() == Some(var)
+                            && let Expr::Int(k, _) = rhs.as_ref()
+                            && (1..=64).contains(k) =>
+                        {
+                            Some(MonoDir::Dec(i128::from(*k)))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(dir) = step else {
+                    return false;
+                };
+                if !merge_mono_dir(out, dir) {
+                    return false;
+                }
+            }
+            Stmt::ForRange { body, .. } | Stmt::While { body, .. } => {
+                if !scan_monotone_updates(body, var, out) {
+                    return false;
+                }
+            }
+            Stmt::Expr(Expr::If {
+                then_body,
+                else_body,
+                ..
+            }) => {
+                if !scan_monotone_updates(then_body, var, out)
+                    || !scan_monotone_updates(else_body, var, out)
+                {
+                    return false;
+                }
+            }
+            Stmt::Expr(Expr::Loop { body, .. }) if !scan_monotone_updates(body, var, out) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn check_monotone_var_updates(stmts: &[Stmt], var: &str) -> Option<MonoDir> {
+    let mut out = None;
+    if scan_monotone_updates(stmts, var, &mut out) {
+        out
+    } else {
+        None
+    }
+}
+
+fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
+    if func.params.len() != 1 || func.ret_ty != IrTy::Bool {
+        return None;
+    }
+    if !matches!(func.params[0].1, IrTy::Result(_, _)) {
+        return None;
+    }
+    let pname = &func.params[0].0;
+    let [
+        Stmt::Expr(Expr::Match {
+            scrutinee, arms, ..
+        }),
+    ] = func.body.as_slice()
+    else {
+        return None;
+    };
+    if expr_to_path(scrutinee).as_deref() != Some(pname.as_str()) {
+        return None;
+    }
+    let mut ok_bool: Option<bool> = None;
+    let mut err_bool: Option<bool> = None;
+    for arm in arms {
+        let Expr::Bool(val, _) = arm.expr else {
+            return None;
+        };
+        if arm.pat == "Ok" || arm.pat.ends_with("::Ok") {
+            ok_bool = Some(val);
+        } else if arm.pat == "Err" || arm.pat.ends_with("::Err") {
+            err_bool = Some(val);
+        } else {
+            return None;
+        }
+    }
+    match (ok_bool, err_bool) {
+        (Some(false), Some(true)) => Some(ResultPredKind::IsErr),
+        (Some(true), Some(false)) => Some(ResultPredKind::IsOk),
+        _ => None,
     }
 }
 
@@ -919,8 +1514,10 @@ fn is_opaque_secret_fn(func: &FnIr) -> bool {
             .any(|(_, ty, is_sec)| *is_sec || matches!(ty, IrTy::SecretHandle))
 }
 
-fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
-    let empty = BTreeMap::new();
+fn build_summaries_pass(
+    module: &ModuleIr,
+    prev: &BTreeMap<String, FnSummary>,
+) -> BTreeMap<String, FnSummary> {
     let mut out = BTreeMap::new();
     for func in &module.functions {
         if is_opaque_secret_fn(func)
@@ -929,7 +1526,7 @@ fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
         {
             continue;
         }
-        let mut analyzer = Analyzer::new(module, func, &empty);
+        let mut analyzer = Analyzer::new(module, func, prev);
         let init_env = analyzer.init_env();
         let body_env = analyzer.eval_requires_else_guards(init_env);
         let _ = analyzer.eval_stmts(&func.body, body_env, true);
@@ -955,6 +1552,14 @@ fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
             .map(|c| c.expr.clone())
             .collect();
         let param_names = func.params.iter().map(|(n, _, _)| n.clone()).collect();
+        let ok_ret_param_diffs = analyzer
+            .ok_ret_param_diffs
+            .map(|m| {
+                m.into_iter()
+                    .map(|((pidx, suf), c)| (pidx, suf, c))
+                    .collect()
+            })
+            .unwrap_or_default();
         out.insert(
             func.name.clone(),
             FnSummary {
@@ -968,6 +1573,19 @@ fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
                 } else {
                     None
                 },
+                direct_handle_idx: if analyzer.direct_handle_idx_seen {
+                    analyzer.direct_handle_idx
+                } else {
+                    None
+                },
+                ok_handle_idx: if analyzer.ok_handle_idx_seen {
+                    analyzer.ok_handle_idx
+                } else {
+                    None
+                },
+                ok_param_handle_idx: analyzer.ok_param_handle_idx.unwrap_or_default(),
+                ok_ret_param_diffs,
+                result_pred: detect_result_pred(func),
                 proved_ensures,
                 plain_requires,
                 param_names,
@@ -975,6 +1593,11 @@ fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
         );
     }
     out
+}
+
+fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
+    let pass1 = build_summaries_pass(module, &BTreeMap::new());
+    build_summaries_pass(module, &pass1)
 }
 
 /// Analyzes one lowered function under `Verify Lane V1`.

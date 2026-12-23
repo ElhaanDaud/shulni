@@ -46,10 +46,10 @@ flowchart LR
 3. **Sum upper bounds:** Entries `(a, b) -> c` encode `a + b <= c` for overflow checks such as `a.cursor <= CAP - len`.
 4. **Linear aliases:** Exact forms `v = a + b` or `v = a + k` transfer bounds to local bindings such as `let end = start + len`.
 
-The analyzer refines states along `if` branches, early `return` paths, and short-circuit `&&` or `||` expressions. Before `for` and `while` loops, it havocs every mutated variable so loop results remain sound.
+The analyzer refines states along `if` branches, early `return` paths, and short-circuit `&&` or `||` expressions. It adds wrap-safe `(x + k) < y` offset refinement, bounded 1-hop difference propagation, and sound monotone `while`-loop induction bounds.
 
 * **Seam guards (`requires ... else <err>`):** The analyzer checks guard and fallback obligations on the failing branch while skipping `` `ensures` ``, then refines the passing branch for the body.
-* **Interprocedural summaries:** For pure same-module callees, a non-recursive pass extracts proved `` `ensures` `` clauses and wraparound-checked `Ok(...)` or scalar return bounds, applied only when the caller proves every plain `requires`.
+* **Interprocedural summaries:** A non-recursive two-pass analyzer extracts proved `` `ensures` `` clauses, `Ok(...)` and scalar bounds, `Handle::index()` bounds, `Result` predicates, and parameter diffs. Callers apply these facts only after proving every plain `requires`.
 
 ---
 
@@ -85,7 +85,7 @@ The falsifier skips inputs that fail `requires`. It skips unconstrained synthesi
 
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` return `unsupported` without symbolic or concrete evaluation.
 * **`K-INV-12` hygiene:** Counterexamples pass `srx_sn::inspect::scrub_secret_text` so secrets, host paths, and 64-character hex hashes never leak.
-* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.1` isolates entries with `@no_trap` metadata. Writes use temporary files plus atomic rename.
+* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.2` isolates entries after precision upgrades. Writes use temporary files plus atomic rename.
 
 ---
 
