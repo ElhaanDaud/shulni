@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Proposed (Pre-Revenue)
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [Landscape](./landscape.md) | [Governance](../GOVERNANCE.md) | [Trademarks](../TRADEMARKS.md) | [Sharbh Business Model](https://github.com/SharbhDev/sharbh/blob/main/design/business.md) | [ADR-0020](https://github.com/SharbhDev/sharbh/blob/main/adr/0020-commercial.md)
+* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [Landscape](./landscape.md) | [Governance](../GOVERNANCE.md) | [Trademarks](../TRADEMARKS.md) | [Sharbh Business Model](https://github.com/SharbhDev/sharbh/blob/main/design/business.md) | [Venture Readiness](https://github.com/SharbhDev/sharbh/blob/main/design/venture.md) | [Diligence Guide](https://github.com/SharbhDev/sharbh/blob/main/design/diligence.md) | [ADR-0020](https://github.com/SharbhDev/sharbh/blob/main/adr/0020-commercial.md)
 
 > [!NOTE]
 > All revenue, pricing, margin, and deal-count figures in this document represent a **Target Model — Pre-Revenue Hypothesis**. Shulni claims zero revenue, zero customers, and zero paid SLAs during pre-`v0.1.0` work.
