@@ -77,11 +77,11 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 * External 3D models, texture files, recorded audio, or font files (`.ttf`, `.woff2`).
 * WebGPU/WGSL backend, Canvas2D fallback renderer, bloom, GPU bitmap HUD, PCM/reverb/HRTF audio, `COOP`/`COEP`, or `SharedArrayBuffer` in M1 and M2.
 * Cookies, Web Storage, `ServiceWorker`, accounts, analytics trackers, or backend leaderboards.
-* Shipping JS or WASM onto `sharbhdev.github.io/shulni` or any non-arcade route on `shulni.sharbh.dev`.
+* Shipping JS or WASM onto `sharbhdev.github.io/shulni` or any non-arcade route on `shulni.dev`.
 
 ---
 
-## Title 1: `EFFECT: BREAKER` (`shulni.sharbh.dev/learn/effects/`)
+## Title 1: `EFFECT: BREAKER` (`shulni.dev/learn/effects/`)
 
 `EFFECT: BREAKER` runs on 3 lanes inside an emerald-obsidian conduit derived from `brand/themes/shulni.toml` (`#08241A` canvas, `#10B981` accent, `#5EEAD4` info, `#6EE7B7` focus ring, CVD-safe `#38BDF8` pass and `#C4B5FD` info). Players start with `100` Core Integrity HP and a `0` to `100` Focus meter (`2.5 s` slow-motion at `0.35x` speed, `+25` per correct action).
 
@@ -108,7 +108,7 @@ Note: SLOC counts non-blank, non-comment Rust lines outside `#[cfg(test)]` modul
 * **Formula:** `score = base_points * min(streak_mult, 4) + focus_bonus + hp_remaining * 10`.
 * **Grades:** `S+` (`>= 9_500`), `S` (`>= 7_500`), `A` (`>= 5_500`), `B` (`>= 3_500`), `C` (`>= 1_500`), `D` (`< 1_500`).
 * **Daily Seed:** `SplitMix64` seeded from `utc_day: u32`. Every player on one UTC date faces the exact same sequence.
-* **Share Summary:** Clipboard plain text with UTC date, game ID, grade, score, streak, fastest intercept ms, and `https://shulni.sharbh.dev/learn/effects/`.
+* **Share Summary:** Clipboard plain text with UTC date, game ID, grade, score, streak, fastest intercept ms, and `https://shulni.dev/learn/effects/`.
 
 ---
 
@@ -124,8 +124,8 @@ flowchart TD
     end
 
     subgraph Surfaces["Published Outputs"]
-        MainSite["shulni.sharbh.dev non-arcade (0 B JS, 0 B WASM)"]
-        PlayRoute["shulni.sharbh.dev/learn/effects/ (CSP Airlock and SRI)"]
+        MainSite["shulni.dev non-arcade (0 B JS, 0 B WASM)"]
+        PlayRoute["shulni.dev/learn/effects/ (CSP Airlock and SRI)"]
         GhPages["sharbhdev.github.io/shulni (0 B JS, 0 B WASM)"]
     end
 
@@ -194,7 +194,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 * **Pros:** Identical game UI on both hosts.
 * **Cons:** Violates the `0 B` JS and `0 B` WASM engineering docs mirror policy.
-* **Decision Trade-Off:** Ship WebGL2 strictly on `shulni.sharbh.dev/learn/effects/` and link to it from GitHub Pages.
+* **Decision Trade-Off:** Ship WebGL2 strictly on `shulni.dev/learn/effects/` and link to it from GitHub Pages.
 
 ---
 
@@ -213,7 +213,7 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 
 * **Title 2 — `ARENA: FLOOR`:** Dedicated `520 KiB` `RP2350` SRAM packing and zero-heap survival puzzle after Title 1 proves conversion.
 * **Live `.sn` Compilation (`v0.4.0` `sn-host`):** Compile player-edited Wave-4 `.sn` rules directly in WebAssembly.
-* **Cross-Portal Discovery Link:** Add an optional outbound card on `sharbh.dev/learn/play/` pointing to `https://shulni.sharbh.dev/learn/effects/`.
+* **Cross-Portal Discovery Link:** Add an optional outbound card on `sharbh.dev/learn/play/` pointing to `https://shulni.dev/learn/effects/`.
 
 ---
 
@@ -236,4 +236,4 @@ Split `deploy-website` in `.github/workflows/ci.yml` into a secretless `build` j
 * Run `cargo fmt --check`, host and `wasm32` `cargo clippy -- -D warnings`, and `cargo test` on `sn-arcade`, `sn-arcade-sys`, and `sn-site`.
 * Run `cargo deny --config deny.toml --manifest-path crates/sn-arcade/Cargo.toml check` and repeat for `sn-arcade-sys`.
 * Run `cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages` with and without `--arcade-dir`.
-* Verify `shulni.sharbh.dev/learn/effects/` in Chrome, Firefox, and Safari: WebGL2 render, `Ignite Forge` gesture and retry-after-breach, `X`/`Esc` X-Ray drawer, `Classic Pure-CSS Drill` toggle, JS-disabled fallback, and `0 B` JS on `/play/` and non-arcade routes.
+* Verify `shulni.dev/learn/effects/` in Chrome, Firefox, and Safari: WebGL2 render, `Ignite Forge` gesture and retry-after-breach, `X`/`Esc` X-Ray drawer, `Classic Pure-CSS Drill` toggle, JS-disabled fallback, and `0 B` JS on `/play/` and non-arcade routes.

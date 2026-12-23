@@ -16,7 +16,7 @@ Welcome to **Shulni (`sn` / `.sn`)**. This guide takes you from a fresh clone to
 | `crates/sn-sys/` | `#![no_std]` system primitives (`SpscRing`, `CoreReactor`, SP 800-90B entropy). |
 | `crates/srx-sn/` | Zero-dependency Stage 1 bootstrap compiler (`frontend`, `ir`, `c11`, `cas`). |
 | `crates/sn-xtask/` | Zero-dependency pure-Rust repo automation (`cargo xtask`). |
-| `crates/sn-site/` | Static portal builder for `shulni.sharbh.dev`. |
+| `crates/sn-site/` | Static portal builder for `shulni.dev`. |
 | `plan/` | Git-native epics, tasks, and Mermaid DAG. |
 
 ## 2. First Local Check Loop

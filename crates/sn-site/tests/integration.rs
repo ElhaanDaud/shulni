@@ -434,7 +434,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
         target: SiteTarget::Website,
         repo: repo.clone(),
         out: web_out.clone(),
-        origin: "https://shulni.sharbh.dev".to_owned(),
+        origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
     })
@@ -465,10 +465,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
     let gh_brand =
         fs::read_to_string(gh_out.join("brand/index.html")).map_err(|e| e.to_string())?;
     assert!(gh_brand.contains("<h3>Wallpapers</h3>"));
-    assert!(
-        gh_brand
-            .contains("https://shulni.sharbh.dev/assets/wallpapers/desktop-shulni-2560x1440.jpg")
-    );
+    assert!(gh_brand.contains("https://shulni.dev/assets/wallpapers/desktop-shulni-2560x1440.jpg"));
     let _ = fs::remove_dir_all(&gh_out);
     Ok(())
 }

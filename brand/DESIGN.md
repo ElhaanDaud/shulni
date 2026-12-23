@@ -18,7 +18,7 @@ spacing_unit_px: 4
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Verbal Identity Kit](./VOICE.md) | [Iconography](./ICONOGRAPHY.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Theme Source](./themes/shulni.toml) | [Vision](../design/vision.md) | [SN-P12 Legibility](../principles/legibility.md)
 
-This document defines the visual grammar, color tokens, typography rules, and accessibility floors for **Shulni (`sn` / `.sn`)** across CLI diagnostics, `shulni.sharbh.dev`, `Prangri` quantized `RGB565` / `DRM_FORMAT_C8` displays (`G13`), and code editors.
+This document defines the visual grammar, color tokens, typography rules, and accessibility floors for **Shulni (`sn` / `.sn`)** across CLI diagnostics, `shulni.dev`, `Prangri` quantized `RGB565` / `DRM_FORMAT_C8` displays (`G13`), and code editors.
 
 ## 1. Unified Emerald Brand Grammar
 
@@ -29,7 +29,7 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 | **Mythic Emblem Register** | Emerald wing (`#059669`), Verification seal (`#4ADE80`), Silver crescent (`#F8FAFC`), Trishula steel (`#94A3B8`) | Artwork (`hero.jpg`, `face.jpg`, `trinity-banner.jpg`, `emblem.jpg`, `icon.jpg`, `mark.svg`), badges, and `status_pass` / verified check seals. |
 | **Editorial UI Register** | `shulni-dark` canvas (`#08241A`), accent (`#10B981`), info (`#5EEAD4`); `shulni-light` canvas (`#ECFDF5`), accent (`#065F46`), info (`#0D645E`) | Low-fatigue editor surfaces, documentation portals, and syntax highlighting sourced from `brand/themes/shulni.toml`. |
 
-**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.sharbh.dev` and `sharbhdev.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
+**Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.dev` and `sharbhdev.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
 
 ## 2. Token Layers
 

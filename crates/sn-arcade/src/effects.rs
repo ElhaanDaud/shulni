@@ -54,7 +54,7 @@ pub struct TitleSpec {
 pub const SPEC_EFFECTS: TitleSpec = TitleSpec {
     id: GAME_ID_EFFECTS,
     tag: "EFFECT:BREAKER",
-    url: "https://shulni.sharbh.dev/learn/effects/",
+    url: "https://shulni.dev/learn/effects/",
     default_rule: "fn eval_row(ev) ! {Io} => sn.check(ev)",
     start_caption: "Wave 1: Focus active. Press F/1 to DENY undeclared ! {Io} leak.",
     captions: [
@@ -102,7 +102,7 @@ pub const SPEC_EFFECTS: TitleSpec = TitleSpec {
 pub const SPEC_ARENA: TitleSpec = TitleSpec {
     id: GAME_ID_ARENA,
     tag: "ARENA:FLOOR",
-    url: "https://shulni.sharbh.dev/learn/arena/",
+    url: "https://shulni.dev/learn/arena/",
     default_rule: "arena.check(sz) ! {} => sram <= 256_KiB",
     start_caption: "Wave 1: Focus active. Press F/1 to REJECT heap alloc on RP2350.",
     captions: [
@@ -150,7 +150,7 @@ pub const SPEC_ARENA: TitleSpec = TitleSpec {
 pub const SPEC_SECRETS: TitleSpec = TitleSpec {
     id: GAME_ID_SECRETS,
     tag: "SECRET:OPAQUE",
-    url: "https://shulni.sharbh.dev/learn/secrets/",
+    url: "https://shulni.dev/learn/secrets/",
     default_rule: "sec.guard(s) ! {} => ct_eq && zeroize && !c11_crypto",
     start_caption: "Wave 1: Focus active. Press F/1 to block non-CT Secret compare.",
     captions: [
@@ -198,7 +198,7 @@ pub const SPEC_SECRETS: TitleSpec = TitleSpec {
 pub const SPEC_CAS: TitleSpec = TitleSpec {
     id: GAME_ID_CAS,
     tag: "CAS:LEASE",
-    url: "https://shulni.sharbh.dev/learn/cas/",
+    url: "https://shulni.dev/learn/cas/",
     default_rule: "cas.lease(h) ! {} => epoch_match && k_inv_12",
     start_caption: "Wave 1: Focus active. Press F/1 to ROLLBACK stale @fn:k lease.",
     captions: [
@@ -246,7 +246,7 @@ pub const SPEC_CAS: TitleSpec = TitleSpec {
 pub const SPEC_FFI: TitleSpec = TitleSpec {
     id: GAME_ID_FFI,
     tag: "C11:STRICT",
-    url: "https://shulni.sharbh.dev/learn/ffi/",
+    url: "https://shulni.dev/learn/ffi/",
     default_rule: "emit.c11(ir) ! {} => pedantic && zero_ub",
     start_caption: "Wave 1: Focus active. Press F/1 to BLOCK signed overflow UB.",
     captions: [
@@ -294,7 +294,7 @@ pub const SPEC_FFI: TitleSpec = TitleSpec {
 pub const SPEC_PQC: TitleSpec = TitleSpec {
     id: GAME_ID_PQC,
     tag: "PQC:XWING",
-    url: "https://shulni.sharbh.dev/learn/pqc/",
+    url: "https://shulni.dev/learn/pqc/",
     default_rule: "pqc.xwing(k) ! {} => fips202 && ct_decap",
     start_caption: "Wave 1: Focus active. Press F/1 to BLOCK classical-only downgrade.",
     captions: [

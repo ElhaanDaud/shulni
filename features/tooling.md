@@ -14,7 +14,7 @@ This document catalogs active and planned developer tools in the Shulni reposito
 | :--- | :--- | :---: | :--- |
 | `srx-sn` | `crates/srx-sn` | `0` | Lexer, parser, canonical formatter, SSA IR, C11 emitter, `edit-CAS`, source-map lookup (`G7`). |
 | `sn-xtask` | `crates/sn-xtask` | `0` | `docs`, `plan`, `agents`, `gates`, `changelog`, `site`, `install-hooks`, `hook`. |
-| `sn-site` | `crates/sn-site` | Standalone | Dual-target zero-JS static portal generator (`shulni.sharbh.dev`, `gh-pages`). |
+| `sn-site` | `crates/sn-site` | Standalone | Dual-target zero-JS static portal generator (`shulni.dev`, `gh-pages`). |
 | `sn-fuzz` | `fuzz/` | Excluded | Five `libfuzzer-sys` targets (`lexer`, `parser`, `ir_check`, `cas_patch`, `c11_emit`). |
 
 ## 2. Planned Tools (`v0.2.0`–`v0.4.0`)
