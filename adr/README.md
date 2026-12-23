@@ -14,3 +14,4 @@ This directory stores sequential Architecture Decision Records named `NNNN-<slug
 | [ADR-0003](./0003-effects-dispatch.md) | Single-Shot Algebraic Effects and Static/Capability Dispatch | **Accepted** | `! { ... }` rows, `BlockFfiPools`, `G11`/`G12` dispatch |
 | [ADR-0004](./0004-wasm-backend.md) | Backend Tier 2 (`wasm32`/`WASI 0.3`) and `OQ-5` Native Evaluation | **Accepted** | `Backend Tier 1/2/3`, `pn-web`, `srx-wasm`, `G10` |
 | [ADR-0005](./0005-trinity-authority.md) | Trinity Repository Authority and Dual-Gate Governance | **Accepted** | `shulni`/`sharbh`/`prangri` split, `plan/`, `sn-xtask` |
+| [ADR-0006](./0006-airgap-proximity.md) | Air-Gap Offline Artifacts and Proximity Mesh Boundaries | **Accepted** | `.srx-depot/` mapping, `OQ-1`/`G8`/`G17`, `RP2350`, `sn-sys` BLE |
