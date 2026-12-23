@@ -757,6 +757,9 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             }
         }
         for (segs, span) in collect_module_refs(&ast) {
+            if segs.len() == 2 && segs[0] == "Handle" && segs[1] == "new" {
+                continue;
+            }
             if segs.len() == 2 && local_or_imported.contains(&segs[0]) {
                 continue;
             }
@@ -964,6 +967,9 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
         let local_or_imported = known_enum_names(&lm.ast);
         for (segs, span) in collect_module_refs(&lm.ast) {
             let full = segs.join("::");
+            if segs.len() == 2 && segs[0] == "Handle" && segs[1] == "new" {
+                continue;
+            }
             if segs.len() == 2 && local_or_imported.contains(&segs[0]) {
                 if let Some(vm) = rewriter.variant_map.get(&full).cloned() {
                     rewriter.variant_map.insert(full, vm);

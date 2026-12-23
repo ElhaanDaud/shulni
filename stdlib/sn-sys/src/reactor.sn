@@ -1,0 +1,291 @@
+use sn_base::lease::LeaseError
+use sn_base::lease::LeaseState
+use sn_base::lease::SlabPool16
+use sn_base::lease::slab_acquire
+use sn_base::lease::slab_begin_drain
+use sn_base::lease::slab_complete_drain
+use sn_base::lease::slab_new
+use sn_base::lease::slab_release_live
+use sn_base::lease::slab_state_of
+
+pub struct BlockFfiPools {
+    net_active: U32,
+    net_cap: U32,
+    fs_active: U32,
+    fs_cap: U32,
+    db_active: U32,
+    db_cap: U32,
+}
+
+pub struct CoreReactor16 {
+    pool: SlabPool16,
+    fd_ids: [U32; 16],
+    cancel_deadlines_ns: [U64; 16],
+    lease_raws: [Handle<U64>; 16],
+    wait_mode: IdleWaitMode,
+    stuck_fd_escalations: U32,
+    slab_exhausted_events: U32,
+    post_free_writes: U32,
+}
+
+pub enum IdleWaitMode {
+    WfiWfeTickless,
+    EpollKqueueIocpWait,
+}
+
+pub enum BlockPoolKind {
+    Net,
+    Fs,
+    Db,
+}
+
+pub enum ReactorError {
+    SlabExhausted,
+    StaleGeneration,
+    InvalidSlot,
+    NotLive,
+    NotDraining,
+    PoolExhausted,
+    PoolUnderflow,
+}
+
+pub const PERIODIC_IDLE_TIMERS: U32 = 0
+
+pub const SQPOLL_ENABLED: Bool = false
+
+fn map_lease_err(err: LeaseError) -> ReactorError {
+    match err {
+        LeaseError::SlabExhausted => ReactorError::SlabExhausted,
+        LeaseError::StaleGeneration => ReactorError::StaleGeneration,
+        LeaseError::InvalidSlot => ReactorError::InvalidSlot,
+        LeaseError::NotLive => ReactorError::NotLive,
+        LeaseError::NotDraining => ReactorError::NotDraining,
+    }
+}
+
+pub fn block_pools_new(net_cap: U32, fs_cap: U32, db_cap: U32) -> BlockFfiPools ! {} {
+    BlockFfiPools { net_active: 0, net_cap: net_cap, fs_active: 0, fs_cap: fs_cap, db_active: 0, db_cap: db_cap }
+}
+
+fn pool_acquire_slot(active: U32, cap: U32) -> Result<U32, ReactorError> {
+    if active >= cap {
+        return Err(ReactorError::PoolExhausted)
+    }
+    Ok(active + 1)
+}
+
+fn pool_release_slot(active: U32) -> Result<U32, ReactorError> {
+    if active == 0 {
+        return Err(ReactorError::PoolUnderflow)
+    }
+    Ok(active - 1)
+}
+
+pub fn block_pools_acquire(p: &mut BlockFfiPools, kind: BlockPoolKind) -> Result<U32, ReactorError> ! {} {
+    let is_net = match kind {
+        BlockPoolKind::Net => true,
+        _ => false,
+    }
+    if is_net {
+        let next = pool_acquire_slot(p.net_active, p.net_cap)?
+        p.net_active = next
+        return Ok(0)
+    }
+    let is_fs = match kind {
+        BlockPoolKind::Fs => true,
+        _ => false,
+    }
+    if is_fs {
+        let next = pool_acquire_slot(p.fs_active, p.fs_cap)?
+        p.fs_active = next
+        return Ok(0)
+    }
+    let next = pool_acquire_slot(p.db_active, p.db_cap)?
+    p.db_active = next
+    Ok(0)
+}
+
+pub fn block_pools_release(p: &mut BlockFfiPools, kind: BlockPoolKind) -> Result<U32, ReactorError> ! {} {
+    let is_net = match kind {
+        BlockPoolKind::Net => true,
+        _ => false,
+    }
+    if is_net {
+        let next = pool_release_slot(p.net_active)?
+        p.net_active = next
+        return Ok(0)
+    }
+    let is_fs = match kind {
+        BlockPoolKind::Fs => true,
+        _ => false,
+    }
+    if is_fs {
+        let next = pool_release_slot(p.fs_active)?
+        p.fs_active = next
+        return Ok(0)
+    }
+    let next = pool_release_slot(p.db_active)?
+    p.db_active = next
+    Ok(0)
+}
+
+pub fn block_pools_active(p: &BlockFfiPools, kind: BlockPoolKind) -> U32 ! {} {
+    match kind {
+        BlockPoolKind::Net => p.net_active,
+        BlockPoolKind::Fs => p.fs_active,
+        BlockPoolKind::Db => p.db_active,
+    }
+}
+
+pub fn reactor_new(draining_cap: U32, wait_mode: IdleWaitMode) -> CoreReactor16 ! {} {
+    CoreReactor16 { pool: slab_new(draining_cap), fd_ids: [0; 16], cancel_deadlines_ns: [0; 16], lease_raws: [Handle::new(0, 0); 16], wait_mode: wait_mode, stuck_fd_escalations: 0, slab_exhausted_events: 0, post_free_writes: 0 }
+}
+
+fn is_lease_exhausted(err: LeaseError) -> Bool {
+    match err {
+        LeaseError::SlabExhausted => true,
+        _ => false,
+    }
+}
+
+fn is_lease_err_handle(r: Result<Handle<U64>, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_lease_err_u32(r: Result<U32, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_lease_err_state(r: Result<LeaseState, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn reactor_submit_io(r: &mut CoreReactor16, fd_id: U32) -> Result<Handle<U64>, ReactorError> ! {} {
+    let res = slab_acquire(&mut r.pool)
+    if is_lease_err_handle(res) {
+        let err = match res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        if is_lease_exhausted(err) {
+            r.slab_exhausted_events += 1
+        }
+        return Err(map_lease_err(err))
+    }
+    let lease = match res {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    let idx = lease.index()
+    r.fd_ids[idx] = fd_id
+    r.cancel_deadlines_ns[idx] = 0
+    r.lease_raws[idx] = lease
+    Ok(lease)
+}
+
+pub fn reactor_cancel_io(r: &mut CoreReactor16, lease: Handle<U64>, now_ns: U64, drain_timeout_ns: U64) -> Result<U32, ReactorError> ! {} {
+    let res = slab_begin_drain(&mut r.pool, lease)
+    if is_lease_err_u32(res) {
+        let err = match res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        if is_lease_exhausted(err) {
+            r.slab_exhausted_events += 1
+        }
+        return Err(map_lease_err(err))
+    }
+    let idx = lease.index()
+    let max_ns = 18446744073709551615
+    let deadline = if now_ns > max_ns - drain_timeout_ns {
+        max_ns
+    } else {
+        now_ns + drain_timeout_ns
+    }
+    r.cancel_deadlines_ns[idx] = deadline
+    Ok(0)
+}
+
+pub fn reactor_complete_io(r: &mut CoreReactor16, lease: Handle<U64>) -> Result<U32, ReactorError> ! {} {
+    let st_res = slab_state_of(&r.pool, lease)
+    if is_lease_err_state(st_res) {
+        let err = match st_res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        return Err(map_lease_err(err))
+    }
+    let st = match st_res {
+        Ok(s) => s,
+        Err(_e) => LeaseState::Free,
+    }
+    let is_free = match st {
+        LeaseState::Free => true,
+        _ => false,
+    }
+    if is_free {
+        return Err(ReactorError::NotLive)
+    }
+    let is_live = match st {
+        LeaseState::Live => true,
+        _ => false,
+    }
+    let done = if is_live {
+        slab_release_live(&mut r.pool, lease)
+    } else {
+        slab_complete_drain(&mut r.pool, lease)
+    }
+    if is_lease_err_u32(done) {
+        let err = match done {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        return Err(map_lease_err(err))
+    }
+    let idx = lease.index()
+    r.fd_ids[idx] = 0
+    r.cancel_deadlines_ns[idx] = 0
+    r.lease_raws[idx] = Handle::new(0, 0)
+    Ok(0)
+}
+
+pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &mut [U32; 16]) -> U32 ! {} {
+    let escalated = 0
+    for idx in 0..16 {
+        let lease = r.lease_raws[idx]
+        let deadline = r.cancel_deadlines_ns[idx]
+        if lease.is_valid() && deadline > 0 && now_ns >= deadline {
+            let st_ok = match slab_state_of(&r.pool, lease) {
+                Ok(s) => match s {
+                    LeaseState::Draining => true,
+                    _ => false,
+                },
+                Err(_e) => false,
+            }
+            if st_ok {
+                let done_ok = !is_lease_err_u32(slab_complete_drain(&mut r.pool, lease))
+                if done_ok {
+                    let fd = r.fd_ids[idx]
+                    r.fd_ids[idx] = 0
+                    r.cancel_deadlines_ns[idx] = 0
+                    r.lease_raws[idx] = Handle::new(0, 0)
+                    r.stuck_fd_escalations += 1
+                    if escalated < 16 {
+                        out_fds[escalated] = fd
+                    }
+                    escalated += 1
+                }
+            }
+        }
+    }
+    escalated
+}

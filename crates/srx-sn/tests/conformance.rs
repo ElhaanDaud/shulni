@@ -5983,3 +5983,290 @@ fn phase_a_ten_thousand_loc_with_contracts_within_100ms() -> Result<(), String> 
     );
     Ok(())
 }
+
+#[test]
+fn v02_sn_stdlib_packages_verify_locks_mcu_profile_and_execute_under_ubsan() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let tc = C11Toolchain::detect();
+
+    for pkg_dir in ["stdlib/sn-base", "stdlib/sn-sys"] {
+        let src_dir = repo_root.join(pkg_dir).join("src");
+        let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("sn") {
+                continue;
+            }
+            let raw = fs::read_to_string(&path).map_err(|e| format!("read {path:?}: {e}"))?;
+            let ast = parse_module(&path.display().to_string(), &raw)
+                .map_err(|e| format!("parse {path:?}: {e:?}"))?;
+            let formatted = format_module(&ast);
+            assert_eq!(raw, formatted, "non-canonical formatting in {path:?}");
+        }
+    }
+
+    let base_manifest = repo_root.join("stdlib/sn-base/sn.toml");
+    let sys_manifest = repo_root.join("stdlib/sn-sys/sn.toml");
+
+    let (base_pkg, base_ir) = srx_sn::pkg::check_package_with_profile(
+        &base_manifest,
+        srx_sn::ir::TargetProfile::HostOsSlab,
+    )
+    .map_err(|e| format!("check sn_base host: {e:?}"))?;
+    let (sys_pkg, sys_ir) = srx_sn::pkg::check_package_with_profile(
+        &sys_manifest,
+        srx_sn::ir::TargetProfile::HostOsSlab,
+    )
+    .map_err(|e| format!("check sn_sys host: {e:?}"))?;
+
+    // Full sn_base includes host-only Aes256GcmSivHostOnly policy; McuStaticVault must reject it (G17.4).
+    let mcu_base_errs = srx_sn::pkg::check_package_with_profile(
+        &base_manifest,
+        srx_sn::ir::TargetProfile::McuStaticVault,
+    )
+    .err()
+    .ok_or("expected PQC_PROFILE rejection for full sn_base under McuStaticVault")?;
+    assert!(
+        mcu_base_errs.iter().any(|d| d.code == "PQC_PROFILE"),
+        "expected PQC_PROFILE on McuStaticVault, got: {mcu_base_errs:?}"
+    );
+
+    // MCU-eligible stdlib modules compile cleanly under McuStaticVault with zero Alloc (G5).
+    for rel in [
+        "stdlib/sn-base/src/math.sn",
+        "stdlib/sn-base/src/slice.sn",
+        "stdlib/sn-base/src/lease.sn",
+        "stdlib/sn-sys/src/spsc.sn",
+    ] {
+        let path = repo_root.join(rel);
+        let src = fs::read_to_string(&path).map_err(|e| format!("read {rel}: {e}"))?;
+        let mcu_ir =
+            srx_sn::check_source_with_profile(rel, &src, srx_sn::ir::TargetProfile::McuStaticVault)
+                .map_err(|e| format!("check {rel} mcu: {e:?}"))?;
+        for f in &mcu_ir.functions {
+            assert!(
+                !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
+                "{rel}::{} unexpectedly requires Alloc",
+                f.name
+            );
+        }
+    }
+
+    for (name, ir_mod) in [("sn_base", &base_ir), ("sn_sys", &sys_ir)] {
+        for f in &ir_mod.functions {
+            assert!(
+                !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
+                "{name}::{} unexpectedly requires Alloc",
+                f.name
+            );
+        }
+        let max_struct_bytes = ir_mod.structs.iter().map(|s| s.size).sum::<usize>();
+        let max_frame_bytes = ir_mod
+            .functions
+            .iter()
+            .map(|f| f.frame_layout.frame_bytes)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_struct_bytes.saturating_add(max_frame_bytes) < 256 * 1024,
+            "{name} exceeds 256 KiB static SRAM budget: structs={max_struct_bytes} frame={max_frame_bytes}"
+        );
+    }
+
+    let base_lock = fs::read_to_string(repo_root.join("stdlib/sn-base/sn.lock"))
+        .map_err(|e| format!("read sn_base sn.lock: {e}"))?;
+    srx_sn::pkg::verify_lockfile(&base_lock, &base_pkg.lock)?;
+    let sys_lock = fs::read_to_string(repo_root.join("stdlib/sn-sys/sn.lock"))
+        .map_err(|e| format!("read sn_sys sn.lock: {e}"))?;
+    srx_sn::pkg::verify_lockfile(&sys_lock, &sys_pkg.lock)?;
+
+    let dir = temp_dir("v02-sn-stdlib-ubsan");
+
+    // Cross-package MCU app importing non-host-only sn_base + sn_sys modules passes McuStaticVault (G5).
+    let mcu_app_dir = dir.join("mcu_app");
+    let mcu_src_dir = mcu_app_dir.join("src");
+    fs::create_dir_all(&mcu_src_dir).map_err(|e| e.to_string())?;
+    let base_abs = repo_root.join("stdlib/sn-base").display().to_string();
+    let sys_abs = repo_root.join("stdlib/sn-sys").display().to_string();
+    let mcu_manifest = mcu_app_dir.join("sn.toml");
+    fs::write(
+        &mcu_manifest,
+        format!(
+            "[package]\nname = \"mcu_app\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{base_abs}\" }}\nsn_sys = {{ path = \"{sys_abs}\" }}\n"
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        mcu_src_dir.join("lib.sn"),
+        r#"use sn_base::math::trap_add_u64
+use sn_base::slice::arena_new
+use sn_base::lease::slab_new
+use sn_sys::spsc::spsc_new
+use sn_sys::reactor::reactor_new
+use sn_sys::reactor::IdleWaitMode
+
+pub fn mcu_smoke() -> U32 ! {} {
+    let _a = arena_new(1)
+    let _p = slab_new(2)
+    let _s = spsc_new()
+    let _r = reactor_new(2, IdleWaitMode::WfiWfeTickless)
+    match trap_add_u64(1, 2) {
+        Ok(v) => v,
+        Err(_e) => 0,
+    }
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let (_mcu_pkg, mcu_ir) = srx_sn::pkg::check_package_with_profile(
+        &mcu_manifest,
+        srx_sn::ir::TargetProfile::McuStaticVault,
+    )
+    .map_err(|e| format!("check mcu_app under McuStaticVault: {e:?}"))?;
+    for f in &mcu_ir.functions {
+        assert!(
+            !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
+            "mcu_app::{} unexpectedly requires Alloc",
+            f.name
+        );
+    }
+    for (crate_name, ir_mod, driver_c) in [
+        (
+            "sn_base",
+            &base_ir,
+            r#"
+#include "sn_base.h"
+#include <stdint.h>
+_Static_assert(sizeof(srx_slice__ArenaSlice_t) == 16u, "ArenaSlice must be 16 B");
+_Static_assert(sizeof(srx_crypto__PqcSuiteMeta_t) == 24u, "PqcSuiteMeta must be 24 B");
+_Static_assert(sizeof(srx_crypto__PqcEnvelopeHeader_t) == 24u, "PqcEnvelopeHeader must be 24 B");
+int main(void) {
+    return sn_sn_base_self_test() == 0u ? 0 : 1;
+}
+"#,
+        ),
+        (
+            "sn_sys",
+            &sys_ir,
+            r#"
+#include "sn_sys.h"
+#include <stdint.h>
+_Static_assert(sizeof(srx_spsc__SpscRing16_t) > 0u, "SpscRing16 must be sized");
+_Static_assert(sizeof(srx_reactor__CoreReactor16_t) > 0u, "CoreReactor16 must be sized");
+int main(void) {
+    return sn_sn_sys_parity_suite() == 0u ? 0 : 1;
+}
+"#,
+        ),
+    ] {
+        let out_dir = dir.join(crate_name);
+        let abi_dir = out_dir.join("abi");
+        let artifacts = srx_sn::c11::emit_c11(ir_mod, crate_name)
+            .map_err(|e| format!("emit_c11 {crate_name}: {e:?}"))?;
+        srx_sn::c11::write_artifacts(&artifacts, &out_dir, &abi_dir, crate_name)?;
+        let c_path = out_dir.join(format!("{crate_name}.c"));
+        let driver_path = out_dir.join("driver.c");
+        let bin_path = out_dir.join("run");
+        fs::write(&driver_path, driver_c).map_err(|e| e.to_string())?;
+        tc.compile_and_link(
+            &out_dir,
+            &abi_dir,
+            &[&c_path, &driver_path],
+            &bin_path,
+            false,
+            false,
+            SanMode::Ubsan,
+        )?;
+        let run = Command::new(&bin_path)
+            .output()
+            .map_err(|e| format!("run {crate_name}: {e}"))?;
+        assert!(
+            run.status.success(),
+            "{crate_name} parity failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    let stdlib_idx = srx_sn::guide::render_stdlib_index();
+    let idx_tokens =
+        srx_sn::guide::validate_stdlib_index(&stdlib_idx, srx_sn::guide::MAX_STDLIB_INDEX_TOKENS)?;
+    assert!(
+        idx_tokens <= srx_sn::guide::MAX_STDLIB_INDEX_TOKENS,
+        "stdlib index exceeded token cap: {idx_tokens}"
+    );
+    assert!(stdlib_idx.contains("stdlib/sn-base"));
+    assert!(stdlib_idx.contains("stdlib/sn-sys"));
+    Ok(())
+}
+
+#[test]
+fn v02_field_index_assign_enforces_sn_mem_01_and_executes_under_ubsan() -> Result<(), String> {
+    let bad_src = r#"
+pub struct BoxArr {
+    arr: [U32; 4],
+}
+
+pub fn bad(b: &BoxArr) -> U32 ! {} {
+    b.arr[0] = 1
+    b.arr[0]
+}
+"#;
+    let errs = check_source("bad_field_idx.sn", bad_src)
+        .err()
+        .ok_or("expected SN_MEM_01 for immutable field-index assign")?;
+    assert!(
+        errs.iter().any(|d| d.code == "SN_MEM_01"),
+        "expected SN_MEM_01, got: {errs:?}"
+    );
+
+    let ok_src = r#"
+pub struct BoxArr {
+    arr: [U32; 4],
+}
+
+pub struct Outer {
+    inner: BoxArr,
+}
+
+pub fn add_slot(b: &mut BoxArr, idx: U32, delta: U32) -> U32 ! {} {
+    b.arr[idx] += delta
+    b.arr[idx]
+}
+
+pub fn run_test() -> U32 ! {} {
+    let o = Outer {
+        inner: BoxArr {
+            arr: [1, 2, 3, 4],
+        },
+    }
+    o.inner.arr[2] += 10
+    let updated = add_slot(&mut o.inner, 1, 20)
+    o.inner.arr[2] + updated
+}
+"#;
+    let ast = parse_module("ok_field_idx.sn", ok_src).map_err(|e| format!("parse: {e:?}"))?;
+    let formatted = format_module(&ast);
+    let reparsed =
+        parse_module("ok_field_idx.sn", &formatted).map_err(|e| format!("reparse: {e:?}"))?;
+    assert_eq!(formatted, format_module(&reparsed), "fmt not idempotent");
+
+    let driver = r#"
+#include "field_idx_exec.h"
+int main(void) {
+    return sn_run_test() == 35u ? 0 : 1;
+}
+"#;
+    let run = compile_link_and_run_c11("field_idx_exec", &formatted, driver)?;
+    assert!(
+        run.status.success(),
+        "field_idx_exec failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    Ok(())
+}

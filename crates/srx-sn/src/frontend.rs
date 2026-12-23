@@ -370,6 +370,7 @@ pub enum Stmt {
     },
     IndexAssign {
         name: String,
+        fields: Vec<String>,
         index: Expr,
         op: AssignOp,
         value: Expr,
@@ -1099,7 +1100,7 @@ impl<'a> Parser<'a> {
         Some((cursor, op))
     }
 
-    fn match_index_assign_prefix(&self) -> Option<AssignOp> {
+    fn match_index_assign_prefix(&self) -> Option<(usize, AssignOp)> {
         let first = self.toks.get(self.pos)?;
         let TokKind::Ident(name) = &first.kind else {
             return None;
@@ -1120,10 +1121,20 @@ impl<'a> Parser<'a> {
         ) {
             return None;
         }
-        if !matches!(self.toks.get(self.pos + 1)?.kind, TokKind::LBracket) {
+        let mut lbracket_idx = self.pos + 1;
+        while let (Some(dot), Some(field)) =
+            (self.toks.get(lbracket_idx), self.toks.get(lbracket_idx + 1))
+        {
+            if matches!(dot.kind, TokKind::Dot) && matches!(field.kind, TokKind::Ident(_)) {
+                lbracket_idx += 2;
+            } else {
+                break;
+            }
+        }
+        if !matches!(self.toks.get(lbracket_idx)?.kind, TokKind::LBracket) {
             return None;
         }
-        let mut cursor = self.pos + 2;
+        let mut cursor = lbracket_idx + 1;
         let mut depth = 1usize;
         while cursor < self.toks.len() && depth > 0 {
             match self.toks[cursor].kind {
@@ -1137,7 +1148,8 @@ impl<'a> Parser<'a> {
         if depth != 0 {
             return None;
         }
-        Self::assign_op_of(&self.toks.get(cursor)?.kind)
+        let op = Self::assign_op_of(&self.toks.get(cursor)?.kind)?;
+        Some((lbracket_idx, op))
     }
 
     fn bump(&mut self) -> Tok {
@@ -2024,8 +2036,14 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
                 stmts.push(Stmt::Continue(span));
-            } else if let Some(op) = self.match_index_assign_prefix() {
+            } else if let Some((lbracket_idx, op)) = self.match_index_assign_prefix() {
                 let (name, span) = self.expect_ident()?;
+                let mut fields = Vec::new();
+                while self.pos < lbracket_idx {
+                    self.expect_tok(&TokKind::Dot)?;
+                    let (field, _) = self.expect_ident()?;
+                    fields.push(field);
+                }
                 self.expect_tok(&TokKind::LBracket)?;
                 let prev_allow = self.allow_struct_lit;
                 self.allow_struct_lit = true;
@@ -2040,6 +2058,7 @@ impl<'a> Parser<'a> {
                 }
                 stmts.push(Stmt::IndexAssign {
                     name,
+                    fields,
                     index,
                     op,
                     value,
@@ -2773,12 +2792,17 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
             }
             Stmt::IndexAssign {
                 name,
+                fields,
                 index,
                 op,
                 value,
                 ..
             } => {
                 out.push_str(name);
+                for field in fields {
+                    out.push('.');
+                    out.push_str(field);
+                }
                 out.push('[');
                 fmt_expr(index, out, indent);
                 out.push_str("] ");

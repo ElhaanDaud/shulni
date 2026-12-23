@@ -1,0 +1,118 @@
+pub struct SlabPool16 {
+    states: [U32; 16],
+    gens: [U32; 16],
+    draining_cap: U32,
+    live_count: U32,
+    draining_count: U32,
+}
+
+pub enum LeaseState {
+    Free,
+    Live,
+    Draining,
+}
+
+pub enum LeaseError {
+    SlabExhausted,
+    StaleGeneration,
+    InvalidSlot,
+    NotLive,
+    NotDraining,
+}
+
+pub const SLAB_POOL_16_CAP: U32 = 16
+
+fn next_gen(cur: U32) -> U32 {
+    let next = cur + 1 & 4294967295
+    if next == 0 {
+        return 1
+    }
+    next
+}
+
+pub fn slab_new(draining_cap: U32) -> SlabPool16 ! {} {
+    SlabPool16 { states: [0; 16], gens: [1; 16], draining_cap: draining_cap, live_count: 0, draining_count: 0 }
+}
+
+pub fn slab_acquire(pool: &mut SlabPool16) -> Result<Handle<U64>, LeaseError> ! {} {
+    for idx in 0..16 {
+        if pool.states[idx] == 0 {
+            let gen = pool.gens[idx]
+            if gen == 0 {
+                return Err(LeaseError::InvalidSlot)
+            }
+            pool.states[idx] = 1
+            pool.live_count += 1
+            return Ok(Handle::new(idx, gen))
+        }
+    }
+    Err(LeaseError::SlabExhausted)
+}
+
+fn check_slot_gen(pool: &SlabPool16, lease: Handle<U64>) -> Result<U32, LeaseError> {
+    if !lease.is_valid() {
+        return Err(LeaseError::InvalidSlot)
+    }
+    let idx = lease.index()
+    if idx >= SLAB_POOL_16_CAP {
+        return Err(LeaseError::InvalidSlot)
+    }
+    if pool.gens[idx] != lease.generation() {
+        return Err(LeaseError::StaleGeneration)
+    }
+    Ok(idx)
+}
+
+pub fn slab_state_of(pool: &SlabPool16, lease: Handle<U64>) -> Result<LeaseState, LeaseError> ! {} {
+    let idx = check_slot_gen(pool, lease)?
+    let st = pool.states[idx]
+    if st == 0 {
+        return Ok(LeaseState::Free)
+    }
+    if st == 1 {
+        return Ok(LeaseState::Live)
+    }
+    Ok(LeaseState::Draining)
+}
+
+pub fn slab_begin_drain(pool: &mut SlabPool16, lease: Handle<U64>) -> Result<U32, LeaseError> ! {} {
+    if pool.draining_count >= pool.draining_cap {
+        return Err(LeaseError::SlabExhausted)
+    }
+    let idx = check_slot_gen(pool, lease)?
+    if pool.states[idx] != 1 {
+        return Err(LeaseError::NotLive)
+    }
+    pool.states[idx] = 2
+    if pool.live_count > 0 {
+        pool.live_count -= 1
+    }
+    pool.draining_count += 1
+    Ok(0)
+}
+
+pub fn slab_complete_drain(pool: &mut SlabPool16, lease: Handle<U64>) -> Result<U32, LeaseError> ! {} {
+    let idx = check_slot_gen(pool, lease)?
+    if pool.states[idx] != 2 {
+        return Err(LeaseError::NotDraining)
+    }
+    pool.gens[idx] = next_gen(pool.gens[idx])
+    pool.states[idx] = 0
+    if pool.draining_count > 0 {
+        pool.draining_count -= 1
+    }
+    Ok(0)
+}
+
+pub fn slab_release_live(pool: &mut SlabPool16, lease: Handle<U64>) -> Result<U32, LeaseError> ! {} {
+    let idx = check_slot_gen(pool, lease)?
+    if pool.states[idx] != 1 {
+        return Err(LeaseError::NotLive)
+    }
+    pool.gens[idx] = next_gen(pool.gens[idx])
+    pool.states[idx] = 0
+    if pool.live_count > 0 {
+        pool.live_count -= 1
+    }
+    Ok(0)
+}

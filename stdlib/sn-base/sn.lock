@@ -1,0 +1,34 @@
+schema_version = 1
+package_name = "sn_base"
+package_version = "0.2.0"
+manifest_sha256 = "42f3dd15b94ba95071d995f7095443a6427f72ae88e031e38b39fcbab883c74a"
+
+[[module]]
+name = "crypto"
+path = "src/crypto.sn"
+sha256 = "14f7eec124441e8983e348eb3fc262520fa0459e6995c458ea25e36a8c1810cc"
+imports = []
+
+[[module]]
+name = "lease"
+path = "src/lease.sn"
+sha256 = "25d2ea98c5e0c87311d5360429fedf407911c1647be11700a6f82c91f0e947fb"
+imports = []
+
+[[module]]
+name = "math"
+path = "src/math.sn"
+sha256 = "e435b5a85d9a7470626c6448f0f91e3a09e921336ed72c36827d8f3489446fa7"
+imports = []
+
+[[module]]
+name = "slice"
+path = "src/slice.sn"
+sha256 = "ac05f45a93c29ce83eb9a0e6645e59fafad9f5f070048701f133c88be350b442"
+imports = []
+
+[[module]]
+name = "sn_base"
+path = "src/lib.sn"
+sha256 = "fe1f60ec0d97f0d41149e8529f88b69ee6d0468acd8615c4d68b260f182db2fb"
+imports = ["crypto", "lease", "math", "slice"]

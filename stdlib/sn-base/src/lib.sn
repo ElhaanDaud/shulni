@@ -1,0 +1,230 @@
+pub use crypto::CryptoError
+pub use crypto::CryptoSuite
+pub use crypto::PqcEnvelopeHeader
+pub use crypto::PqcSuiteMeta
+pub use crypto::SRX_PQC_ABI_VERSION
+pub use crypto::TargetProfile
+pub use crypto::envelope_header_new
+pub use crypto::envelope_header_validate
+pub use crypto::suite_from_wire_id
+pub use crypto::suite_metadata
+pub use crypto::suite_wire_id
+pub use crypto::validate_sign_suite
+pub use crypto::validate_suite_for_profile
+pub use crypto::validate_x25519_mlkem768_shares
+pub use lease::LeaseError
+pub use lease::LeaseState
+pub use lease::SlabPool16
+pub use lease::slab_acquire
+pub use lease::slab_begin_drain
+pub use lease::slab_complete_drain
+pub use lease::slab_new
+pub use lease::slab_release_live
+pub use lease::slab_state_of
+pub use math::SRX_ABI_VERSION
+pub use math::TrapKind
+pub use math::trap_add_u64
+pub use math::trap_div_u64
+pub use math::trap_mul_u64
+pub use math::trap_rem_u64
+pub use math::trap_sub_u64
+pub use math::wrap_add_u64
+pub use math::wrap_mul_u64
+pub use math::wrap_sub_u64
+pub use slice::ArenaSlice
+pub use slice::FrameArena256
+pub use slice::SliceError
+pub use slice::arena_alloc_zeroed
+pub use slice::arena_new
+pub use slice::arena_read_byte
+pub use slice::arena_remaining
+pub use slice::arena_reset
+pub use slice::arena_validate_slice
+pub use slice::arena_write_byte
+
+fn is_ok_u64(r: Result<U64, TrapKind>, want: U64) -> Bool {
+    match r {
+        Ok(v) => v == want,
+        Err(_e) => false,
+    }
+}
+
+fn is_err_trap(r: Result<U64, TrapKind>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_slice_res(r: Result<ArenaSlice, SliceError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_slice_u32(r: Result<U32, SliceError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_slice_u8(r: Result<U8, SliceError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_lease_u32(r: Result<U32, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_lease_handle(r: Result<Handle<U64>, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_crypto_u32(r: Result<U32, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_crypto_suite(r: Result<CryptoSuite, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn sn_base_self_test() -> U32 ! {} {
+    if SRX_ABI_VERSION != 1 {
+        return 1
+    }
+    if !is_ok_u64(trap_add_u64(40, 2), 42) {
+        return 2
+    }
+    if !is_err_trap(trap_add_u64(18446744073709551615, 1)) {
+        return 3
+    }
+    if !is_err_trap(trap_sub_u64(1, 2)) {
+        return 4
+    }
+    if !is_err_trap(trap_mul_u64(18446744073709551615, 2)) {
+        return 5
+    }
+    if !is_err_trap(trap_div_u64(9, 0)) {
+        return 6
+    }
+    if !is_err_trap(trap_rem_u64(9, 0)) {
+        return 7
+    }
+    if wrap_add_u64(18446744073709551615, 1) != 0 {
+        return 8
+    }
+    let arena = arena_new(7)
+    let r_s1 = arena_alloc_zeroed(&mut arena, 64)
+    if is_err_slice_res(r_s1) {
+        return 9
+    }
+    let s1 = match r_s1 {
+        Ok(s) => s,
+        Err(_e) => ArenaSlice { arena_id: 0, offset: 0, len: 0, reserved: 0 },
+    }
+    if s1.arena_id != 7 || s1.offset != 0 || s1.len != 64 || arena_remaining(&arena) != 192 {
+        return 10
+    }
+    if is_err_slice_u32(arena_write_byte(&mut arena, s1, 5, 171)) {
+        return 11
+    }
+    let r_rb = arena_read_byte(&arena, s1, 5)
+    if is_err_slice_u8(r_rb) {
+        return 12
+    }
+    let rb = match r_rb {
+        Ok(v) => v,
+        Err(_e) => 0,
+    }
+    if rb != 171 {
+        return 13
+    }
+    if !is_err_slice_res(arena_alloc_zeroed(&mut arena, 200)) {
+        return 14
+    }
+    arena_reset(&mut arena)
+    if arena_remaining(&arena) != 256 {
+        return 15
+    }
+    let pool = slab_new(2)
+    let r_h0 = slab_acquire(&mut pool)
+    if is_err_lease_handle(r_h0) {
+        return 16
+    }
+    let h0 = match r_h0 {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if !h0.is_valid() || h0.index() != 0 || h0.generation() != 1 {
+        return 17
+    }
+    if is_err_lease_u32(slab_begin_drain(&mut pool, h0)) {
+        return 18
+    }
+    if is_err_lease_u32(slab_complete_drain(&mut pool, h0)) {
+        return 19
+    }
+    if !is_err_lease_u32(slab_release_live(&mut pool, h0)) {
+        return 20
+    }
+    for _i in 0..100 {
+        let rh = slab_acquire(&mut pool)
+        if is_err_lease_handle(rh) {
+            return 21
+        }
+        let h = match rh {
+            Ok(v) => v,
+            Err(_e) => Handle::new(0, 0),
+        }
+        if is_err_lease_u32(slab_release_live(&mut pool, h)) {
+            return 22
+        }
+    }
+    if pool.live_count != 0 || pool.draining_count != 0 {
+        return 23
+    }
+    let meta = suite_metadata()
+    if meta.abi_version != 1 || meta.client_share_bytes != 1216 || meta.server_share_bytes != 1120 || meta.xwing_label_len != 6 {
+        return 24
+    }
+    if is_err_crypto_u32(validate_suite_for_profile(CryptoSuite::Aes256GcmSivHostOnly, TargetProfile::Host)) {
+        return 25
+    }
+    if !is_err_crypto_u32(validate_suite_for_profile(CryptoSuite::Aes256GcmSivHostOnly, TargetProfile::McuRp2350)) {
+        return 26
+    }
+    if !is_err_crypto_u32(validate_sign_suite(CryptoSuite::SlhDsaVerifyOnly, TargetProfile::Host)) {
+        return 27
+    }
+    if is_err_crypto_u32(validate_x25519_mlkem768_shares(1216, 1120)) {
+        return 28
+    }
+    if !is_err_crypto_u32(validate_x25519_mlkem768_shares(1215, 1120)) {
+        return 29
+    }
+    let hdr = envelope_header_new(CryptoSuite::Aes256GcmSivHostOnly, 99, 12, 48)
+    if is_err_crypto_suite(envelope_header_validate(&hdr, TargetProfile::Host)) {
+        return 30
+    }
+    if !is_err_crypto_suite(envelope_header_validate(&hdr, TargetProfile::McuRp2350)) {
+        return 31
+    }
+    0
+}

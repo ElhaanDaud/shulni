@@ -1593,6 +1593,7 @@ pub fn lower_and_check_with_config(
                 }
                 Stmt::IndexAssign {
                     name,
+                    fields: _,
                     index,
                     op: _,
                     value,
@@ -2521,11 +2522,32 @@ fn infer_ir_expr_ty(
                 unify_ir_tys(tt, et)
             }
         }
-        Expr::Match { arms, .. } => {
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            let scr_ty = infer_ir_expr_ty(scrutinee, locals_scope, ty_ctx);
             let mut acc = IrTy::Unit;
             for arm in arms {
-                let t = infer_ir_expr_ty(&arm.expr, locals_scope, ty_ctx);
-                acc = unify_ir_tys(acc, t);
+                let arm_ty = if let Some(binding) = &arm.binding {
+                    let b_ty = match (&scr_ty, arm.pat.as_str()) {
+                        (IrTy::Option(inner), "Some") => (**inner).clone(),
+                        (IrTy::Result(ok, _), "Ok") => (**ok).clone(),
+                        (IrTy::Result(_, err), "Err") => (**err).clone(),
+                        _ => ty_ctx
+                            .tagged_variant_payloads
+                            .get(&arm.pat)
+                            .cloned()
+                            .unwrap_or(IrTy::U64),
+                    };
+                    let mut scoped = locals_scope.to_vec();
+                    let mut arm_scope = BTreeMap::new();
+                    arm_scope.insert(binding.clone(), b_ty);
+                    scoped.push(arm_scope);
+                    infer_ir_expr_ty(&arm.expr, &scoped, ty_ctx)
+                } else {
+                    infer_ir_expr_ty(&arm.expr, locals_scope, ty_ctx)
+                };
+                acc = unify_ir_tys(acc, arm_ty);
             }
             acc
         }
@@ -2723,6 +2745,7 @@ fn check_nested_stmts(
             }
             Stmt::IndexAssign {
                 name,
+                fields: _,
                 index,
                 op: _,
                 value,

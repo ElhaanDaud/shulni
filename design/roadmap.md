@@ -27,7 +27,7 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | `ir.rs` generics, arrays, tagged enums | `Option<T>`, `Result<T, E>`, tagged enums, `[T; N]`, user generics, and closed static interfaces monomorphize with zero erasure (`t-v01-real-types`, `t-v02-generics`). | Live (`v0.2.0` done) |
 | `c11.rs` `Yield` state-machine hoisting | Multi-block `while`/`switch` state machine, hoisted pointer-free live slots (`srx_slice_t`), computed topological subframes, and `1023`-case ISO C11 chunking (`t-v01-yield-hoisting`). | Live (`v0.1.0` done) |
 | `guide.rs` `LLGUIDANCE_EBNF` | Synced 1:1 with `frontend.rs` (`t-v01-ebnf-sync` done; `::` paths staged with `t-v01-real-types` / `t-v02-modules`). | Live (`v0.0.1` -> `v0.1.0`) |
-| `sn-base` & `sn-sys` | Pure `#![no_std]` Rust crates today; `.sn`-native stdlib modules arrive in `v0.2.0` (`SN-DEF-005`). | `v0.2.0` |
+| `sn-base` & `sn-sys` | Native `.sn` stdlib packages `stdlib/sn-base` and `stdlib/sn-sys` (`sn.toml`, `sn.lock`, zero `! {Alloc}`) pass `HostOsSlab` and UBSan alongside the `#![no_std]` Rust bootstrap crates; `PQC_PROFILE` rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, `lease`, `spsc`, and `reactor` pass `McuStaticVault` (`t-v02-sn-stdlib`). | Live (`v0.2.0` done) |
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
 | `Backend Tier 2` (`sn-emit-wasm`) | Planned ahead of Sharbh `v0.4.0` `srx-wasm` (`SN-DEF-006`). | `v0.3.0` |
 | Physical `G0`/`G2`/`G14` & `G17.1`–`G17.2` | Harnesses ready; physical Pi Zero 2 W, `RP2350`, `7B–14B` models, and ACVP/dudect runs pending (`SN-DEF-007`). | `v0.1.0`–`v0.3.0` |

@@ -1,0 +1,134 @@
+use sn_base::crypto::CryptoError
+
+pub struct EntropyHealth {
+    stepping: SiliconStepping,
+    rct_cutoff: U32,
+    rct_has_last: Bool,
+    rct_last: U8,
+    rct_run_len: U32,
+    apt_cutoff: U32,
+    apt_has_ref: Bool,
+    apt_ref: U8,
+    apt_window_count: U32,
+    apt_matches: U32,
+    startup_samples: U32,
+    startup_target: U32,
+    bytes_since_reseed: U64,
+    power_loss_reseed_required: Bool,
+    faulted: Bool,
+}
+
+pub enum SiliconStepping {
+    HostOs,
+    Rp2350A2,
+    Rp2350A4,
+}
+
+pub const STARTUP_HEALTH_SAMPLES: U32 = 64
+
+pub const APT_WINDOW_SIZE: U32 = 512
+
+pub const DEFAULT_RCT_CUTOFF: U32 = 31
+
+pub const DEFAULT_APT_CUTOFF: U32 = 325
+
+pub const MAX_BYTES_PER_RESEED: U64 = 65536
+
+pub fn stepping_startup_target(s: SiliconStepping) -> U32 ! {} {
+    match s {
+        SiliconStepping::Rp2350A2 => STARTUP_HEALTH_SAMPLES * 2,
+        SiliconStepping::HostOs => STARTUP_HEALTH_SAMPLES,
+        SiliconStepping::Rp2350A4 => STARTUP_HEALTH_SAMPLES,
+    }
+}
+
+pub fn entropy_new(stepping: SiliconStepping) -> EntropyHealth ! {} {
+    EntropyHealth { stepping: stepping, rct_cutoff: DEFAULT_RCT_CUTOFF, rct_has_last: false, rct_last: 0, rct_run_len: 0, apt_cutoff: DEFAULT_APT_CUTOFF, apt_has_ref: false, apt_ref: 0, apt_window_count: 0, apt_matches: 0, startup_samples: 0, startup_target: stepping_startup_target(stepping), bytes_since_reseed: 0, power_loss_reseed_required: true, faulted: false }
+}
+
+pub fn entropy_with_cutoffs(stepping: SiliconStepping, rct_cutoff: U32, apt_cutoff: U32) -> Result<EntropyHealth, CryptoError> ! {} {
+    if rct_cutoff < 2 {
+        return Err(CryptoError::EntropyFault)
+    }
+    if apt_cutoff < 2 || apt_cutoff > APT_WINDOW_SIZE {
+        return Err(CryptoError::EntropyFault)
+    }
+    Ok(EntropyHealth { stepping: stepping, rct_cutoff: rct_cutoff, rct_has_last: false, rct_last: 0, rct_run_len: 0, apt_cutoff: apt_cutoff, apt_has_ref: false, apt_ref: 0, apt_window_count: 0, apt_matches: 0, startup_samples: 0, startup_target: stepping_startup_target(stepping), bytes_since_reseed: 0, power_loss_reseed_required: true, faulted: false })
+}
+
+pub fn entropy_is_ready(e: &EntropyHealth) -> Bool ! {} {
+    !e.faulted && !e.power_loss_reseed_required && e.startup_samples >= e.startup_target
+}
+
+pub fn entropy_feed_raw_sample(e: &mut EntropyHealth, sample: U8) -> Result<U32, CryptoError> ! {} {
+    if e.faulted {
+        return Err(CryptoError::EntropyFault)
+    }
+    if e.rct_has_last && e.rct_last == sample {
+        e.rct_run_len += 1
+    } else {
+        e.rct_has_last = true
+        e.rct_last = sample
+        e.rct_run_len = 1
+    }
+    if e.rct_run_len >= e.rct_cutoff {
+        e.faulted = true
+        return Err(CryptoError::EntropyFault)
+    }
+    if !e.apt_has_ref {
+        e.apt_has_ref = true
+        e.apt_ref = sample
+        e.apt_window_count = 1
+        e.apt_matches = 1
+    } else {
+        e.apt_window_count += 1
+        if sample == e.apt_ref {
+            e.apt_matches += 1
+        }
+    }
+    if e.apt_matches >= e.apt_cutoff {
+        e.faulted = true
+        return Err(CryptoError::EntropyFault)
+    }
+    if e.apt_window_count >= APT_WINDOW_SIZE {
+        e.apt_has_ref = false
+        e.apt_window_count = 0
+        e.apt_matches = 0
+    }
+    e.startup_samples += 1
+    if e.startup_samples >= e.startup_target {
+        e.power_loss_reseed_required = false
+        e.bytes_since_reseed = 0
+    }
+    Ok(0)
+}
+
+pub fn entropy_notify_power_loss(e: &mut EntropyHealth) -> Unit ! {} {
+    e.startup_samples = 0
+    e.bytes_since_reseed = 0
+    e.power_loss_reseed_required = true
+}
+
+pub fn entropy_reset_and_reseed(e: &mut EntropyHealth) -> Unit ! {} {
+    e.faulted = false
+    e.rct_has_last = false
+    e.rct_run_len = 0
+    e.apt_has_ref = false
+    e.apt_window_count = 0
+    e.apt_matches = 0
+    e.startup_samples = 0
+    e.bytes_since_reseed = 0
+    e.power_loss_reseed_required = true
+}
+
+pub fn entropy_consume_budget(e: &mut EntropyHealth, out_len: U64) -> Result<U32, CryptoError> ! {} {
+    if !entropy_is_ready(e) {
+        return Err(CryptoError::EntropyFault)
+    }
+    if out_len > MAX_BYTES_PER_RESEED || e.bytes_since_reseed > MAX_BYTES_PER_RESEED - out_len {
+        e.power_loss_reseed_required = true
+        return Err(CryptoError::EntropyFault)
+    }
+    e.bytes_since_reseed += out_len
+    Ok(0)
+}

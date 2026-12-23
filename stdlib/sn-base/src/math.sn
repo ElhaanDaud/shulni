@@ -1,0 +1,74 @@
+pub enum TrapKind {
+    AddOverflow,
+    SubUnderflow,
+    MulOverflow,
+    DivByZero,
+    DivOverflow,
+}
+
+pub const SRX_ABI_VERSION: U32 = 1
+
+pub const U64_MAX: U64 = 18446744073709551615
+
+pub const U32_MAX: U32 = 4294967295
+
+pub fn trap_add_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
+    if a > U64_MAX - b {
+        return Err(TrapKind::AddOverflow)
+    }
+    Ok(a + b)
+}
+
+pub fn trap_sub_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
+    if a < b {
+        return Err(TrapKind::SubUnderflow)
+    }
+    Ok(a - b)
+}
+
+pub fn trap_mul_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
+    if b != 0 && a > U64_MAX / b {
+        return Err(TrapKind::MulOverflow)
+    }
+    Ok(a * b)
+}
+
+pub fn trap_div_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
+    if b == 0 {
+        return Err(TrapKind::DivByZero)
+    }
+    Ok(a / b)
+}
+
+pub fn trap_rem_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
+    if b == 0 {
+        return Err(TrapKind::DivByZero)
+    }
+    Ok(a % b)
+}
+
+pub fn wrap_add_u64(a: U64, b: U64) -> U64 ! {} {
+    a + b
+}
+
+pub fn wrap_sub_u64(a: U64, b: U64) -> U64 ! {} {
+    a - b
+}
+
+pub fn wrap_mul_u64(a: U64, b: U64) -> U64 ! {} {
+    a * b
+}
+
+pub fn saturating_add_u32(a: U32, b: U32) -> U32 ! {} {
+    if a > U32_MAX - b {
+        return U32_MAX
+    }
+    a + b
+}
+
+pub fn saturating_sub_u32(a: U32, b: U32) -> U32 ! {} {
+    if a < b {
+        return 0
+    }
+    a - b
+}

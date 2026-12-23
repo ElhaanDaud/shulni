@@ -1,0 +1,50 @@
+pub struct SpscRing16 {
+    buf: [U64; 16],
+    head: U32,
+    tail: U32,
+    len: U32,
+}
+
+pub enum RingError {
+    RingFull,
+}
+
+pub const SPSC_RING_16_CAP: U32 = 16
+
+pub fn spsc_new() -> SpscRing16 ! {} {
+    SpscRing16 { buf: [0; 16], head: 0, tail: 0, len: 0 }
+}
+
+pub fn spsc_len(r: &SpscRing16) -> U32 ! {} {
+    r.len
+}
+
+pub fn spsc_is_empty(r: &SpscRing16) -> Bool ! {} {
+    r.len == 0
+}
+
+pub fn spsc_is_full(r: &SpscRing16) -> Bool ! {} {
+    r.len == SPSC_RING_16_CAP
+}
+
+pub fn spsc_push(r: &mut SpscRing16, value: U64) -> Result<U32, RingError> ! {} {
+    if r.len >= SPSC_RING_16_CAP {
+        return Err(RingError::RingFull)
+    }
+    let idx = r.tail
+    r.buf[idx] = value
+    r.tail = (r.tail + 1) % SPSC_RING_16_CAP
+    r.len += 1
+    Ok(0)
+}
+
+pub fn spsc_pop(r: &mut SpscRing16) -> Option<U64> ! {} {
+    if r.len == 0 {
+        return None
+    }
+    let idx = r.head
+    let value = r.buf[idx]
+    r.head = (r.head + 1) % SPSC_RING_16_CAP
+    r.len -= 1
+    Some(value)
+}

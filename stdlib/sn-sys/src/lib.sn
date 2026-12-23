@@ -1,0 +1,271 @@
+pub use entropy::APT_WINDOW_SIZE
+pub use entropy::DEFAULT_APT_CUTOFF
+pub use entropy::DEFAULT_RCT_CUTOFF
+pub use entropy::EntropyHealth
+pub use entropy::MAX_BYTES_PER_RESEED
+pub use entropy::STARTUP_HEALTH_SAMPLES
+pub use entropy::SiliconStepping
+pub use entropy::entropy_consume_budget
+pub use entropy::entropy_feed_raw_sample
+pub use entropy::entropy_is_ready
+pub use entropy::entropy_new
+pub use entropy::entropy_notify_power_loss
+pub use entropy::entropy_reset_and_reseed
+pub use entropy::entropy_with_cutoffs
+pub use reactor::BlockFfiPools
+pub use reactor::BlockPoolKind
+pub use reactor::CoreReactor16
+pub use reactor::IdleWaitMode
+pub use reactor::PERIODIC_IDLE_TIMERS
+pub use reactor::ReactorError
+pub use reactor::SQPOLL_ENABLED
+pub use reactor::block_pools_acquire
+pub use reactor::block_pools_active
+pub use reactor::block_pools_new
+pub use reactor::block_pools_release
+pub use reactor::reactor_cancel_io
+pub use reactor::reactor_complete_io
+pub use reactor::reactor_new
+pub use reactor::reactor_submit_io
+pub use reactor::reactor_sweep_stuck_drains
+use sn_base::crypto::CryptoError
+use sn_base::crypto::CryptoSuite
+use sn_base::crypto::TargetProfile
+use sn_base::crypto::validate_suite_for_profile
+use sn_base::math::SRX_ABI_VERSION
+use sn_base::math::trap_add_u64
+pub use spsc::RingError
+pub use spsc::SPSC_RING_16_CAP
+pub use spsc::SpscRing16
+pub use spsc::spsc_is_empty
+pub use spsc::spsc_is_full
+pub use spsc::spsc_len
+pub use spsc::spsc_new
+pub use spsc::spsc_pop
+pub use spsc::spsc_push
+
+fn is_err_ring(r: Result<U32, RingError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_entropy(r: Result<U32, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_entropy_init(r: Result<EntropyHealth, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_reactor(r: Result<U32, ReactorError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_reactor_handle(r: Result<Handle<U64>, ReactorError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn sn_sys_parity_suite() -> U32 ! {} {
+    if SRX_ABI_VERSION != 1 {
+        return 1
+    }
+    let add_ok = match trap_add_u64(10, 32) {
+        Ok(v) => v == 42,
+        Err(_e) => false,
+    }
+    if !add_ok {
+        return 2
+    }
+    let mcu_ban = match validate_suite_for_profile(CryptoSuite::Aes256GcmSivHostOnly, TargetProfile::McuRp2350) {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+    if !mcu_ban {
+        return 3
+    }
+    let ring = spsc_new()
+    if !spsc_is_empty(&ring) || spsc_len(&ring) != 0 {
+        return 10
+    }
+    for i in 0..16 {
+        let pushed = match spsc_push(&mut ring, i + 100) {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !pushed {
+            return 11
+        }
+    }
+    if !spsc_is_full(&ring) || !is_err_ring(spsc_push(&mut ring, 999)) {
+        return 12
+    }
+    for i in 0..8 {
+        let got = match spsc_pop(&mut ring) {
+            Some(v) => v == i + 100,
+            None => false,
+        }
+        if !got {
+            return 13
+        }
+    }
+    for i in 0..8 {
+        let pushed = match spsc_push(&mut ring, i + 200) {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !pushed {
+            return 14
+        }
+    }
+    for i in 0..8 {
+        let got = match spsc_pop(&mut ring) {
+            Some(v) => v == i + 108,
+            None => false,
+        }
+        if !got {
+            return 15
+        }
+    }
+    for i in 0..8 {
+        let got = match spsc_pop(&mut ring) {
+            Some(v) => v == i + 200,
+            None => false,
+        }
+        if !got {
+            return 16
+        }
+    }
+    let empty_pop = match spsc_pop(&mut ring) {
+        Some(_v) => false,
+        None => true,
+    }
+    if !empty_pop || !spsc_is_empty(&ring) {
+        return 17
+    }
+    let ent_a2 = entropy_new(SiliconStepping::Rp2350A2)
+    for i in 0..64 {
+        let sample = i * 37 + 11 & 255
+        let ok = match entropy_feed_raw_sample(&mut ent_a2, sample) {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !ok {
+            return 20
+        }
+    }
+    if entropy_is_ready(&ent_a2) {
+        return 21
+    }
+    for i in 64..128 {
+        let sample = i * 37 + 11 & 255
+        let ok = match entropy_feed_raw_sample(&mut ent_a2, sample) {
+            Ok(_v) => true,
+            Err(_e) => false,
+        }
+        if !ok {
+            return 22
+        }
+    }
+    if !entropy_is_ready(&ent_a2) {
+        return 23
+    }
+    if is_err_entropy(entropy_consume_budget(&mut ent_a2, 1024)) {
+        return 24
+    }
+    if !is_err_entropy(entropy_consume_budget(&mut ent_a2, 65536)) {
+        return 25
+    }
+    entropy_notify_power_loss(&mut ent_a2)
+    if entropy_is_ready(&ent_a2) {
+        return 26
+    }
+    let r_ent_rct = entropy_with_cutoffs(SiliconStepping::HostOs, 4, 200)
+    if is_err_entropy_init(r_ent_rct) {
+        return 27
+    }
+    let ent_rct = match r_ent_rct {
+        Ok(v) => v,
+        Err(_e) => entropy_new(SiliconStepping::HostOs),
+    }
+    let _r1 = entropy_feed_raw_sample(&mut ent_rct, 85)
+    let _r2 = entropy_feed_raw_sample(&mut ent_rct, 85)
+    let _r3 = entropy_feed_raw_sample(&mut ent_rct, 85)
+    if !is_err_entropy(entropy_feed_raw_sample(&mut ent_rct, 85)) {
+        return 28
+    }
+    if !ent_rct.faulted {
+        return 29
+    }
+    entropy_reset_and_reseed(&mut ent_rct)
+    if ent_rct.faulted || entropy_is_ready(&ent_rct) {
+        return 30
+    }
+    if PERIODIC_IDLE_TIMERS != 0 || SQPOLL_ENABLED {
+        return 40
+    }
+    let pools = block_pools_new(2, 1, 1)
+    if is_err_reactor(block_pools_acquire(&mut pools, BlockPoolKind::Net)) {
+        return 41
+    }
+    if is_err_reactor(block_pools_acquire(&mut pools, BlockPoolKind::Net)) {
+        return 42
+    }
+    if !is_err_reactor(block_pools_acquire(&mut pools, BlockPoolKind::Net)) {
+        return 43
+    }
+    if is_err_reactor(block_pools_acquire(&mut pools, BlockPoolKind::Fs)) {
+        return 44
+    }
+    if is_err_reactor(block_pools_acquire(&mut pools, BlockPoolKind::Db)) {
+        return 45
+    }
+    if block_pools_active(&pools, BlockPoolKind::Net) != 2 {
+        return 46
+    }
+    if is_err_reactor(block_pools_release(&mut pools, BlockPoolKind::Fs)) {
+        return 47
+    }
+    if !is_err_reactor(block_pools_release(&mut pools, BlockPoolKind::Fs)) {
+        return 48
+    }
+    let reactor = reactor_new(2, IdleWaitMode::WfiWfeTickless)
+    let r_l1 = reactor_submit_io(&mut reactor, 77)
+    if is_err_reactor_handle(r_l1) {
+        return 50
+    }
+    let l1 = match r_l1 {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if is_err_reactor(reactor_cancel_io(&mut reactor, l1, 1000, 500)) {
+        return 51
+    }
+    let escalated_fds: [U32; 16] = [0; 16]
+    if reactor_sweep_stuck_drains(&mut reactor, 1499, &mut escalated_fds) != 0 {
+        return 52
+    }
+    if reactor_sweep_stuck_drains(&mut reactor, 1500, &mut escalated_fds) != 1 {
+        return 53
+    }
+    if escalated_fds[0] != 77 || reactor.stuck_fd_escalations != 1 || reactor.post_free_writes != 0 {
+        return 54
+    }
+    if !is_err_reactor(reactor_complete_io(&mut reactor, l1)) {
+        return 55
+    }
+    0
+}

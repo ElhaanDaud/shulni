@@ -1,0 +1,88 @@
+pub struct ArenaSlice {
+    arena_id: U32,
+    offset: U32,
+    len: U32,
+    reserved: U32,
+}
+
+pub struct FrameArena256 {
+    arena_id: U32,
+    cursor: U32,
+    buf: [U8; 256],
+}
+
+pub enum SliceError {
+    OutOfMemory,
+    WrongArena,
+    OutOfBounds,
+    SizeOverflow,
+}
+
+pub const FRAME_ARENA_256_CAP: U32 = 256
+
+pub fn arena_new(arena_id: U32) -> FrameArena256 ! {} {
+    FrameArena256 { arena_id: arena_id, cursor: 0, buf: [0; 256] }
+}
+
+pub fn arena_remaining(a: &FrameArena256) -> U32 ! {} {
+    FRAME_ARENA_256_CAP - a.cursor
+}
+
+pub fn arena_reset(a: &mut FrameArena256) -> Unit ! {} {
+    a.cursor = 0
+}
+
+pub fn arena_alloc_zeroed(a: &mut FrameArena256, len: U32) -> Result<ArenaSlice, SliceError> ! {} {
+    if len > FRAME_ARENA_256_CAP {
+        return Err(SliceError::OutOfMemory)
+    }
+    if a.cursor > FRAME_ARENA_256_CAP - len {
+        return Err(SliceError::OutOfMemory)
+    }
+    let start = a.cursor
+    let end = start + len
+    for i in start..end {
+        a.buf[i] = 0
+    }
+    a.cursor = end
+    Ok(ArenaSlice { arena_id: a.arena_id, offset: start, len: len, reserved: 0 })
+}
+
+pub fn arena_validate_slice(a: &FrameArena256, s: ArenaSlice) -> Result<U32, SliceError> ! {} {
+    if s.arena_id != a.arena_id {
+        return Err(SliceError::WrongArena)
+    }
+    if s.offset > 4294967295 - s.len {
+        return Err(SliceError::SizeOverflow)
+    }
+    let end = s.offset + s.len
+    if end > a.cursor {
+        return Err(SliceError::OutOfBounds)
+    }
+    Ok(end)
+}
+
+pub fn arena_write_byte(a: &mut FrameArena256, s: ArenaSlice, idx: U32, val: U8) -> Result<U32, SliceError> ! {} {
+    let end = arena_validate_slice(a, s)?
+    if idx >= s.len {
+        return Err(SliceError::OutOfBounds)
+    }
+    let pos = s.offset + idx
+    if pos >= end {
+        return Err(SliceError::OutOfBounds)
+    }
+    a.buf[pos] = val
+    Ok(0)
+}
+
+pub fn arena_read_byte(a: &FrameArena256, s: ArenaSlice, idx: U32) -> Result<U8, SliceError> ! {} {
+    let end = arena_validate_slice(a, s)?
+    if idx >= s.len {
+        return Err(SliceError::OutOfBounds)
+    }
+    let pos = s.offset + idx
+    if pos >= end {
+        return Err(SliceError::OutOfBounds)
+    }
+    Ok(a.buf[pos])
+}

@@ -72,7 +72,7 @@ contract_expr := pure scalar, bool, comparison, field, and fixed-index expr (no 
 type          := "&" "mut"? type | "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
 block         := "{" stmt* "}"
 stmt          := "let" IDENT (":" type)? "=" expr ";"?
-               | IDENT "[" expr "]" ASSIGN_OP expr ";"?
+               | IDENT ("." IDENT)* "[" expr "]" ASSIGN_OP expr ";"?
                | IDENT ("." IDENT)* ASSIGN_OP expr ";"?
                | "while" expr block
                | "for" IDENT "in" expr ".." expr block
@@ -283,6 +283,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `src/lease.rs`: ABA-safe `BufLease` `(index, generation)` handles and `SlabPool<SLOTS>` with bounded `Draining` quarantine (`G12`).
 * `src/math.rs`: `SRX_ABI_VERSION = 1` and deterministic checked/wrapping 64-bit arithmetic (`TrapKind`).
 * `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, `PqcSuiteMeta` (`24 B`, `ADR-0010`), OID/label/share validators, `encode_compsig_m_prime`, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the 9-verb `PqcEngine` trait (`seal` omits caller-supplied nonces).
+* `stdlib/sn-base/` (`sn.toml`, `sn.lock`, `src/{math,slice,lease,crypto,lib}.sn`): native `.sn` stdlib package mirroring the non-CT `math`, `FrameArena256`/`ArenaSlice` (`16 B`), `SlabPool16` (`Handle<U64>`), and `PqcSuiteMeta`/`PqcEnvelopeHeader` (`24 B`) policy surface with zero `! {Alloc}` and strict ISO C11 UBSan parity (`t-v02-sn-stdlib`, closes `SN-DEF-005`). Full `sn_base` checks under `HostOsSlab`; `PQC_PROFILE` (`G17.4`) rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, and `lease` pass `McuStaticVault` cleanly.
 
 ---
 
@@ -294,6 +295,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `src/entropy.rs`: SP 800-90B-aligned (non-validated) `RCT`/`APT` health monitor, `PCN 28` `RP2350` stepping warm-up, power-loss reseed enforcement, and forward-secret FIPS 180-4 SHA-256 conditioning.
 * `src/reactor.rs`: per-core tickless `CoreReactor` (`PERIODIC_IDLE_TIMERS = 0`, `SQPOLL_ENABLED = false`), stuck-drain FD escalation, and partitioned `Net`/`Fs`/`Db` `BlockFfiPools` (`G12`).
 * `src/spsc.rs`: bounded FIFO `SpscRing<T, CAP>` for `RP2350` dual-core messaging (`G11`).
+* `stdlib/sn-sys/` (`sn.toml`, `sn.lock`, `src/{spsc,entropy,reactor,lib}.sn`): native `.sn` stdlib package depending on `sn_base`, mirroring `SpscRing16`, `EntropyHealth` (`PCN 28`, `RCT`/`APT`, power-loss reseed), `BlockFfiPools` (`Net`/`Fs`/`Db`), and `CoreReactor16` (`PERIODIC_IDLE_TIMERS = 0`, `SQPOLL_ENABLED = false`, stuck-drain escalation) with zero `! {Alloc}` and strict ISO C11 UBSan parity (`t-v02-sn-stdlib`, closes `SN-DEF-005`). Full `sn_sys` checks under `HostOsSlab`, while `spsc` and `reactor` pass `McuStaticVault` cleanly.
 
 ---
 

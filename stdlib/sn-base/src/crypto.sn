@@ -1,0 +1,136 @@
+pub struct PqcSuiteMeta {
+    abi_version: U32,
+    client_share_bytes: U32,
+    server_share_bytes: U32,
+    xwing_label_len: U32,
+    xwing_label: [U8; 6],
+    reserved: [U8; 2],
+}
+
+pub struct PqcEnvelopeHeader {
+    magic: [U8; 4],
+    version: U16,
+    suite_id: U16,
+    key_id: U64,
+    aad_len: U32,
+    ct_len: U32,
+}
+
+pub enum CryptoSuite {
+    X25519MlKem768,
+    XWing,
+    MlDsa65Ed25519Sha512,
+    SlhDsaVerifyOnly,
+    XChaCha20Poly1305,
+    Aes256GcmSivHostOnly,
+}
+
+pub enum TargetProfile {
+    Host,
+    McuRp2350,
+}
+
+pub enum CryptoError {
+    InvalidDomainTag,
+    BufferTooSmall,
+    VerificationFailed,
+    EntropyFault,
+    VaultExhausted,
+    McuSuiteForbidden,
+    DowngradeRejected,
+    InvalidHandle,
+    InvalidEnvelopeVersion,
+}
+
+pub const SRX_PQC_ABI_VERSION: U32 = 1
+
+pub const MLKEM768_EK_BYTES: U32 = 1184
+
+pub const MLKEM768_CT_BYTES: U32 = 1088
+
+pub const X25519MLKEM768_CLIENT_SHARE_BYTES: U32 = 1216
+
+pub const X25519MLKEM768_SERVER_SHARE_BYTES: U32 = 1120
+
+pub const MCU_CRYPTO_ARENA_MAX_BYTES: U32 = 24576
+
+pub const PQC_ENVELOPE_VERSION_V1: U16 = 1
+
+pub const PQC_ENVELOPE_HEADER_BYTES: U32 = 24
+
+pub fn suite_metadata() -> PqcSuiteMeta ! {} {
+    PqcSuiteMeta { abi_version: SRX_PQC_ABI_VERSION, client_share_bytes: X25519MLKEM768_CLIENT_SHARE_BYTES, server_share_bytes: X25519MLKEM768_SERVER_SHARE_BYTES, xwing_label_len: 6, xwing_label: [92, 46, 47, 47, 94, 92], reserved: [0, 0] }
+}
+
+pub fn suite_wire_id(suite: CryptoSuite) -> U16 ! {} {
+    match suite {
+        CryptoSuite::X25519MlKem768 => 1,
+        CryptoSuite::XWing => 2,
+        CryptoSuite::MlDsa65Ed25519Sha512 => 3,
+        CryptoSuite::SlhDsaVerifyOnly => 4,
+        CryptoSuite::XChaCha20Poly1305 => 5,
+        CryptoSuite::Aes256GcmSivHostOnly => 6,
+    }
+}
+
+pub fn suite_from_wire_id(id: U16) -> Result<CryptoSuite, CryptoError> ! {} {
+    match id {
+        1 => Ok(CryptoSuite::X25519MlKem768),
+        2 => Ok(CryptoSuite::XWing),
+        3 => Ok(CryptoSuite::MlDsa65Ed25519Sha512),
+        4 => Ok(CryptoSuite::SlhDsaVerifyOnly),
+        5 => Ok(CryptoSuite::XChaCha20Poly1305),
+        6 => Ok(CryptoSuite::Aes256GcmSivHostOnly),
+        _ => Err(CryptoError::DowngradeRejected),
+    }
+}
+
+pub fn validate_suite_for_profile(suite: CryptoSuite, profile: TargetProfile) -> Result<U32, CryptoError> ! {} {
+    let is_mcu = match profile {
+        TargetProfile::McuRp2350 => true,
+        TargetProfile::Host => false,
+    }
+    let is_aes_host_only = match suite {
+        CryptoSuite::Aes256GcmSivHostOnly => true,
+        _ => false,
+    }
+    if is_mcu && is_aes_host_only {
+        return Err(CryptoError::McuSuiteForbidden)
+    }
+    Ok(0)
+}
+
+pub fn validate_sign_suite(suite: CryptoSuite, profile: TargetProfile) -> Result<U32, CryptoError> ! {} {
+    let _ok = validate_suite_for_profile(suite, profile)?
+    let is_verify_only = match suite {
+        CryptoSuite::SlhDsaVerifyOnly => true,
+        _ => false,
+    }
+    if is_verify_only {
+        return Err(CryptoError::McuSuiteForbidden)
+    }
+    Ok(0)
+}
+
+pub fn validate_x25519_mlkem768_shares(client_len: U32, server_len: U32) -> Result<U32, CryptoError> ! {} {
+    if client_len == X25519MLKEM768_CLIENT_SHARE_BYTES && server_len == X25519MLKEM768_SERVER_SHARE_BYTES {
+        return Ok(0)
+    }
+    Err(CryptoError::DowngradeRejected)
+}
+
+pub fn envelope_header_new(suite: CryptoSuite, key_id: U64, aad_len: U32, ct_len: U32) -> PqcEnvelopeHeader ! {} {
+    PqcEnvelopeHeader { magic: [83, 82, 88, 80], version: PQC_ENVELOPE_VERSION_V1, suite_id: suite_wire_id(suite), key_id: key_id, aad_len: aad_len, ct_len: ct_len }
+}
+
+pub fn envelope_header_validate(hdr: &PqcEnvelopeHeader, profile: TargetProfile) -> Result<CryptoSuite, CryptoError> ! {} {
+    if hdr.magic[0] != 83 || hdr.magic[1] != 82 || hdr.magic[2] != 88 || hdr.magic[3] != 80 {
+        return Err(CryptoError::InvalidEnvelopeVersion)
+    }
+    if hdr.version != PQC_ENVELOPE_VERSION_V1 {
+        return Err(CryptoError::InvalidEnvelopeVersion)
+    }
+    let suite = suite_from_wire_id(hdr.suite_id)?
+    let _ok = validate_suite_for_profile(suite, profile)?
+    Ok(suite)
+}
