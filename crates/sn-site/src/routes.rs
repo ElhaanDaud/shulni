@@ -1571,7 +1571,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
             }
             SiteTarget::GhPages => {
                 format!(
-                    "<a href=\"https://shulni.dev/assets/wallpapers/{file}\" rel=\"noopener noreferrer\">{file}</a>"
+                    "<a href=\"{CANONICAL_ORIGIN}/assets/wallpapers/{file}\" rel=\"noopener noreferrer\">{file}</a>"
                 )
             }
         };
