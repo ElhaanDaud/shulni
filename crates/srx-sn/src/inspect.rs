@@ -189,7 +189,7 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
             f.id,
             json_escape(&f.name),
             f.is_pub,
-            f.is_crypto_leaf
+            f.attrs.is_crypto_leaf
         );
         write_str_array(&mut out, &effect_names(f.declared_effects));
         let _ = write!(

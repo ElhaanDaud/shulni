@@ -664,7 +664,7 @@ fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
 
 /// Analyzes one lowered function under `Verify Lane V1`.
 pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
-    if func.is_crypto_leaf
+    if func.attrs.is_crypto_leaf
         || func.ret_is_secret
         || matches!(func.ret_ty, IrTy::SecretHandle)
         || func

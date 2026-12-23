@@ -277,7 +277,7 @@ pub fn emit_c11_with_options(
         }
     }
     for f in &module.functions {
-        if f.is_crypto_leaf {
+        if f.attrs.is_crypto_leaf {
             errs.push(Diagnostic {
                 code: "C11_NO_CRYPTO".to_owned(),
                 file: module.module_path.clone(),

@@ -1,7 +1,8 @@
 //! Typed SSA IR, static invariant checks (`SN-IR-01`..`SN-IR-05`), and Tarjan SCC memoization.
 
 use crate::frontend::{
-    BinOp, Diagnostic, Effect, Expr, FixKind, Module, Param, Span, Stmt, Ty, UnOp,
+    AssignOp, BinOp, Diagnostic, Effect, Expr, FixKind, ItemAttrs, Module, Param, Span, Stmt, Ty,
+    UnOp,
 };
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -460,7 +461,7 @@ pub struct ExternIr {
     pub params: Vec<(String, IrTy)>,
     pub ret_ty: IrTy,
     pub effects: EffectSet,
-    pub allow_secret: bool,
+    pub attrs: ItemAttrs,
 }
 
 /// Contract clause kind (`Q1`).
@@ -475,6 +476,7 @@ pub enum ContractKind {
 pub struct ContractIr {
     pub kind: ContractKind,
     pub expr: Expr,
+    pub fallback: Option<Expr>,
     pub span: Span,
 }
 
@@ -511,7 +513,8 @@ pub struct ConstIr {
 pub struct FnIr {
     pub id: u32,
     pub is_pub: bool,
-    pub is_crypto_leaf: bool,
+    pub attrs: ItemAttrs,
+    pub origin_module: String,
     pub name: String,
     pub params: Vec<(String, IrTy, bool)>,
     pub ret_ty: IrTy,
@@ -547,6 +550,10 @@ pub struct ModuleIr {
     pub scc_summaries: Vec<SccSummary>,
     pub ir_cache_hits: usize,
     pub ir_cache_misses: usize,
+    pub extern_attrs_hash: String,
+    pub no_trap_fns: usize,
+    pub requires_guard_fns: usize,
+    pub trap_sites_checked: usize,
     pub warnings: Vec<Diagnostic>,
 }
 
@@ -902,6 +909,12 @@ fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
                 FixKind::PqcUnsafe,
             ));
         }
+        for c in &f.contracts {
+            check_mem04_expr(&c.expr, &module.file, &f.name, errs);
+            if let Some(ref fb) = c.fallback {
+                check_mem04_expr(fb, &module.file, &f.name, errs);
+            }
+        }
         check_mem04_stmts(&f.body, &module.file, &f.name, errs);
     }
 }
@@ -1033,6 +1046,19 @@ pub fn lower_and_check_with_config(
                 FixKind::PqcUnsafe,
             ));
         }
+        if ex.attrs.is_no_trap && !ex.attrs.is_trusted_extern {
+            errs.push(make_diag(
+                "SN_NO_TRAP_EXTERN_TRUST",
+                &module.file,
+                ex.span,
+                &ex.name,
+                format!(
+                    "Extern function '{}' marked '@no_trap' must also declare '@trusted_extern'.",
+                    ex.name
+                ),
+                FixKind::CapabilityChange,
+            ));
+        }
         extern_effects.insert(ex.name.clone(), eff);
         externs.push(ExternIr {
             name: ex.name.clone(),
@@ -1043,7 +1069,7 @@ pub fn lower_and_check_with_config(
                 .collect(),
             ret_ty: IrTy::from_surface(&ex.ret_ty),
             effects: eff,
-            allow_secret: ex.attrs.is_allow_secret,
+            attrs: ex.attrs,
         });
     }
 
@@ -1596,6 +1622,19 @@ pub fn lower_and_check_with_config(
             } else {
                 ContractKind::Requires
             };
+            if f.attrs.is_no_trap && !c.is_ensures && c.fallback.is_none() {
+                errs.push(make_diag(
+                    "SN_NO_TRAP_REQUIRES_ELSE",
+                    &module.file,
+                    c.span,
+                    &f.name,
+                    format!(
+                        "Function '{}' marked '@no_trap' requires an 'else <err>' fallback on every 'requires' clause.",
+                        f.name
+                    ),
+                    FixKind::Mechanical,
+                ));
+            }
             let mut c_scope = BTreeMap::new();
             if c.is_ensures && !matches!(fn_ret_ir, IrTy::Unit) {
                 c_scope.insert("result".to_owned(), fn_ret_ir.clone());
@@ -1647,10 +1686,114 @@ pub fn lower_and_check_with_config(
                     FixKind::Mechanical,
                 ));
             }
+            if let Some(ref fb) = c.fallback {
+                let fb_prev_errs = errs.len();
+                if matches!(fn_ret_ir, IrTy::Unit) {
+                    errs.push(make_diag(
+                        "SN_CONTRACT_UNIT_FALLBACK",
+                        &module.file,
+                        fb.span(),
+                        &f.name,
+                        format!(
+                            "Unit-returning function '{}' cannot declare a 'requires ... else' fallback.",
+                            f.name
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+                validate_contract_fallback_ir_expr(
+                    fb,
+                    &module.file,
+                    &f.name,
+                    &locals_scope,
+                    &ty_ctx,
+                    &mut errs,
+                );
+                let mut fb_effects = EffectSet::default();
+                let mut fb_callees = Vec::new();
+                let mut fb_locks = vec![BTreeSet::new()];
+                let mut fb_let_candidates = Vec::new();
+                check_expr(
+                    fb,
+                    &module.file,
+                    &f.name,
+                    &fn_ret_ir,
+                    &secrets,
+                    &ref_params,
+                    &mut fb_locks,
+                    0,
+                    &extern_effects,
+                    &declared_map,
+                    &ty_ctx,
+                    &mut locals_scope,
+                    &mut fb_let_candidates,
+                    &mut fb_effects,
+                    &mut fb_callees,
+                    &mut errs,
+                );
+                if !fb_effects.is_empty() {
+                    errs.push(make_diag(
+                        "CONTRACT_IMPURE",
+                        &module.file,
+                        fb.span(),
+                        &f.name,
+                        "Contract fallback expression must be pure (! {}) with zero effects or Yield."
+                            .to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                }
+                callees.extend(fb_callees);
+                let fb_has_secret = expr_references_secret(fb, &secrets, &locals_scope, &ty_ctx)
+                    || contract_fallback_mentions_secret_param(fb, &f.params);
+                if fb_has_secret {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        &module.file,
+                        fb.span(),
+                        &f.name,
+                        "Contract fallback cannot inspect or return Secret<T> (SN-INV-01)."
+                            .to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+                let fb_returns_ref = matches!(fb, Expr::Borrow { .. })
+                    || matches!(fb, Expr::Ident(id, _) if ref_params.contains_key(id))
+                    || matches!(
+                        infer_ir_expr_ty(fb, &locals_scope, &ty_ctx),
+                        IrTy::Ref { .. }
+                    );
+                if fb_returns_ref {
+                    errs.push(make_diag(
+                        "SN_MEM_01",
+                        &module.file,
+                        fb.span(),
+                        &f.name,
+                        "Contract fallback cannot return a second-class borrow (SN-MEM-01)."
+                            .to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                }
+                if !matches!(fn_ret_ir, IrTy::Unit)
+                    && errs.len() == fb_prev_errs
+                    && !fallback_expr_matches_ty(fb, &fn_ret_ir, &locals_scope, &ty_ctx)
+                {
+                    errs.push(make_diag(
+                        "SN_CONTRACT_FALLBACK_TYPE",
+                        &module.file,
+                        fb.span(),
+                        &f.name,
+                        format!(
+                            "Contract fallback expression type does not match return type {fn_ret_ir:?}."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+            }
             locals_scope.pop();
             checked_contracts.push(ContractIr {
                 kind,
                 expr: c.expr.clone(),
+                fallback: c.fallback.clone(),
                 span: c.span,
             });
         }
@@ -2094,13 +2237,13 @@ pub fn lower_and_check_with_config(
             dep_edges.push((f.name.clone(), c.clone()));
         }
 
-        let contract_text = canonical_contracts(&checked_contracts);
+        let contract_text = canonical_contracts(f.attrs, &checked_contracts);
         let contract_hash = sha256_hex(contract_text.as_bytes());
         let body_text = canonical_stmts(&f.body);
+        let attrs_csv = f.attrs.canonical_names().join(",");
         let sig_text = format!(
-            "pub={}|leaf={}|name={}|params=[{}]|ret={}|eff={}|contract={}",
+            "pub={}|attrs={attrs_csv}|name={}|params=[{}]|ret={}|eff={}|contract={}",
             f.is_pub,
-            f.attrs.is_crypto_leaf,
             f.name,
             params
                 .iter()
@@ -2153,7 +2296,8 @@ pub fn lower_and_check_with_config(
         functions.push(FnIr {
             id: u32::try_from(idx).unwrap_or(0),
             is_pub: f.is_pub,
-            is_crypto_leaf: f.attrs.is_crypto_leaf,
+            attrs: f.attrs,
+            origin_module: f.origin_module.clone(),
             name: f.name.clone(),
             params,
             ret_ty: IrTy::from_surface(&f.ret_ty),
@@ -2414,7 +2558,7 @@ pub fn lower_and_check_with_config(
                         ex.name,
                         ex.ret_ty.mangle(),
                         ex.effects.0,
-                        ex.allow_secret
+                        ex.attrs.canonical_names().join(",")
                     ));
                 }
             }
@@ -2426,6 +2570,9 @@ pub fn lower_and_check_with_config(
             collect_stmts_named_types(&f.body, &mut ref_types);
             for ct in &f.contracts {
                 collect_expr_named_types(&ct.expr, &mut ref_types);
+                if let Some(ref fb) = ct.fallback {
+                    collect_expr_named_types(fb, &mut ref_types);
+                }
             }
             for tname in ref_types {
                 if let Some(fp) = struct_fingerprints.get(&tname) {
@@ -2508,6 +2655,25 @@ pub fn lower_and_check_with_config(
         });
     }
 
+    let trap_sites_checked = check_no_trap_module(
+        &functions,
+        &consts,
+        &externs,
+        &ty_ctx,
+        &module.file,
+        &mut errs,
+    );
+    let no_trap_fns = functions.iter().filter(|f| f.attrs.is_no_trap).count();
+    let requires_guard_fns = functions
+        .iter()
+        .filter(|f| {
+            f.contracts
+                .iter()
+                .any(|c| c.kind == ContractKind::Requires && c.fallback.is_some())
+        })
+        .count();
+    let extern_attrs_hash = compute_extern_attrs_hash(&externs);
+
     if !errs.is_empty() {
         return Err(errs);
     }
@@ -2525,6 +2691,10 @@ pub fn lower_and_check_with_config(
         scc_summaries,
         ir_cache_hits: 0,
         ir_cache_misses: usize::from(config.enable_ir_cache),
+        extern_attrs_hash,
+        no_trap_fns,
+        requires_guard_fns,
+        trap_sites_checked,
         warnings,
     })
 }
@@ -5335,8 +5505,8 @@ fn check_stmts_for_mutated_ensures_params(
     }
 }
 
-fn canonical_contracts(contracts: &[ContractIr]) -> String {
-    let mut out = String::new();
+fn canonical_contracts(attrs: ItemAttrs, contracts: &[ContractIr]) -> String {
+    let mut out = format!("attrs={}|", attrs.canonical_names().join(","));
     for (i, c) in contracts.iter().enumerate() {
         if i > 0 {
             out.push(';');
@@ -5346,8 +5516,1434 @@ fn canonical_contracts(contracts: &[ContractIr]) -> String {
             ContractKind::Ensures => "ens:",
         });
         canonical_expr(&c.expr, &mut out);
+        if let Some(ref fb) = c.fallback {
+            out.push_str("|else:");
+            canonical_expr(fb, &mut out);
+        }
     }
     out
+}
+
+fn compute_extern_attrs_hash(externs: &[ExternIr]) -> String {
+    if externs.is_empty() {
+        return sha256_hex(b"externs:empty\n");
+    }
+    let mut sorted: Vec<&ExternIr> = externs.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut out = String::new();
+    for ex in sorted {
+        let attrs_csv = ex.attrs.canonical_names().join(",");
+        let params_csv = ex
+            .params
+            .iter()
+            .map(|(pn, pt)| format!("{pn}:{}", pt.mangle()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let effects_csv = ex
+            .effects
+            .to_vec()
+            .into_iter()
+            .map(Effect::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        out.push_str(&format!(
+            "{}|{attrs_csv}|{params_csv}|{}|{effects_csv}\n",
+            ex.name,
+            ex.ret_ty.mangle()
+        ));
+    }
+    sha256_hex(out.as_bytes())
+}
+
+fn validate_contract_fallback_ir_expr(
+    expr: &Expr,
+    file: &str,
+    fn_name: &str,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+    errs: &mut Vec<Diagnostic>,
+) {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => {}
+        Expr::Ident(id, sp) => {
+            if id == "result" {
+                errs.push(make_diag(
+                    "CONTRACT_UNBOUND_IDENT",
+                    file,
+                    *sp,
+                    fn_name,
+                    "'result' is only bound inside ensures clauses.".to_owned(),
+                    FixKind::Mechanical,
+                ));
+                return;
+            }
+            if id == "None" {
+                return;
+            }
+            let is_enum_variant = ty_ctx
+                .enum_variants
+                .values()
+                .any(|vs| vs.iter().any(|v| v == id))
+                || id.split_once("::").is_some_and(|(en, var)| {
+                    ty_ctx
+                        .enum_variants
+                        .get(en)
+                        .is_some_and(|vs| vs.iter().any(|v| v == var))
+                });
+            let resolved = lookup_local_ty(locals_scope, id).is_some()
+                || ty_ctx.consts_ty.contains_key(id)
+                || ty_ctx.tagged_variants.contains_key(id)
+                || is_enum_variant;
+            if !resolved {
+                errs.push(make_diag(
+                    "CONTRACT_UNBOUND_IDENT",
+                    file,
+                    *sp,
+                    fn_name,
+                    format!("Unbound identifier '{id}' in contract fallback."),
+                    FixKind::Mechanical,
+                ));
+            }
+        }
+        Expr::Field { target, .. } => {
+            validate_contract_fallback_ir_expr(target, file, fn_name, locals_scope, ty_ctx, errs);
+        }
+        Expr::Index { target, index, .. } => {
+            validate_contract_fallback_ir_expr(target, file, fn_name, locals_scope, ty_ctx, errs);
+            validate_contract_fallback_ir_expr(index, file, fn_name, locals_scope, ty_ctx, errs);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            validate_contract_fallback_ir_expr(lhs, file, fn_name, locals_scope, ty_ctx, errs);
+            validate_contract_fallback_ir_expr(rhs, file, fn_name, locals_scope, ty_ctx, errs);
+        }
+        Expr::Unary { expr: inner, .. } | Expr::Borrow { target: inner, .. } => {
+            validate_contract_fallback_ir_expr(inner, file, fn_name, locals_scope, ty_ctx, errs);
+        }
+        Expr::ArrayLit(elems, _) => {
+            for e in elems {
+                validate_contract_fallback_ir_expr(e, file, fn_name, locals_scope, ty_ctx, errs);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => {
+            validate_contract_fallback_ir_expr(value, file, fn_name, locals_scope, ty_ctx, errs);
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                validate_contract_fallback_ir_expr(v, file, fn_name, locals_scope, ty_ctx, errs);
+            }
+        }
+        Expr::Call {
+            callee, args, span, ..
+        } => {
+            if callee == "ct_eq" {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    file,
+                    *span,
+                    fn_name,
+                    "Contract fallback cannot call ct_eq or inspect Secret<T> (SN-INV-01)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+            for a in args {
+                validate_contract_fallback_ir_expr(a, file, fn_name, locals_scope, ty_ctx, errs);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            validate_contract_fallback_ir_expr(receiver, file, fn_name, locals_scope, ty_ctx, errs);
+            for a in args {
+                validate_contract_fallback_ir_expr(a, file, fn_name, locals_scope, ty_ctx, errs);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            validate_contract_fallback_ir_expr(cond, file, fn_name, locals_scope, ty_ctx, errs);
+            for branch in [then_body, else_body] {
+                let mut scoped = locals_scope.to_vec();
+                scoped.push(BTreeMap::new());
+                for st in branch {
+                    match st {
+                        Stmt::Let {
+                            name, ty, value, ..
+                        } => {
+                            validate_contract_fallback_ir_expr(
+                                value, file, fn_name, &scoped, ty_ctx, errs,
+                            );
+                            let bty = ty
+                                .as_ref()
+                                .map(IrTy::from_surface)
+                                .unwrap_or_else(|| infer_ir_expr_ty(value, &scoped, ty_ctx));
+                            if let Some(sc) = scoped.last_mut() {
+                                sc.insert(name.clone(), bty);
+                            }
+                        }
+                        Stmt::Expr(e) => {
+                            validate_contract_fallback_ir_expr(
+                                e, file, fn_name, &scoped, ty_ctx, errs,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            validate_contract_fallback_ir_expr(
+                scrutinee,
+                file,
+                fn_name,
+                locals_scope,
+                ty_ctx,
+                errs,
+            );
+            let scr_ty = infer_ir_expr_ty(scrutinee, locals_scope, ty_ctx);
+            for arm in arms {
+                let mut scoped = locals_scope.to_vec();
+                if let Some(binding) = &arm.binding {
+                    let bty = match (&scr_ty, arm.pat.as_str()) {
+                        (IrTy::Option(inner), "Some") => (**inner).clone(),
+                        (IrTy::Result(ok, _), "Ok") => (**ok).clone(),
+                        (IrTy::Result(_, err), "Err") => (**err).clone(),
+                        _ => ty_ctx
+                            .tagged_variant_payloads
+                            .get(&arm.pat)
+                            .cloned()
+                            .unwrap_or(IrTy::U64),
+                    };
+                    let mut arm_scope = BTreeMap::new();
+                    arm_scope.insert(binding.clone(), bty);
+                    scoped.push(arm_scope);
+                }
+                validate_contract_fallback_ir_expr(&arm.expr, file, fn_name, &scoped, ty_ctx, errs);
+            }
+        }
+        Expr::Loop { .. } | Expr::Try(_, _) => {}
+    }
+}
+
+fn contract_fallback_mentions_secret_param(expr: &Expr, params: &[Param]) -> bool {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => false,
+        Expr::Ident(id, _) => params
+            .iter()
+            .find(|p| p.name == *id)
+            .is_some_and(|p| p.ty.contains_secret()),
+        Expr::Field { target, .. }
+        | Expr::Unary { expr: target, .. }
+        | Expr::Borrow { target, .. }
+        | Expr::Try(target, _) => contract_fallback_mentions_secret_param(target, params),
+        Expr::Index { target, index, .. } => {
+            contract_fallback_mentions_secret_param(target, params)
+                || contract_fallback_mentions_secret_param(index, params)
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            contract_fallback_mentions_secret_param(lhs, params)
+                || contract_fallback_mentions_secret_param(rhs, params)
+        }
+        Expr::Call { args, .. } | Expr::ArrayLit(args, _) => args
+            .iter()
+            .any(|a| contract_fallback_mentions_secret_param(a, params)),
+        Expr::ArrayRepeat { value, .. } => contract_fallback_mentions_secret_param(value, params),
+        Expr::MethodCall { receiver, args, .. } => {
+            contract_fallback_mentions_secret_param(receiver, params)
+                || args
+                    .iter()
+                    .any(|a| contract_fallback_mentions_secret_param(a, params))
+        }
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|(_, v)| contract_fallback_mentions_secret_param(v, params)),
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            contract_fallback_mentions_secret_param(cond, params)
+                || then_body.iter().any(|st| match st {
+                    Stmt::Let { value, .. } | Stmt::Expr(value) => {
+                        contract_fallback_mentions_secret_param(value, params)
+                    }
+                    _ => false,
+                })
+                || else_body.iter().any(|st| match st {
+                    Stmt::Let { value, .. } | Stmt::Expr(value) => {
+                        contract_fallback_mentions_secret_param(value, params)
+                    }
+                    _ => false,
+                })
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            contract_fallback_mentions_secret_param(scrutinee, params)
+                || arms
+                    .iter()
+                    .any(|a| contract_fallback_mentions_secret_param(&a.expr, params))
+        }
+        Expr::Loop { .. } => false,
+    }
+}
+
+fn fallback_expr_matches_ty(
+    expr: &Expr,
+    expected: &IrTy,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> bool {
+    match expr {
+        Expr::Int(_, _) => is_ir_int(expected),
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+            ..
+        } if matches!(inner.as_ref(), Expr::Int(_, _)) => is_signed_ir_int(expected),
+        Expr::Bool(_, _) => matches!(expected, IrTy::Bool),
+        Expr::Str(_, _) => matches!(expected, IrTy::Str),
+        Expr::Ident(id, _) if id == "None" => matches!(expected, IrTy::Option(_)),
+        Expr::Ident(id, _) => {
+            if let IrTy::Named(en) = expected
+                && let Some(vs) = ty_ctx.enum_variants.get(en)
+            {
+                let bare = id.strip_prefix(&format!("{en}::")).unwrap_or(id.as_str());
+                if vs.iter().any(|v| v == id || v == bare) {
+                    return true;
+                }
+            }
+            infer_ir_expr_ty(expr, locals_scope, ty_ctx) == *expected
+        }
+        Expr::Call { callee, args, .. } if callee == "Some" && args.len() == 1 => {
+            matches!(expected, IrTy::Option(inner) if fallback_expr_matches_ty(&args[0], inner, locals_scope, ty_ctx))
+        }
+        Expr::Call { callee, args, .. } if callee == "Ok" && args.len() == 1 => {
+            matches!(expected, IrTy::Result(ok, _) if fallback_expr_matches_ty(&args[0], ok, locals_scope, ty_ctx))
+        }
+        Expr::Call { callee, args, .. } if callee == "Err" && args.len() == 1 => {
+            matches!(expected, IrTy::Result(_, err) if fallback_expr_matches_ty(&args[0], err, locals_scope, ty_ctx))
+        }
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            let check_branch = |stmts: &[Stmt]| -> bool {
+                let mut scoped = locals_scope.to_vec();
+                scoped.push(BTreeMap::new());
+                for (i, st) in stmts.iter().enumerate() {
+                    let is_last = i + 1 == stmts.len();
+                    match st {
+                        Stmt::Let {
+                            name, ty, value, ..
+                        } if !is_last => {
+                            let bty = ty
+                                .as_ref()
+                                .map(IrTy::from_surface)
+                                .unwrap_or_else(|| infer_ir_expr_ty(value, &scoped, ty_ctx));
+                            if let Some(sc) = scoped.last_mut() {
+                                sc.insert(name.clone(), bty);
+                            }
+                        }
+                        Stmt::Expr(e) if is_last => {
+                            return fallback_expr_matches_ty(e, expected, &scoped, ty_ctx);
+                        }
+                        _ if is_last => return false,
+                        _ => {}
+                    }
+                }
+                false
+            };
+            check_branch(then_body) && check_branch(else_body)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            if arms.is_empty() {
+                return false;
+            }
+            let scr_ty = infer_ir_expr_ty(scrutinee, locals_scope, ty_ctx);
+            arms.iter().all(|arm| {
+                let mut scoped = locals_scope.to_vec();
+                if let Some(binding) = &arm.binding {
+                    let bty = match (&scr_ty, arm.pat.as_str()) {
+                        (IrTy::Option(inner), "Some") => (**inner).clone(),
+                        (IrTy::Result(ok, _), "Ok") => (**ok).clone(),
+                        (IrTy::Result(_, err), "Err") => (**err).clone(),
+                        _ => ty_ctx
+                            .tagged_variant_payloads
+                            .get(&arm.pat)
+                            .cloned()
+                            .unwrap_or(IrTy::U64),
+                    };
+                    let mut arm_scope = BTreeMap::new();
+                    arm_scope.insert(binding.clone(), bty);
+                    scoped.push(arm_scope);
+                }
+                fallback_expr_matches_ty(&arm.expr, expected, &scoped, ty_ctx)
+            })
+        }
+        Expr::Bin { op, lhs, rhs, .. }
+            if matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            ) && is_ir_int(expected) =>
+        {
+            fallback_expr_matches_ty(lhs, expected, locals_scope, ty_ctx)
+                && fallback_expr_matches_ty(rhs, expected, locals_scope, ty_ctx)
+        }
+        _ => infer_ir_expr_ty(expr, locals_scope, ty_ctx) == *expected,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct BindingId(u32);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct VarFact {
+    non_zero: bool,
+    not_neg_one: bool,
+    gt_zero: bool,
+    ge_zero: bool,
+    max_inclusive: Option<u64>,
+    unsigned_lt_zero: bool,
+}
+
+impl VarFact {
+    fn tighten_max(&mut self, upper: u64) {
+        self.max_inclusive = Some(self.max_inclusive.map_or(upper, |cur| cur.min(upper)));
+    }
+}
+
+fn is_unsigned_ir_int(ty: &IrTy) -> bool {
+    matches!(ty, IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64)
+}
+
+fn ir_int_bit_width(ty: &IrTy) -> u64 {
+    match ty {
+        IrTy::U8 | IrTy::I8 => 8,
+        IrTy::U16 | IrTy::I16 => 16,
+        IrTy::U32 | IrTy::I32 => 32,
+        _ => 64,
+    }
+}
+
+fn signed_ir_int_min(ty: &IrTy) -> Option<i128> {
+    match ty {
+        IrTy::I8 => Some(i128::from(i8::MIN)),
+        IrTy::I16 => Some(i128::from(i16::MIN)),
+        IrTy::I32 => Some(i128::from(i32::MIN)),
+        IrTy::I64 => Some(i128::from(i64::MIN)),
+        _ => None,
+    }
+}
+
+fn is_allowlisted_no_trap_stdlib_fn(origin_module: &str, fn_name: &str) -> bool {
+    let norm_mod = origin_module.replace('-', "_");
+    if !matches!(
+        norm_mod.as_str(),
+        "sn_base::math" | "sn_base" | "sn_base::slice"
+    ) {
+        return false;
+    }
+    let mut base = fn_name;
+    for prefix in [
+        "sn_base__math__",
+        "sn_base__slice__",
+        "sn_base__",
+        "math__",
+        "slice__",
+    ] {
+        if let Some(stripped) = base.strip_prefix(prefix) {
+            base = stripped;
+            break;
+        }
+    }
+    let base = base.split("__").next().unwrap_or(base);
+    matches!(
+        base,
+        "trap_add_u64"
+            | "trap_sub_u64"
+            | "trap_mul_u64"
+            | "trap_div_u64"
+            | "trap_rem_u64"
+            | "trap_add_i64"
+            | "trap_sub_i64"
+            | "trap_mul_i64"
+            | "trap_div_i64"
+            | "trap_rem_i64"
+            | "wrap_add_u64"
+            | "wrap_sub_u64"
+            | "wrap_mul_u64"
+            | "arr_get"
+            | "slice_get"
+    )
+}
+
+fn eval_const_int_i128(
+    expr: &Expr,
+    expected_signed: bool,
+    const_ints: &BTreeMap<String, (bool, i128)>,
+) -> Option<i128> {
+    match expr {
+        Expr::Int(v, _) => Some(i128::from(*v)),
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+            ..
+        } if expected_signed => match inner.as_ref() {
+            Expr::Int(v, _) => Some(-i128::from(*v)),
+            _ => None,
+        },
+        Expr::Ident(name, _) => {
+            let &(c_signed, val) = const_ints.get(name)?;
+            (c_signed == expected_signed).then_some(val)
+        }
+        _ => None,
+    }
+}
+
+fn eval_const_unsigned(expr: &Expr, const_ints: &BTreeMap<String, (bool, i128)>) -> Option<u64> {
+    let val = eval_const_int_i128(expr, false, const_ints)?;
+    u64::try_from(val).ok()
+}
+
+fn eval_const_nonneg_u64(expr: &Expr, const_ints: &BTreeMap<String, (bool, i128)>) -> Option<u64> {
+    match expr {
+        Expr::Int(v, _) => Some(*v),
+        Expr::Ident(name, _) => {
+            let &(_, val) = const_ints.get(name)?;
+            u64::try_from(val).ok()
+        }
+        _ => None,
+    }
+}
+
+fn lhs_is_literal_not_t_min(
+    lhs: &Expr,
+    lhs_ty: &IrTy,
+    const_ints: &BTreeMap<String, (bool, i128)>,
+) -> bool {
+    let Some(t_min) = signed_ir_int_min(lhs_ty) else {
+        return false;
+    };
+    let Some(lv) = eval_const_int_i128(lhs, true, const_ints) else {
+        return false;
+    };
+    lv != t_min
+}
+
+fn collect_mutated_roots_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Borrow {
+            is_mut: true,
+            target,
+            ..
+        } => {
+            if let Some(root) = root_ident_of_expr(target) {
+                out.insert(root.to_owned());
+            }
+            collect_mutated_roots_expr(target, out);
+        }
+        Expr::Borrow { target, .. }
+        | Expr::Field { target, .. }
+        | Expr::Unary { expr: target, .. }
+        | Expr::Try(target, _)
+        | Expr::ArrayRepeat { value: target, .. } => {
+            collect_mutated_roots_expr(target, out);
+        }
+        Expr::Index { target, index, .. } => {
+            collect_mutated_roots_expr(target, out);
+            collect_mutated_roots_expr(index, out);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_mutated_roots_expr(lhs, out);
+            collect_mutated_roots_expr(rhs, out);
+        }
+        Expr::Call { args, .. } | Expr::ArrayLit(args, _) => {
+            for a in args {
+                collect_mutated_roots_expr(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_mutated_roots_expr(receiver, out);
+            for a in args {
+                collect_mutated_roots_expr(a, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_mutated_roots_expr(v, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_mutated_roots_expr(cond, out);
+            collect_mutated_roots_stmts(then_body, out);
+            collect_mutated_roots_stmts(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_mutated_roots_stmts(body, out),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_mutated_roots_expr(scrutinee, out);
+            for arm in arms {
+                collect_mutated_roots_expr(&arm.expr, out);
+            }
+        }
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+    }
+}
+
+fn collect_mutated_roots_stmts(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { value, .. } | Stmt::Expr(value) => collect_mutated_roots_expr(value, out),
+            Stmt::Assign { name, value, .. } => {
+                out.insert(name.clone());
+                collect_mutated_roots_expr(value, out);
+            }
+            Stmt::IndexAssign {
+                name, index, value, ..
+            } => {
+                out.insert(name.clone());
+                collect_mutated_roots_expr(index, out);
+                collect_mutated_roots_expr(value, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_mutated_roots_expr(cond, out);
+                collect_mutated_roots_stmts(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_mutated_roots_expr(start, out);
+                collect_mutated_roots_expr(end, out);
+                collect_mutated_roots_stmts(body, out);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    collect_mutated_roots_expr(v, out);
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+struct NoTrapCtx<'a> {
+    file: &'a str,
+    fn_name: &'a str,
+    fn_ret_ty: &'a IrTy,
+    ty_ctx: &'a IrTypeCtx,
+    no_trap_callees: &'a BTreeSet<String>,
+    const_ints: &'a BTreeMap<String, (bool, i128)>,
+    mutated_roots: BTreeSet<String>,
+    next_bid: u32,
+    id_scopes: Vec<BTreeMap<String, BindingId>>,
+    ty_scopes: Vec<BTreeMap<String, IrTy>>,
+    facts: BTreeMap<BindingId, VarFact>,
+    sites_checked: usize,
+    errs: &'a mut Vec<Diagnostic>,
+}
+
+impl<'a> NoTrapCtx<'a> {
+    fn push_scope(&mut self) {
+        self.id_scopes.push(BTreeMap::new());
+        self.ty_scopes.push(BTreeMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.id_scopes.pop();
+        self.ty_scopes.pop();
+    }
+
+    fn bind(&mut self, name: &str, ty: IrTy, fact: VarFact) -> BindingId {
+        let bid = BindingId(self.next_bid);
+        self.next_bid += 1;
+        if let Some(sc) = self.id_scopes.last_mut() {
+            sc.insert(name.to_owned(), bid);
+        }
+        if let Some(sc) = self.ty_scopes.last_mut() {
+            sc.insert(name.to_owned(), ty);
+        }
+        self.facts.insert(bid, fact);
+        bid
+    }
+
+    fn lookup_binding(&self, name: &str) -> Option<(BindingId, &IrTy)> {
+        for (ids, tys) in self.id_scopes.iter().rev().zip(self.ty_scopes.iter().rev()) {
+            if let (Some(&bid), Some(ty)) = (ids.get(name), tys.get(name)) {
+                return Some((bid, ty));
+            }
+        }
+        None
+    }
+
+    fn lookup_fact(&self, name: &str) -> Option<(VarFact, IrTy)> {
+        if self.mutated_roots.contains(name) {
+            return None;
+        }
+        let (bid, ty) = self.lookup_binding(name)?;
+        let fact = self.facts.get(&bid).copied().unwrap_or_default();
+        Some((fact, ty.clone()))
+    }
+
+    fn resolve_field_path_ty(&self, root: &str, fields: &[String]) -> IrTy {
+        let mut cur = lookup_local_ty(&self.ty_scopes, root).unwrap_or(IrTy::U64);
+        for f in fields {
+            while let IrTy::Ref { inner, .. } = cur {
+                cur = *inner;
+            }
+            cur = match cur {
+                IrTy::Named(sn) => self
+                    .ty_ctx
+                    .struct_fields
+                    .get(&sn)
+                    .and_then(|fm| fm.get(f))
+                    .cloned()
+                    .unwrap_or(IrTy::U64),
+                IrTy::Str | IrTy::Bytes if f == "len" => IrTy::U32,
+                _ => IrTy::U64,
+            };
+        }
+        cur
+    }
+
+    fn emit_violation(&mut self, span: Span, msg: String) {
+        self.errs.push(make_diag(
+            "SN_NO_TRAP_VIOLATION",
+            self.file,
+            span,
+            self.fn_name,
+            msg,
+            FixKind::Mechanical,
+        ));
+    }
+
+    fn seed_requires_facts(&mut self, expr: &Expr) {
+        if let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        {
+            self.seed_requires_facts(lhs);
+            self.seed_requires_facts(rhs);
+            return;
+        }
+        let Expr::Bin { op, lhs, rhs, .. } = expr else {
+            return;
+        };
+        let (ident, cmp_op, const_expr) = match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Ident(id, _), other) if !self.const_ints.contains_key(id) => {
+                (id.as_str(), *op, other)
+            }
+            (other, Expr::Ident(id, _)) if !self.const_ints.contains_key(id) => {
+                let flipped = match op {
+                    BinOp::Lt => BinOp::Gt,
+                    BinOp::Le => BinOp::Ge,
+                    BinOp::Gt => BinOp::Lt,
+                    BinOp::Ge => BinOp::Le,
+                    BinOp::Eq => BinOp::Eq,
+                    BinOp::Ne => BinOp::Ne,
+                    _ => return,
+                };
+                (id.as_str(), flipped, other)
+            }
+            _ => return,
+        };
+        if !matches!(
+            cmp_op,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        ) {
+            return;
+        }
+        if self.mutated_roots.contains(ident) {
+            return;
+        }
+        let Some((bid, ty)) = self.lookup_binding(ident) else {
+            return;
+        };
+        let ty = ty.clone();
+        if is_unsigned_ir_int(&ty) {
+            let Some(val) = eval_const_unsigned(const_expr, self.const_ints) else {
+                return;
+            };
+            let Some(fact) = self.facts.get_mut(&bid) else {
+                return;
+            };
+            fact.ge_zero = true;
+            match cmp_op {
+                BinOp::Ne if val == 0 => fact.non_zero = true,
+                BinOp::Gt if val == 0 => {
+                    fact.gt_zero = true;
+                    fact.non_zero = true;
+                }
+                BinOp::Ge if val >= 1 => {
+                    fact.gt_zero = true;
+                    fact.non_zero = true;
+                }
+                BinOp::Lt => {
+                    if val == 0 {
+                        fact.unsigned_lt_zero = true;
+                    } else {
+                        fact.tighten_max(val - 1);
+                    }
+                }
+                BinOp::Le => fact.tighten_max(val),
+                BinOp::Eq => {
+                    if val != 0 {
+                        fact.non_zero = true;
+                        fact.gt_zero = true;
+                    }
+                    fact.tighten_max(val);
+                }
+                _ => {}
+            }
+        } else if is_signed_ir_int(&ty) {
+            let Some(val) = eval_const_int_i128(const_expr, true, self.const_ints) else {
+                return;
+            };
+            let Some(fact) = self.facts.get_mut(&bid) else {
+                return;
+            };
+            match cmp_op {
+                BinOp::Ne if val == 0 => fact.non_zero = true,
+                BinOp::Ne if val == -1 => fact.not_neg_one = true,
+                BinOp::Gt if val >= 0 => {
+                    fact.gt_zero = true;
+                    fact.non_zero = true;
+                    fact.not_neg_one = true;
+                    fact.ge_zero = true;
+                }
+                BinOp::Gt if val == -1 => fact.ge_zero = true,
+                BinOp::Ge if val >= 1 => {
+                    fact.gt_zero = true;
+                    fact.non_zero = true;
+                    fact.not_neg_one = true;
+                    fact.ge_zero = true;
+                }
+                BinOp::Ge if val == 0 => fact.ge_zero = true,
+                BinOp::Lt if val > 0 => {
+                    if let Ok(upper) = u64::try_from(val - 1) {
+                        fact.tighten_max(upper);
+                    }
+                }
+                BinOp::Le if val >= 0 => {
+                    if let Ok(upper) = u64::try_from(val) {
+                        fact.tighten_max(upper);
+                    }
+                }
+                BinOp::Eq => {
+                    if val != 0 {
+                        fact.non_zero = true;
+                    }
+                    if val != -1 {
+                        fact.not_neg_one = true;
+                    }
+                    if val > 0 {
+                        fact.gt_zero = true;
+                    }
+                    if val >= 0 {
+                        fact.ge_zero = true;
+                        if let Ok(upper) = u64::try_from(val) {
+                            fact.tighten_max(upper);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn is_safe_div_rem(&self, lhs: &Expr, lhs_ty: &IrTy, rhs: &Expr, rhs_ty: &IrTy) -> bool {
+        let is_signed = is_signed_ir_int(lhs_ty) || is_signed_ir_int(rhs_ty);
+        if !is_signed {
+            if let Some(v) = eval_const_unsigned(rhs, self.const_ints) {
+                return v != 0;
+            }
+            if let Expr::Ident(name, _) = rhs
+                && let Some((fact, ty)) = self.lookup_fact(name)
+                && is_unsigned_ir_int(&ty)
+            {
+                return fact.non_zero || fact.gt_zero || fact.unsigned_lt_zero;
+            }
+            return false;
+        }
+        let signed_ty = if is_signed_ir_int(lhs_ty) {
+            lhs_ty
+        } else {
+            rhs_ty
+        };
+        if let Some(v) = eval_const_int_i128(rhs, true, self.const_ints) {
+            if v == 0 {
+                return false;
+            }
+            return v != -1 || lhs_is_literal_not_t_min(lhs, signed_ty, self.const_ints);
+        }
+        if let Expr::Ident(name, _) = rhs
+            && let Some((fact, _)) = self.lookup_fact(name)
+        {
+            return fact.gt_zero
+                || (fact.non_zero && fact.not_neg_one)
+                || (fact.non_zero && lhs_is_literal_not_t_min(lhs, signed_ty, self.const_ints));
+        }
+        false
+    }
+
+    fn is_bounded_unsigned_expr(&self, expr: &Expr, limit_exclusive: u128) -> bool {
+        if let Some(v) = eval_const_nonneg_u64(expr, self.const_ints) {
+            return u128::from(v) < limit_exclusive;
+        }
+        if let Expr::Bin {
+            op: BinOp::BitAnd,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        {
+            let lty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+            if is_unsigned_ir_int(&lty)
+                && let Some(m) = eval_const_unsigned(rhs, self.const_ints)
+            {
+                return limit_exclusive > 0 && u128::from(m) < limit_exclusive;
+            }
+        }
+        if let Expr::Bin {
+            op: BinOp::Rem,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        {
+            let lty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+            if is_unsigned_ir_int(&lty)
+                && let Some(k) = eval_const_unsigned(rhs, self.const_ints)
+            {
+                return k > 0 && u128::from(k) <= limit_exclusive;
+            }
+        }
+        if let Expr::Ident(name, _) = expr
+            && let Some((fact, ty)) = self.lookup_fact(name)
+        {
+            if is_unsigned_ir_int(&ty) {
+                return fact.unsigned_lt_zero
+                    || (limit_exclusive > 0
+                        && fact
+                            .max_inclusive
+                            .is_some_and(|m| u128::from(m) < limit_exclusive));
+            }
+            if is_signed_ir_int(&ty) {
+                return limit_exclusive > 0
+                    && fact.ge_zero
+                    && fact
+                        .max_inclusive
+                        .is_some_and(|m| u128::from(m) < limit_exclusive);
+            }
+        }
+        false
+    }
+
+    fn check_index_bounds(&mut self, target_ty: &IrTy, index: &Expr, span: Span) {
+        self.sites_checked += 1;
+        let mut cur = target_ty.clone();
+        while let IrTy::Ref { inner, .. } = cur {
+            cur = *inner;
+        }
+        let IrTy::Array(_, len) = cur else {
+            self.emit_violation(
+                span,
+                "Indexing non-array value is forbidden in '@no_trap'; use arr_get/slice_get."
+                    .to_owned(),
+            );
+            return;
+        };
+        if !self.is_bounded_unsigned_expr(index, len as u128) {
+            self.emit_violation(
+                span,
+                format!(
+                    "Unchecked array index on length {len} in '@no_trap'; guard index, mask, or use arr_get/slice_get."
+                ),
+            );
+        }
+    }
+
+    fn check_div_rem_site(
+        &mut self,
+        lhs: &Expr,
+        lhs_ty: &IrTy,
+        rhs: &Expr,
+        span: Span,
+        is_rem: bool,
+    ) {
+        self.sites_checked += 1;
+        let rhs_ty = infer_ir_expr_ty(rhs, &self.ty_scopes, self.ty_ctx);
+        if !self.is_safe_div_rem(lhs, lhs_ty, rhs, &rhs_ty) {
+            let helper = match (
+                is_signed_ir_int(lhs_ty) || is_signed_ir_int(&rhs_ty),
+                is_rem,
+            ) {
+                (false, false) => "sn-base::math::trap_div_u64",
+                (false, true) => "sn-base::math::trap_rem_u64",
+                (true, false) => "sn-base::math::trap_div_i64",
+                (true, true) => "sn-base::math::trap_rem_i64",
+            };
+            self.emit_violation(
+                span,
+                format!(
+                    "Unchecked {} in '@no_trap'; guard divisor or use {helper}.",
+                    if is_rem { "remainder" } else { "division" }
+                ),
+            );
+        }
+    }
+
+    fn check_shift_site(&mut self, lhs_ty: &IrTy, rhs: &Expr, span: Span) {
+        self.sites_checked += 1;
+        let width = ir_int_bit_width(lhs_ty);
+        if !self.is_bounded_unsigned_expr(rhs, u128::from(width)) {
+            self.emit_violation(
+                span,
+                format!("Unmasked shift in '@no_trap'; mask or guard shift count to < {width}."),
+            );
+        }
+    }
+
+    fn check_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+            Expr::Bin { op, lhs, rhs, span } => {
+                self.check_expr(lhs);
+                self.check_expr(rhs);
+                match op {
+                    BinOp::Div | BinOp::Rem => {
+                        let lhs_ty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+                        self.check_div_rem_site(lhs, &lhs_ty, rhs, *span, *op == BinOp::Rem);
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        let lhs_ty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+                        self.check_shift_site(&lhs_ty, rhs, *span);
+                    }
+                    _ => {}
+                }
+            }
+            Expr::Unary { expr: inner, .. }
+            | Expr::Borrow { target: inner, .. }
+            | Expr::Field { target: inner, .. }
+            | Expr::ArrayRepeat { value: inner, .. } => self.check_expr(inner),
+            Expr::Index {
+                target,
+                index,
+                span,
+            } => {
+                self.check_expr(target);
+                self.check_expr(index);
+                let tgt_ty = infer_ir_expr_ty(target, &self.ty_scopes, self.ty_ctx);
+                self.check_index_bounds(&tgt_ty, index, *span);
+            }
+            Expr::ArrayLit(elems, _) => {
+                for e in elems {
+                    self.check_expr(e);
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.check_expr(v);
+                }
+            }
+            Expr::Call {
+                callee, args, span, ..
+            } => {
+                for a in args {
+                    self.check_expr(a);
+                }
+                let is_builtin = matches!(
+                    callee.as_str(),
+                    "Ok" | "Err"
+                        | "Some"
+                        | "handle_new"
+                        | "Handle::new"
+                        | "ct_eq"
+                        | "unlock"
+                        | "drop_guard"
+                ) || self.ty_ctx.tagged_variants.contains_key(callee)
+                    || self
+                        .ty_ctx
+                        .enum_variants
+                        .values()
+                        .any(|vs| vs.iter().any(|v| v == callee));
+                if !is_builtin {
+                    self.sites_checked += 1;
+                    if !self.no_trap_callees.contains(callee) {
+                        self.emit_violation(
+                            *span,
+                            format!(
+                                "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'.",
+                                self.fn_name
+                            ),
+                        );
+                    }
+                }
+            }
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                span,
+            } => {
+                self.check_expr(receiver);
+                for a in args {
+                    self.check_expr(a);
+                }
+                let rty = infer_ir_expr_ty(receiver, &self.ty_scopes, self.ty_ctx);
+                let is_handle_builtin = matches!(rty, IrTy::Handle(_))
+                    && matches!(method.as_str(), "index" | "generation" | "is_valid");
+                if !is_handle_builtin {
+                    self.sites_checked += 1;
+                    self.emit_violation(
+                        *span,
+                        format!("Method call '{method}' is not verified '@no_trap'."),
+                    );
+                }
+            }
+            Expr::Try(inner, span) => {
+                self.check_expr(inner);
+                self.sites_checked += 1;
+                let ity = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
+                let ok = match (&ity, self.fn_ret_ty) {
+                    (IrTy::Option(_), IrTy::Option(_)) => true,
+                    (IrTy::Result(_, e_in), IrTy::Result(_, e_out)) => e_in == e_out,
+                    _ => false,
+                };
+                if !ok {
+                    self.emit_violation(
+                        *span,
+                        format!(
+                            "Operator '?' type {ity:?} does not match enclosing return type {:?} in '@no_trap'.",
+                            self.fn_ret_ty
+                        ),
+                    );
+                }
+            }
+            Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.check_expr(cond);
+                self.push_scope();
+                self.check_stmts(then_body);
+                self.pop_scope();
+                self.push_scope();
+                self.check_stmts(else_body);
+                self.pop_scope();
+            }
+            Expr::Loop { body, .. } => {
+                self.push_scope();
+                self.check_stmts(body);
+                self.pop_scope();
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.check_expr(scrutinee);
+                let scr_ty = infer_ir_expr_ty(scrutinee, &self.ty_scopes, self.ty_ctx);
+                for arm in arms {
+                    self.push_scope();
+                    if let Some(binding) = &arm.binding {
+                        let bty = match (&scr_ty, arm.pat.as_str()) {
+                            (IrTy::Option(inner), "Some") => (**inner).clone(),
+                            (IrTy::Result(ok, _), "Ok") => (**ok).clone(),
+                            (IrTy::Result(_, err), "Err") => (**err).clone(),
+                            _ => self
+                                .ty_ctx
+                                .tagged_variant_payloads
+                                .get(&arm.pat)
+                                .cloned()
+                                .unwrap_or(IrTy::U64),
+                        };
+                        let fact = VarFact {
+                            ge_zero: is_unsigned_ir_int(&bty),
+                            ..VarFact::default()
+                        };
+                        self.bind(binding, bty, fact);
+                    }
+                    self.check_expr(&arm.expr);
+                    self.pop_scope();
+                }
+            }
+        }
+    }
+
+    fn check_stmts(&mut self, stmts: &[Stmt]) {
+        for st in stmts {
+            match st {
+                Stmt::Let {
+                    name, ty, value, ..
+                } => {
+                    self.check_expr(value);
+                    let binding_ty = ty
+                        .as_ref()
+                        .map(IrTy::from_surface)
+                        .unwrap_or_else(|| infer_ir_expr_ty(value, &self.ty_scopes, self.ty_ctx));
+                    let mut fact = VarFact::default();
+                    if !self.mutated_roots.contains(name) && is_unsigned_ir_int(&binding_ty) {
+                        fact.ge_zero = true;
+                        match value {
+                            Expr::Bin {
+                                op: BinOp::BitAnd,
+                                lhs,
+                                rhs,
+                                ..
+                            } => {
+                                let lty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+                                if is_unsigned_ir_int(&lty)
+                                    && let Some(m) = eval_const_unsigned(rhs, self.const_ints)
+                                {
+                                    fact.tighten_max(m);
+                                }
+                            }
+                            Expr::Bin {
+                                op: BinOp::Rem,
+                                lhs,
+                                rhs,
+                                ..
+                            } => {
+                                let lty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
+                                if is_unsigned_ir_int(&lty)
+                                    && let Some(k) = eval_const_unsigned(rhs, self.const_ints)
+                                    && k > 0
+                                {
+                                    fact.tighten_max(k - 1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.bind(name, binding_ty, fact);
+                }
+                Stmt::Assign {
+                    name,
+                    fields,
+                    op,
+                    value,
+                    span,
+                } => {
+                    self.check_expr(value);
+                    let lhs_ty = self.resolve_field_path_ty(name, fields);
+                    let lhs_dummy = Expr::Ident(name.clone(), *span);
+                    match op {
+                        AssignOp::Div | AssignOp::Rem => {
+                            self.check_div_rem_site(
+                                &lhs_dummy,
+                                &lhs_ty,
+                                value,
+                                *span,
+                                *op == AssignOp::Rem,
+                            );
+                        }
+                        AssignOp::Shl | AssignOp::Shr => {
+                            self.check_shift_site(&lhs_ty, value, *span);
+                        }
+                        _ => {}
+                    }
+                }
+                Stmt::IndexAssign {
+                    name,
+                    fields,
+                    index,
+                    op,
+                    value,
+                    span,
+                } => {
+                    self.check_expr(index);
+                    self.check_expr(value);
+                    let tgt_ty = self.resolve_field_path_ty(name, fields);
+                    self.check_index_bounds(&tgt_ty, index, *span);
+                    let elem_ty = {
+                        let mut cur = tgt_ty;
+                        while let IrTy::Ref { inner, .. } = cur {
+                            cur = *inner;
+                        }
+                        match cur {
+                            IrTy::Array(inner, _) => *inner,
+                            _ => IrTy::U64,
+                        }
+                    };
+                    let lhs_dummy = Expr::Ident(name.clone(), *span);
+                    match op {
+                        AssignOp::Div | AssignOp::Rem => {
+                            self.check_div_rem_site(
+                                &lhs_dummy,
+                                &elem_ty,
+                                value,
+                                *span,
+                                *op == AssignOp::Rem,
+                            );
+                        }
+                        AssignOp::Shl | AssignOp::Shr => {
+                            self.check_shift_site(&elem_ty, value, *span);
+                        }
+                        _ => {}
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.check_expr(cond);
+                    self.push_scope();
+                    self.check_stmts(body);
+                    self.pop_scope();
+                }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                    ..
+                } => {
+                    self.check_expr(start);
+                    self.check_expr(end);
+                    let start_ty = infer_ir_expr_ty(start, &self.ty_scopes, self.ty_ctx);
+                    let end_ty = infer_ir_expr_ty(end, &self.ty_scopes, self.ty_ctx);
+                    let loop_ty = if is_signed_ir_int(&start_ty) || is_signed_ir_int(&end_ty) {
+                        IrTy::I64
+                    } else {
+                        IrTy::U64
+                    };
+                    let mut fact = VarFact::default();
+                    if !self.mutated_roots.contains(var)
+                        && eval_const_nonneg_u64(start, self.const_ints) == Some(0)
+                        && let Some(k) = eval_const_nonneg_u64(end, self.const_ints)
+                    {
+                        fact.ge_zero = true;
+                        if k == 0 {
+                            fact.unsigned_lt_zero = true;
+                        } else {
+                            fact.tighten_max(k - 1);
+                        }
+                    }
+                    self.push_scope();
+                    self.bind(var, loop_ty, fact);
+                    self.check_stmts(body);
+                    self.pop_scope();
+                }
+                Stmt::Return { value, .. } => {
+                    if let Some(v) = value {
+                        self.check_expr(v);
+                    }
+                }
+                Stmt::Expr(e) => self.check_expr(e),
+                Stmt::Break(_) | Stmt::Continue(_) => {}
+            }
+        }
+    }
+}
+
+fn check_no_trap_module(
+    functions: &[FnIr],
+    consts: &[ConstIr],
+    externs: &[ExternIr],
+    ty_ctx: &IrTypeCtx,
+    file: &str,
+    errs: &mut Vec<Diagnostic>,
+) -> usize {
+    let mut no_trap_callees = BTreeSet::new();
+    for f in functions {
+        if f.attrs.is_no_trap || is_allowlisted_no_trap_stdlib_fn(&f.origin_module, &f.name) {
+            no_trap_callees.insert(f.name.clone());
+        }
+    }
+    for ex in externs {
+        if ex.attrs.is_no_trap && ex.attrs.is_trusted_extern {
+            no_trap_callees.insert(ex.name.clone());
+        }
+    }
+    let mut const_ints: BTreeMap<String, (bool, i128)> = BTreeMap::new();
+    for c in consts {
+        let is_signed = is_signed_ir_int(&c.ty);
+        if !is_signed && !is_unsigned_ir_int(&c.ty) {
+            continue;
+        }
+        let val = match &c.value {
+            Expr::Int(v, _) => Some(i128::from(*v)),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+                ..
+            } if is_signed => match inner.as_ref() {
+                Expr::Int(v, _) => Some(-i128::from(*v)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(v) = val {
+            const_ints.insert(c.name.clone(), (is_signed, v));
+        }
+    }
+
+    let mut total_sites = 0usize;
+    for f in functions {
+        if !f.attrs.is_no_trap {
+            continue;
+        }
+        let mut mutated_roots = BTreeSet::new();
+        collect_mutated_roots_stmts(&f.body, &mut mutated_roots);
+        let mut ctx = NoTrapCtx {
+            file,
+            fn_name: &f.name,
+            fn_ret_ty: &f.ret_ty,
+            ty_ctx,
+            no_trap_callees: &no_trap_callees,
+            const_ints: &const_ints,
+            mutated_roots,
+            next_bid: 0,
+            id_scopes: vec![BTreeMap::new()],
+            ty_scopes: vec![BTreeMap::new()],
+            facts: BTreeMap::new(),
+            sites_checked: 0,
+            errs,
+        };
+        for (pname, pty, _) in &f.params {
+            let fact = VarFact {
+                ge_zero: is_unsigned_ir_int(pty),
+                ..VarFact::default()
+            };
+            ctx.bind(pname, pty.clone(), fact);
+        }
+        for c in &f.contracts {
+            if c.kind == ContractKind::Ensures {
+                continue;
+            }
+            ctx.check_expr(&c.expr);
+            if let Some(ref fb) = c.fallback {
+                ctx.check_expr(fb);
+                ctx.seed_requires_facts(&c.expr);
+            }
+        }
+        ctx.check_stmts(&f.body);
+        total_sites += ctx.sites_checked;
+    }
+    total_sites
 }
 
 fn tarjan_sccs(functions: &[FnIr]) -> Vec<Vec<String>> {

@@ -7223,3 +7223,405 @@ fn phase_a_guide_ebnf_and_stdlib_index() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn phase_b_fault_kind_discriminants_and_ir_hashes() -> Result<(), String> {
+    use srx_sn::fault::SnFaultKind;
+    let expected = [
+        (1u8, SnFaultKind::AddOverflow, "AddOverflow"),
+        (2, SnFaultKind::SubUnderflow, "SubUnderflow"),
+        (3, SnFaultKind::MulOverflow, "MulOverflow"),
+        (4, SnFaultKind::DivByZero, "DivByZero"),
+        (5, SnFaultKind::DivOverflow, "DivOverflow"),
+        (6, SnFaultKind::ShiftRange, "ShiftRange"),
+        (7, SnFaultKind::Bounds, "Bounds"),
+        (8, SnFaultKind::RequiresFailed, "RequiresFailed"),
+        (9, SnFaultKind::EnsuresFailed, "EnsuresFailed"),
+        (10, SnFaultKind::InvalidState, "InvalidState"),
+        (11, SnFaultKind::TryUnwrap, "TryUnwrap"),
+    ];
+    assert_eq!(SnFaultKind::from_u8(0), None);
+    assert_eq!(SnFaultKind::from_u8(12), None);
+    for (num, kind, name) in expected {
+        assert_eq!(kind.as_u8(), num);
+        assert_eq!(SnFaultKind::from_u8(num), Some(kind));
+        assert_eq!(kind.as_str(), name);
+    }
+
+    let empty_ext = check_source("e0.sn", "pub fn f(x: U64) -> U64 ! {} { x }\n")
+        .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        empty_ext.extern_attrs_hash,
+        srx_sn::sha256::sha256_hex(b"externs:empty\n")
+    );
+    assert_eq!(empty_ext.no_trap_fns, 0);
+    assert_eq!(empty_ext.requires_guard_fns, 0);
+    assert_eq!(empty_ext.trap_sites_checked, 0);
+
+    let ext_a = check_source(
+        "ea.sn",
+        "extern fn ext(x: U64) -> U64 ! {}\npub fn f(x: U64) -> U64 ! {} { x }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let ext_b = check_source(
+        "eb.sn",
+        "@trusted_extern\nextern fn ext(x: U64) -> U64 ! {}\npub fn f(x: U64) -> U64 ! {} { x }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let ext_c = check_source(
+        "ec.sn",
+        "@trusted_extern\n@no_trap\nextern fn ext(x: U64) -> U64 ! {}\npub fn f(x: U64) -> U64 ! {} { x }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert_ne!(ext_a.extern_attrs_hash, ext_b.extern_attrs_hash);
+    assert_ne!(ext_b.extern_attrs_hash, ext_c.extern_attrs_hash);
+
+    let plain = check_source(
+        "p.sn",
+        "pub fn g(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) { Ok(x) }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let fb_changed = check_source(
+        "p2.sn",
+        "pub fn g(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(2) { Ok(x) }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let nt = check_source(
+        "nt.sn",
+        "@no_trap\npub fn g(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) { Ok(10 / x) }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert_ne!(
+        plain.functions[0].contract_hash,
+        fb_changed.functions[0].contract_hash
+    );
+    assert_ne!(
+        plain.functions[0].contract_hash,
+        nt.functions[0].contract_hash
+    );
+    assert_eq!(nt.no_trap_fns, 1);
+    assert_eq!(nt.requires_guard_fns, 1);
+    assert!(nt.trap_sites_checked >= 1);
+    Ok(())
+}
+
+#[test]
+fn phase_b_contract_fallback_validation_rules() -> Result<(), String> {
+    let ok_src = "\
+enum ProtoErr {
+    Bad,
+}
+struct ErrPod {
+    code: U32,
+}
+@no_trap
+fn mk_err(c: U32) -> Result<U64, ProtoErr> ! {} {
+    Err(ProtoErr::Bad)
+}
+pub fn r_err(x: U64) -> Result<U64, ProtoErr> ! {} requires x > 0 else Err(ProtoErr::Bad) {
+    Ok(x)
+}
+pub fn r_ok(x: U64) -> Result<U64, ProtoErr> ! {} requires x > 0 else Ok(0) {
+    Ok(x)
+}
+pub fn r_opt(x: U64) -> Option<U64> ! {} requires x > 0 else None {
+    Some(x)
+}
+pub fn r_pod(p: &ErrPod, x: U64) -> ErrPod ! {} requires x > 0 else (ErrPod { code: p.code }) {
+    ErrPod { code: 0 }
+}
+pub fn r_call(x: U64) -> Result<U64, ProtoErr> ! {} requires x > 0 else mk_err(1) {
+    Ok(x)
+}
+";
+    let ir = check_source("fb_ok.sn", ok_src).map_err(|e| format!("{e:?}"))?;
+    let r_call = ir
+        .functions
+        .iter()
+        .find(|f| f.name == "r_call")
+        .ok_or("missing r_call")?;
+    assert!(r_call.body_callees.iter().any(|c| c == "mk_err"));
+    assert!(
+        ir.dep_edges
+            .iter()
+            .any(|(src, dst)| src == "r_call" && dst == "mk_err")
+    );
+
+    // @crypto_leaf @no_trap (without contracts) passes check_source but fails emit_c11.
+    let leaf_nt = check_source(
+        "leaf_nt.sn",
+        "@crypto_leaf\n@no_trap\npub fn secret_step(x: U64) -> U64 ! {} { x + 1 }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let c11_err = match srx_sn::c11::emit_c11(&leaf_nt, "leaf_nt") {
+        Ok(_) => return Err("expected emit_c11 to reject @crypto_leaf".to_owned()),
+        Err(e) => e,
+    };
+    assert!(
+        c11_err.iter().any(|d| d.code == "C11_NO_CRYPTO"),
+        "expected C11_NO_CRYPTO, got {c11_err:?}"
+    );
+
+    for (name, src, code) in [
+        (
+            "unit_fb.sn",
+            "pub fn f(x: U64) -> Unit ! {} requires x > 0 else 0 {}\n",
+            "SN_CONTRACT_UNIT_FALLBACK",
+        ),
+        (
+            "bad_ty.sn",
+            "pub fn f(x: U64) -> Result<U64, U32> ! {} requires x > 0 else true { Ok(x) }\n",
+            "SN_CONTRACT_FALLBACK_TYPE",
+        ),
+        (
+            "impure_fb.sn",
+            "extern fn io_err() -> Result<U64, U32> ! {Io}\npub fn f(x: U64) -> Result<U64, U32> ! {} requires x > 0 else io_err() { Ok(x) }\n",
+            "CONTRACT_IMPURE",
+        ),
+        (
+            "secret_fb.sn",
+            "pub fn f(k: Secret<U64>, x: U64) -> U64 ! {} requires x > 0 else k { x }\n",
+            "SN_INV_01",
+        ),
+        (
+            "borrow_fb.sn",
+            "pub fn f(x: &U64) -> U64 ! {} requires true else x { 0 }\n",
+            "SN_MEM_01",
+        ),
+        (
+            "untrusted_ext.sn",
+            "@no_trap\nextern fn e(x: U64) -> U64 ! {}\n",
+            "SN_NO_TRAP_EXTERN_TRUST",
+        ),
+        (
+            "plain_req_nt.sn",
+            "@no_trap\npub fn f(x: U64) -> U64 ! {} requires x > 0 { x }\n",
+            "SN_NO_TRAP_REQUIRES_ELSE",
+        ),
+    ] {
+        let errs = match check_source(name, src) {
+            Ok(_) => return Err(format!("expected {code} for {name}")),
+            Err(e) => e,
+        };
+        assert!(
+            errs.iter().any(|d| d.code == code),
+            "expected {code} for {name}, got {errs:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn phase_b_no_trap_passing_patterns() -> Result<(), String> {
+    let src = "\
+const CAP: U64 = 4
+const SDIV: I64 = 2
+
+@trusted_extern
+@no_trap
+extern fn mmio_read(a: U32) -> U32 ! {}
+
+@no_trap
+fn helper(x: U64) -> U64 ! {} {
+    x * 3 + 1 - 2
+}
+
+@no_trap
+pub fn shifts_and_masks(a: U8, b: U64, s: U64, u: U64, buf: [U8; 256]) -> U64 ! {} {
+    let _x: U8 = a << (s & 7)
+    let _y: U64 = b >> (s & 63)
+    let idx: U8 = u & 255
+    let _v: U8 = buf[idx]
+    let m: U64 = u % 256
+    let _v2: U8 = buf[m]
+    let acc: U64 = 0
+    for i in 0..4 {
+        let _b: U8 = buf[i]
+        acc = acc + 1
+    }
+    for j in 0..CAP {
+        let _b2: U8 = buf[j]
+        acc = acc + 1
+    }
+    let _r: U32 = mmio_read(1)
+    helper(acc) + (u & 3)
+}
+
+@no_trap
+pub fn entry_guards(d: U64, idx: U64, buf: [U8; 4], empty: [U8; 0], z: U64) -> Result<U64, U32> ! {}
+    requires 0 != d && CAP > idx else Err(1)
+    requires z < 0 else Err(2)
+    ensures d != 0
+{
+    let _e: U8 = empty[z]
+    let _b: U8 = buf[idx]
+    Ok(100 / d + u_zero() + (100 % d))
+}
+
+@no_trap
+fn u_zero() -> U64 ! {} { 0 }
+
+@no_trap
+pub fn signed_guards(a: I64, d: I64, s: I64, idx: I64, buf: [U8; 4]) -> Result<I64, U32> ! {}
+    requires d > 0 && idx >= 0 && idx < 4 else Err(1)
+    requires s != 0 && s != -1 else Err(2)
+{
+    let _b: U8 = buf[idx]
+    let _q1: I64 = a / d
+    let _q2: I64 = a / s
+    let _q3: I64 = 10 / SDIV
+    Ok(_q1 + _q2 + _q3)
+}
+
+@no_trap
+pub fn try_signed_lit_div(d: I64, opt: Option<U64>) -> Result<I64, U32> ! {}
+    requires d != 0 else Err(1)
+{
+    let _o: Option<U64> = opt
+    Ok(42 / d)
+}
+
+@no_trap
+pub fn try_opt_ok(o: Option<U64>) -> Option<U64> ! {} {
+    let v: U64 = o?
+    Some(v)
+}
+
+@no_trap
+pub fn try_res_ok(r: Result<U64, U32>) -> Result<U64, U32> ! {} {
+    let v: U64 = r?
+    Ok(v)
+}
+";
+    let ir = check_source("nt_pass.sn", src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(ir.no_trap_fns, 8);
+
+    // Also verify stdlib/sn-base trap_div_u64 is allowlisted via pkg::load_package.
+    let dir = temp_dir("phase_b_stdlib_nt");
+    let src_dir = dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    let sn_base_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("stdlib")
+        .join("sn-base");
+    fs::write(
+        dir.join("sn.toml"),
+        format!(
+            "[package]\nname = \"ntapp\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{}\" }}\n",
+            sn_base_dir.display()
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        src_dir.join("main.sn"),
+        "\
+use sn_base::math::trap_div_u64
+@no_trap
+pub fn safe_div(a: U64, b: U64) -> U64 ! {} {
+    match trap_div_u64(a, b) {
+        Ok(v) => v,
+        Err(_) => 0,
+    }
+}
+",
+    )
+    .map_err(|e| e.to_string())?;
+    let (_pkg, pkg_ir) =
+        srx_sn::pkg::check_package(&dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(pkg_ir.no_trap_fns, 1);
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_b_no_trap_failing_patterns() -> Result<(), String> {
+    for (name, src) in [
+        (
+            "trap_req.sn",
+            "@no_trap\npub fn f(b: U64) -> Result<U64, U32> ! {} requires 1 / b > 0 else Err(1) { Ok(b) }\n",
+        ),
+        (
+            "self_ref_fb.sn",
+            "@no_trap\npub fn f(b: U64) -> Result<U64, U32> ! {} requires b != 0 else Err(1 / b) { Ok(b) }\n",
+        ),
+        (
+            "narrow_signed.sn",
+            "@no_trap\npub fn f(u: U64, buf: [U8; 256]) -> U8 ! {} {\n    let idx: I8 = u & 255\n    buf[idx]\n}\n",
+        ),
+        (
+            "over_wide_mask.sn",
+            "@no_trap\npub fn f(u: U64, buf: [U8; 256]) -> U8 ! {} {\n    let idx: U16 = u & 300\n    buf[idx]\n}\n",
+        ),
+        (
+            "mut_backedge.sn",
+            "@no_trap\npub fn f(d: U64) -> Result<U64, U32> ! {} requires d != 0 else Err(1) {\n    loop {\n        d = 0\n        break\n    }\n    Ok(10 / d)\n}\n",
+        ),
+        (
+            "mut_borrow_inv.sn",
+            "@no_trap\nfn bump(p: &mut U64) -> Unit ! {} {}\n@no_trap\npub fn f(d: U64) -> Result<U64, U32> ! {} requires d != 0 else Err(1) {\n    bump(&mut d)\n    Ok(10 / d)\n}\n",
+        ),
+        (
+            "shadow_let.sn",
+            "@no_trap\npub fn f(d: U64) -> Result<U64, U32> ! {} requires d != 0 else Err(1) {\n    let d: U64 = 0\n    Ok(10 / d)\n}\n",
+        ),
+        (
+            "shadow_for.sn",
+            "@no_trap\npub fn f(d: U64) -> Result<U64, U32> ! {} requires d != 0 else Err(1) {\n    let acc: U64 = 0\n    for d in 0..2 {\n        acc = acc + 10 / d\n    }\n    Ok(acc)\n}\n",
+        ),
+        (
+            "shadow_match.sn",
+            "@no_trap\npub fn f(d: U64, o: Option<U64>) -> Result<U64, U32> ! {} requires d != 0 else Err(1) {\n    Ok(match o {\n        Some(d) => 10 / d,\n        None => 0,\n    })\n}\n",
+        ),
+        (
+            "signed_ne0.sn",
+            "@no_trap\npub fn f(a: I64, b: I64) -> Result<I64, U32> ! {} requires b != 0 else Err(1) { Ok(a / b) }\n",
+        ),
+        (
+            "signed_single_bound.sn",
+            "@no_trap\npub fn f(idx: I64, buf: [U8; 4]) -> Result<U8, U32> ! {} requires idx < 4 else Err(1) { Ok(buf[idx]) }\n",
+        ),
+        (
+            "signed_rem_idx.sn",
+            "@no_trap\npub fn f(x: I64, buf: [U8; 4]) -> U8 ! {} { buf[x % 4] }\n",
+        ),
+        (
+            "signed_and_idx.sn",
+            "@no_trap\npub fn f(x: I64, buf: [U8; 4]) -> U8 ! {} { buf[x & 3] }\n",
+        ),
+        (
+            "unmasked_shift.sn",
+            "@no_trap\npub fn f(x: U64, s: U64) -> U64 ! {} { x << s }\n",
+        ),
+        (
+            "unchecked_idx.sn",
+            "@no_trap\npub fn f(i: U64, buf: [U8; 4]) -> U8 ! {} { buf[i] }\n",
+        ),
+        (
+            "empty_unchecked_idx.sn",
+            "@no_trap\npub fn f(i: U64, buf: [U8; 0]) -> U8 ! {} { buf[i] }\n",
+        ),
+        (
+            "non_nt_callee.sn",
+            "fn risky(x: U64) -> U64 ! {} { x }\n@no_trap\npub fn f(x: U64) -> U64 ! {} { risky(x) }\n",
+        ),
+        (
+            "spoof_trap_div.sn",
+            "fn trap_div_u64(a: U64, b: U64) -> U64 ! {} { a / b }\n@no_trap\npub fn f(a: U64, b: U64) -> U64 ! {} { trap_div_u64(a, b) }\n",
+        ),
+        (
+            "try_mismatch.sn",
+            "@no_trap\npub fn f(r: Result<U64, U32>) -> Result<U64, U64> ! {} {\n    let v: U64 = r?\n    Ok(v)\n}\n",
+        ),
+    ] {
+        let errs = match check_source(name, src) {
+            Ok(_) => return Err(format!("expected SN_NO_TRAP_VIOLATION for {name}")),
+            Err(e) => e,
+        };
+        assert!(
+            errs.iter().any(|d| d.code == "SN_NO_TRAP_VIOLATION"),
+            "expected SN_NO_TRAP_VIOLATION for {name}, got {errs:?}"
+        );
+    }
+    Ok(())
+}
