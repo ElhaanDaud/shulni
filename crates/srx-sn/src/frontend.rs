@@ -2,12 +2,14 @@
 
 use std::fmt;
 
-/// Source byte span with 1-based line and column coordinates.
+/// Source byte span with 1-based line and column coordinates and 0-based byte offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
     pub col: usize,
     pub end_line: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
 }
 
 impl Span {
@@ -16,6 +18,24 @@ impl Span {
             line,
             col,
             end_line: line,
+            start_byte: 0,
+            end_byte: 0,
+        }
+    }
+
+    pub fn with_bytes(
+        line: usize,
+        col: usize,
+        end_line: usize,
+        start_byte: usize,
+        end_byte: usize,
+    ) -> Self {
+        Self {
+            line,
+            col,
+            end_line,
+            start_byte,
+            end_byte,
         }
     }
 }
@@ -193,6 +213,7 @@ pub struct Variant {
 pub struct Contract {
     pub is_ensures: bool,
     pub expr: Expr,
+    pub span: Span,
 }
 
 /// Binary operator.
@@ -686,7 +707,8 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             }
             continue;
         }
-        let span = Span::single(line, col);
+        let start_byte = i;
+        let span = Span::with_bytes(line, col, line, start_byte, start_byte);
         let next = if i + 1 < bytes.len() {
             bytes[i + 1] as char
         } else {
@@ -703,9 +725,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             _ => None,
         };
         if let Some(kind) = three {
-            out.push(Tok { kind, span });
             i += 3;
             col += 3;
+            out.push(Tok {
+                kind,
+                span: Span::with_bytes(span.line, span.col, line, start_byte, i),
+            });
             continue;
         }
         let two = match (ch, next) {
@@ -731,9 +756,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             _ => None,
         };
         if let Some(kind) = two {
-            out.push(Tok { kind, span });
             i += 2;
             col += 2;
+            out.push(Tok {
+                kind,
+                span: Span::with_bytes(span.line, span.col, line, start_byte, i),
+            });
             continue;
         }
         let one = match ch {
@@ -765,9 +793,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             _ => None,
         };
         if let Some(kind) = one {
-            out.push(Tok { kind, span });
             i += 1;
             col += 1;
+            out.push(Tok {
+                kind,
+                span: Span::with_bytes(span.line, span.col, line, start_byte, i),
+            });
             continue;
         }
         if ch == '"' {
@@ -811,7 +842,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                 errs.push(diag(
                     "LEX_UNTERM_STR",
                     file,
-                    span,
+                    Span::with_bytes(span.line, span.col, line, start_byte, i),
                     "",
                     "Unterminated string literal.",
                     FixKind::Mechanical,
@@ -819,7 +850,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             } else {
                 out.push(Tok {
                     kind: TokKind::Str(s),
-                    span,
+                    span: Span::with_bytes(span.line, span.col, line, start_byte, i),
                 });
             }
             continue;
@@ -849,11 +880,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     i += 1;
                     col += 1;
                 }
+                let tok_span = Span::with_bytes(span.line, span.col, line, start_byte, i);
                 if digits.is_empty() || invalid_digit {
                     errs.push(diag(
                         "LEX_INT_LITERAL",
                         file,
-                        span,
+                        tok_span,
                         "",
                         "Invalid radix integer literal.",
                         FixKind::Mechanical,
@@ -862,12 +894,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     match u64::from_str_radix(&digits, radix) {
                         Ok(n) => out.push(Tok {
                             kind: TokKind::Int(n),
-                            span,
+                            span: tok_span,
                         }),
                         Err(_) => errs.push(diag(
                             "LEX_INT_RANGE",
                             file,
-                            span,
+                            tok_span,
                             "",
                             "Integer literal exceeds u64 range.",
                             FixKind::Mechanical,
@@ -885,15 +917,16 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                 i += 1;
                 col += 1;
             }
+            let tok_span = Span::with_bytes(span.line, span.col, line, start_byte, i);
             match digits.parse::<u64>() {
                 Ok(n) => out.push(Tok {
                     kind: TokKind::Int(n),
-                    span,
+                    span: tok_span,
                 }),
                 Err(_) => errs.push(diag(
                     "LEX_INT_RANGE",
                     file,
-                    span,
+                    tok_span,
                     "",
                     "Integer literal exceeds u64 range.",
                     FixKind::Mechanical,
@@ -913,11 +946,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                 }
             }
             let word = src[start..i].to_owned();
+            let tok_span = Span::with_bytes(span.line, span.col, line, start, i);
             if FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
                 errs.push(diag(
                     "SYN_FORBIDDEN_KW",
                     file,
-                    span,
+                    tok_span,
                     "",
                     &format!("Keyword '{word}' is forbidden in Shulini Wave 0."),
                     FixKind::Mechanical,
@@ -926,14 +960,14 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             }
             out.push(Tok {
                 kind: TokKind::Ident(word),
-                span,
+                span: tok_span,
             });
             continue;
         }
         errs.push(diag(
             "LEX_BAD_CHAR",
             file,
-            span,
+            Span::with_bytes(span.line, span.col, line, start_byte, start_byte + 1),
             "",
             &format!("Unexpected character '{ch}'."),
             FixKind::Mechanical,
@@ -947,7 +981,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
     }
     out.push(Tok {
         kind: TokKind::Eof,
-        span: Span::single(line, col),
+        span: Span::with_bytes(line, col, line, bytes.len(), bytes.len()),
     });
     Ok(out)
 }
@@ -1286,6 +1320,8 @@ impl<'a> Parser<'a> {
                 line: start.line,
                 col: start.col,
                 end_line: end.span.line,
+                start_byte: start.start_byte,
+                end_byte: end.span.end_byte,
             },
         })
     }
@@ -1308,6 +1344,7 @@ impl<'a> Parser<'a> {
         self.expect_tok(&TokKind::LBrace)?;
         let mut methods = Vec::new();
         while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
+            let method_start = self.peek().span;
             let is_pub = self.eat_kw("pub");
             if !self.eat_kw("fn") {
                 let tok = self.peek().clone();
@@ -1320,7 +1357,7 @@ impl<'a> Parser<'a> {
                     FixKind::Mechanical,
                 ));
             }
-            methods.push(self.parse_fn(is_pub, false)?);
+            methods.push(self.parse_fn(is_pub, false, method_start)?);
         }
         let end = self.expect_tok(&TokKind::RBrace)?;
         Ok(ImplDecl {
@@ -1331,6 +1368,8 @@ impl<'a> Parser<'a> {
                 line: start.line,
                 col: start.col,
                 end_line: end.span.line,
+                start_byte: start.start_byte,
+                end_byte: end.span.end_byte,
             },
         })
     }
@@ -1376,6 +1415,7 @@ impl<'a> Parser<'a> {
         };
         let mut errs = Vec::new();
         while !matches!(self.peek().kind, TokKind::Eof) {
+            let item_start = self.peek().span;
             let mut is_crypto_leaf = false;
             if matches!(self.peek().kind, TokKind::At) {
                 let at_span = self.bump().span;
@@ -1402,7 +1442,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("fn") {
-                match self.parse_fn(is_pub, is_crypto_leaf) {
+                match self.parse_fn(is_pub, is_crypto_leaf, item_start) {
                     Ok(f) => m.functions.push(f),
                     Err(e) => {
                         errs.push(e);
@@ -1590,8 +1630,13 @@ impl<'a> Parser<'a> {
         Ok(effects)
     }
 
-    fn parse_fn(&mut self, is_pub: bool, is_crypto_leaf: bool) -> Result<FnDecl, Diagnostic> {
-        let (name, start) = self.expect_ident()?;
+    fn parse_fn(
+        &mut self,
+        is_pub: bool,
+        is_crypto_leaf: bool,
+        item_start: Span,
+    ) -> Result<FnDecl, Diagnostic> {
+        let (name, _name_span) = self.expect_ident()?;
         let type_params = self.parse_type_params()?;
         let params = self.parse_params()?;
         let ret_ty = if matches!(self.peek().kind, TokKind::Arrow) {
@@ -1607,21 +1652,40 @@ impl<'a> Parser<'a> {
         };
         let mut contracts = Vec::new();
         loop {
+            let kw_span = self.peek().span;
             if self.eat_kw("requires") {
+                let expr = self.parse_expr(0)?;
+                let end_span = expr.span();
                 contracts.push(Contract {
                     is_ensures: false,
-                    expr: self.parse_expr(0)?,
+                    expr,
+                    span: Span::with_bytes(
+                        kw_span.line,
+                        kw_span.col,
+                        end_span.end_line,
+                        kw_span.start_byte,
+                        end_span.end_byte,
+                    ),
                 });
             } else if self.eat_kw("ensures") {
+                let expr = self.parse_expr(0)?;
+                let end_span = expr.span();
                 contracts.push(Contract {
                     is_ensures: true,
-                    expr: self.parse_expr(0)?,
+                    expr,
+                    span: Span::with_bytes(
+                        kw_span.line,
+                        kw_span.col,
+                        end_span.end_line,
+                        kw_span.start_byte,
+                        end_span.end_byte,
+                    ),
                 });
             } else {
                 break;
             }
         }
-        let (body, end_line) = self.parse_block()?;
+        let (body, end_span) = self.parse_block()?;
         Ok(FnDecl {
             is_pub,
             is_crypto_leaf,
@@ -1633,9 +1697,11 @@ impl<'a> Parser<'a> {
             contracts,
             body,
             span: Span {
-                line: start.line,
-                col: start.col,
-                end_line,
+                line: item_start.line,
+                col: item_start.col,
+                end_line: end_span.line,
+                start_byte: item_start.start_byte,
+                end_byte: end_span.end_byte,
             },
         })
     }
@@ -1702,6 +1768,8 @@ impl<'a> Parser<'a> {
                 line: start.line,
                 col: start.col,
                 end_line: end.span.line,
+                start_byte: start.start_byte,
+                end_byte: end.span.end_byte,
             },
         })
     }
@@ -1740,6 +1808,8 @@ impl<'a> Parser<'a> {
                 line: start.line,
                 col: start.col,
                 end_line: end.span.line,
+                start_byte: start.start_byte,
+                end_byte: end.span.end_byte,
             },
         })
     }
@@ -1753,7 +1823,7 @@ impl<'a> Parser<'a> {
         if matches!(self.peek().kind, TokKind::Semi) {
             self.bump();
         }
-        let end_line = value.span().end_line;
+        let val_span = value.span();
         Ok(ConstDecl {
             is_pub,
             name,
@@ -1762,12 +1832,14 @@ impl<'a> Parser<'a> {
             span: Span {
                 line: start.line,
                 col: start.col,
-                end_line,
+                end_line: val_span.end_line,
+                start_byte: start.start_byte,
+                end_byte: val_span.end_byte,
             },
         })
     }
 
-    fn parse_block(&mut self) -> Result<(Vec<Stmt>, usize), Diagnostic> {
+    fn parse_block(&mut self) -> Result<(Vec<Stmt>, Span), Diagnostic> {
         self.expect_tok(&TokKind::LBrace)?;
         let mut stmts = Vec::new();
         while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
@@ -1895,7 +1967,7 @@ impl<'a> Parser<'a> {
             }
         }
         let end = self.expect_tok(&TokKind::RBrace)?;
-        Ok((stmts, end.span.line))
+        Ok((stmts, end.span))
     }
 
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, Diagnostic> {

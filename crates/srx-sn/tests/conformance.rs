@@ -2,11 +2,13 @@
 
 use srx_sn::c11::{self, emit_c11, write_artifacts};
 use srx_sn::cas::{
-    MAX_CACHE_BYTES, PatchOp, apply_batch_patch, build_sidecar, enforce_cache_cap,
-    format_diagnostic_jsonl, write_sidecar,
+    CasError, MAX_CACHE_BYTES, PatchOp, SIDECAR_SCHEMA_VERSION, apply_batch_patch, build_sidecar,
+    enforce_cache_cap, format_diagnostic_jsonl, lease_path_for, load_lease_sidecar,
+    parse_sidecar_yaml, render_sidecar_yaml, write_sidecar,
 };
 use srx_sn::check_source;
 use srx_sn::frontend::{Diagnostic, FixKind, Span, format_module, parse_module};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -163,6 +165,9 @@ fn cas_sidecar_stale_rollback_eviction_and_hash_free_jsonl() -> Result<(), Strin
     let saved = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
     assert!(saved.is_file());
 
+    let mut sidecars = BTreeMap::new();
+    sidecars.insert(src_path.clone(), sidecar.clone());
+
     // Stale lease fails closed.
     let stale_op = PatchOp {
         target_file: src_path.clone(),
@@ -170,11 +175,13 @@ fn cas_sidecar_stale_rollback_eviction_and_hash_free_jsonl() -> Result<(), Strin
         expect_body_hash: "deadbeef".to_owned(),
         expect_sig_hash: sidecar.functions[0].sig_hash.clone(),
         expect_file_hash: sidecar.file_hash.clone(),
+        start_byte: None,
+        end_byte: None,
         new_content: "changed".to_owned(),
     };
     assert!(matches!(
-        apply_batch_patch(&sidecar, &[stale_op]),
-        Err(srx_sn::cas::CasError::StaleHandle(_))
+        apply_batch_patch(&cache_dir, &sidecars, &[stale_op]),
+        Err(CasError::StaleHandle(_))
     ));
 
     // K > 4 batch rejected.
@@ -185,12 +192,14 @@ fn cas_sidecar_stale_rollback_eviction_and_hash_free_jsonl() -> Result<(), Strin
             expect_body_hash: sidecar.functions[0].body_hash.clone(),
             expect_sig_hash: sidecar.functions[0].sig_hash.clone(),
             expect_file_hash: sidecar.file_hash.clone(),
+            start_byte: None,
+            end_byte: None,
             new_content: "changed".to_owned(),
         })
         .collect();
     assert!(matches!(
-        apply_batch_patch(&sidecar, &five),
-        Err(srx_sn::cas::CasError::SplitRequired(_))
+        apply_batch_patch(&cache_dir, &sidecars, &five),
+        Err(CasError::SplitRequired(_))
     ));
 
     // Eviction enforces cap.
@@ -211,6 +220,296 @@ fn cas_sidecar_stale_rollback_eviction_and_hash_free_jsonl() -> Result<(), Strin
     assert!(line.contains("\"auto_fixable\":false"));
     assert!(line.contains("\"requires_human_approval\":true"));
     assert!(!line.contains(&sidecar.file_hash));
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cas_sidecar_v2_roundtrip_and_v1_fail_closed() -> Result<(), String> {
+    let dir = temp_dir("cas-v2");
+    let src_path = dir.join("m.sn");
+    let src = "pub fn one(x: U32) -> U32 ! {} { x }\n";
+    fs::write(&src_path, src).map_err(|e| e.to_string())?;
+    let module =
+        check_source(&src_path.display().to_string(), src).map_err(|e| format!("{e:?}"))?;
+    let sidecar = build_sidecar(&module, 7);
+    assert_eq!(sidecar.schema_version, SIDECAR_SCHEMA_VERSION);
+    assert_eq!(sidecar.hash_alg, "sha256");
+
+    let yaml = render_sidecar_yaml(&sidecar);
+    let parsed = parse_sidecar_yaml(&yaml)?;
+    assert_eq!(parsed, sidecar);
+
+    let cache_dir = dir.join("cache");
+    let saved = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
+    assert!(saved.starts_with(cache_dir.join("leases")));
+
+    // Overwrite persisted lease with schema_version: 1 and verify fail-closed exit.
+    let v1_yaml = yaml.replace("schema_version: 2", "schema_version: 1");
+    let lp = lease_path_for(&cache_dir, 7, &src_path);
+    fs::write(&lp, v1_yaml).map_err(|e| e.to_string())?;
+    assert!(matches!(
+        load_lease_sidecar(&cache_dir, 7, &src_path),
+        Err(CasError::StaleHandle(_))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cas_same_file_multi_function_splice_and_overlap_reject() -> Result<(), String> {
+    let dir = temp_dir("cas-splice");
+    let src_path = dir.join("pair.sn");
+    let src = "// header comment\npub fn alpha(x: U32) -> U32 ! {} { x + 1 }\n\npub fn beta(y: U32) -> U32 ! {} { y + 2 }\n";
+    fs::write(&src_path, src).map_err(|e| e.to_string())?;
+    let module =
+        check_source(&src_path.display().to_string(), src).map_err(|e| format!("{e:?}"))?;
+    let sidecar = build_sidecar(&module, 1);
+    let cache_dir = dir.join("cache");
+    let _ = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
+
+    let mut sidecars = BTreeMap::new();
+    sidecars.insert(src_path.clone(), sidecar.clone());
+
+    let ops = vec![
+        PatchOp {
+            target_file: src_path.clone(),
+            handle: "@fn:0".to_owned(),
+            expect_body_hash: sidecar.functions[0].body_hash.clone(),
+            expect_sig_hash: sidecar.functions[0].sig_hash.clone(),
+            expect_file_hash: sidecar.file_hash.clone(),
+            start_byte: None,
+            end_byte: None,
+            new_content: "pub fn alpha(x: U32) -> U32 ! {} { x + 10 }".to_owned(),
+        },
+        PatchOp {
+            target_file: src_path.clone(),
+            handle: "@fn:1".to_owned(),
+            expect_body_hash: sidecar.functions[1].body_hash.clone(),
+            expect_sig_hash: sidecar.functions[1].sig_hash.clone(),
+            expect_file_hash: sidecar.file_hash.clone(),
+            start_byte: None,
+            end_byte: None,
+            new_content: "pub fn beta(y: U32) -> U32 ! {} { y + 20 }".to_owned(),
+        },
+    ];
+    apply_batch_patch(&cache_dir, &sidecars, &ops).map_err(|e| format!("{e:?}"))?;
+    let updated = fs::read_to_string(&src_path).map_err(|e| e.to_string())?;
+    assert!(updated.starts_with("// header comment\n"));
+    assert!(updated.contains("x + 10"));
+    assert!(updated.contains("y + 20"));
+    check_source(&src_path.display().to_string(), &updated).map_err(|e| format!("{e:?}"))?;
+
+    // Overlapping spans must be rejected with OverlapSpan.
+    let fresh_mod =
+        check_source(&src_path.display().to_string(), &updated).map_err(|e| format!("{e:?}"))?;
+    let fresh_sc = build_sidecar(&fresh_mod, 2);
+    let mut fresh_map = BTreeMap::new();
+    fresh_map.insert(src_path.clone(), fresh_sc.clone());
+    let overlap_ops = vec![
+        PatchOp {
+            target_file: src_path.clone(),
+            handle: "@fn:0".to_owned(),
+            expect_body_hash: fresh_sc.functions[0].body_hash.clone(),
+            expect_sig_hash: fresh_sc.functions[0].sig_hash.clone(),
+            expect_file_hash: fresh_sc.file_hash.clone(),
+            start_byte: Some(0),
+            end_byte: Some(25),
+            new_content: "a".to_owned(),
+        },
+        PatchOp {
+            target_file: src_path.clone(),
+            handle: "@fn:1".to_owned(),
+            expect_body_hash: fresh_sc.functions[1].body_hash.clone(),
+            expect_sig_hash: fresh_sc.functions[1].sig_hash.clone(),
+            expect_file_hash: fresh_sc.file_hash.clone(),
+            start_byte: Some(20),
+            end_byte: Some(40),
+            new_content: "b".to_owned(),
+        },
+    ];
+    assert!(matches!(
+        apply_batch_patch(&cache_dir, &fresh_map, &overlap_ops),
+        Err(CasError::OverlapSpan(_))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cas_multi_file_batch_patch_and_concurrent_edit_stale_exit() -> Result<(), String> {
+    let dir = temp_dir("cas-multi");
+    let a_path = dir.join("a.sn");
+    let b_path = dir.join("b.sn");
+    let a_src = "pub fn fa(x: U32) -> U32 ! {} { x + 1 }\n";
+    let b_src = "pub fn fb(y: U32) -> U32 ! {} { y + 2 }\n";
+    fs::write(&a_path, a_src).map_err(|e| e.to_string())?;
+    fs::write(&b_path, b_src).map_err(|e| e.to_string())?;
+    let a_mod = check_source(&a_path.display().to_string(), a_src).map_err(|e| format!("{e:?}"))?;
+    let b_mod = check_source(&b_path.display().to_string(), b_src).map_err(|e| format!("{e:?}"))?;
+    let a_sc = build_sidecar(&a_mod, 4);
+    let b_sc = build_sidecar(&b_mod, 4);
+    let cache_dir = dir.join("cache");
+    let _ = write_sidecar(&cache_dir, &a_sc, MAX_CACHE_BYTES)?;
+    let _ = write_sidecar(&cache_dir, &b_sc, MAX_CACHE_BYTES)?;
+
+    let mut sidecars = BTreeMap::new();
+    sidecars.insert(a_path.clone(), a_sc.clone());
+    sidecars.insert(b_path.clone(), b_sc.clone());
+
+    let ops = vec![
+        PatchOp {
+            target_file: a_path.clone(),
+            handle: "@fn:0".to_owned(),
+            expect_body_hash: a_sc.functions[0].body_hash.clone(),
+            expect_sig_hash: a_sc.functions[0].sig_hash.clone(),
+            expect_file_hash: a_sc.file_hash.clone(),
+            start_byte: None,
+            end_byte: None,
+            new_content: "pub fn fa(x: U32) -> U32 ! {} { x + 11 }".to_owned(),
+        },
+        PatchOp {
+            target_file: b_path.clone(),
+            handle: "@fn:0".to_owned(),
+            expect_body_hash: b_sc.functions[0].body_hash.clone(),
+            expect_sig_hash: b_sc.functions[0].sig_hash.clone(),
+            expect_file_hash: b_sc.file_hash.clone(),
+            start_byte: None,
+            end_byte: None,
+            new_content: "pub fn fb(y: U32) -> U32 ! {} { y + 22 }".to_owned(),
+        },
+    ];
+    apply_batch_patch(&cache_dir, &sidecars, &ops).map_err(|e| format!("{e:?}"))?;
+    assert!(
+        fs::read_to_string(&a_path)
+            .map_err(|e| e.to_string())?
+            .contains("x + 11")
+    );
+    assert!(
+        fs::read_to_string(&b_path)
+            .map_err(|e| e.to_string())?
+            .contains("y + 22")
+    );
+
+    // Concurrent edit invalidates prior sidecar.
+    assert!(matches!(
+        apply_batch_patch(&cache_dir, &sidecars, &ops),
+        Err(CasError::StaleHandle(_))
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cas_recursive_eviction_priority_and_lock_skip() -> Result<(), String> {
+    let dir = temp_dir("cas-evict");
+    let cache_dir = dir.join("cache");
+    let ir_dir = cache_dir.join("ir");
+    let leases_dir = cache_dir.join("leases");
+    fs::create_dir_all(&ir_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&leases_dir).map_err(|e| e.to_string())?;
+
+    let lock_file = cache_dir.join(".lock");
+    let fresh_tmp = leases_dir.join(".1_deadbeef.yaml.tmp.9999");
+    let ir_file = ir_dir.join("abc.cache");
+    let lease_file = leases_dir.join("1_deadbeef.yaml");
+
+    fs::write(&lock_file, "").map_err(|e| e.to_string())?;
+    fs::write(&fresh_tmp, vec![b't'; 128]).map_err(|e| e.to_string())?;
+    fs::write(&ir_file, vec![b'i'; 200]).map_err(|e| e.to_string())?;
+    fs::write(&lease_file, vec![b'l'; 100]).map_err(|e| e.to_string())?;
+
+    let evicted = enforce_cache_cap(&cache_dir, 150)?;
+    assert_eq!(evicted, 1);
+    assert!(!ir_file.exists(), "ir/ must evict before leases/");
+    assert!(lease_file.exists(), "leases/ should stay under cap");
+    assert!(lock_file.exists(), ".lock must never be evicted");
+    assert!(fresh_tmp.exists(), "fresh .tmp.* must never be evicted");
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn cas_jsonl_span_level_k_inv_12_redaction() {
+    let d = Diagnostic {
+        code: "K_INV_12".to_owned(),
+        file: "sec.sn".to_owned(),
+        span: Span::single(3, 5),
+        fn_name: "send".to_owned(),
+        message: "Bad token SRX-PQC-SK1:abcd1234 in call".to_owned(),
+        fix_kind: FixKind::PqcUnsafe,
+        delta: "leak ghp_secret999 here".to_owned(),
+    };
+    let line = format_diagnostic_jsonl(&d, 2, "@fn:0", 7);
+    assert!(line.contains("Bad token [REDACTED:K-INV-12] in call"));
+    assert!(line.contains("leak [REDACTED:K-INV-12] here"));
+    assert!(!line.contains("SRX-PQC-SK1"));
+    assert!(!line.contains("abcd1234"));
+    assert!(!line.contains("ghp_secret999"));
+}
+
+#[test]
+fn cli_cas_patch_fails_closed_after_concurrent_edit() -> Result<(), String> {
+    let dir = temp_dir("cas-cli");
+    let src_path = dir.join("target.sn");
+    let patch_path = dir.join("patch.sn");
+    let cache_dir = dir.join("cache");
+    let orig = "pub fn f(x: U32) -> U32 ! {} { x + 1 }\n";
+    let modified = "pub fn f(x: U32) -> U32 ! {} { x + 999 }\n";
+    fs::write(&src_path, orig).map_err(|e| e.to_string())?;
+    fs::write(&patch_path, "pub fn f(x: U32) -> U32 ! {} { x + 2 }").map_err(|e| e.to_string())?;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let idx_out = Command::new(bin)
+        .args([
+            "cas-index",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--epoch",
+            "5",
+            &src_path.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        idx_out.status.success(),
+        "cas-index failed: {}",
+        String::from_utf8_lossy(&idx_out.stderr)
+    );
+
+    // Concurrent edit on disk invalidates epoch 5 lease.
+    fs::write(&src_path, modified).map_err(|e| e.to_string())?;
+
+    let patch_out = Command::new(bin)
+        .args([
+            "cas-patch",
+            "--cache-dir",
+            &cache_dir.display().to_string(),
+            "--epoch",
+            "5",
+            "--target",
+            &src_path.display().to_string(),
+            "--handle",
+            "@fn:0",
+            "--patch-file",
+            &patch_path.display().to_string(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        patch_out.status.code(),
+        Some(2),
+        "expected exit 2 on stale lease, got {:?}: {}",
+        patch_out.status.code(),
+        String::from_utf8_lossy(&patch_out.stderr)
+    );
+    let after = fs::read_to_string(&src_path).map_err(|e| e.to_string())?;
+    assert_eq!(after, modified, "stale patch must not alter disk file");
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

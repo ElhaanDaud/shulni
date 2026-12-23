@@ -72,11 +72,7 @@ fn json_escape(input: &str) -> String {
 }
 
 fn scrub_secret_text(raw: &str) -> String {
-    if c11::scrub_source_map_for_diagnostics(raw).is_err() {
-        "[REDACTED:K-INV-12]".to_owned()
-    } else {
-        raw.to_owned()
-    }
+    c11::redact_secret_spans(raw)
 }
 
 fn write_str_array(out: &mut String, items: &[String]) {

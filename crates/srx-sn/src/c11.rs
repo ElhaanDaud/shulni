@@ -3118,6 +3118,58 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Replaces `K-INV-12` secret spans in `raw` with `"[REDACTED:K-INV-12]"` while keeping context.
+pub fn redact_secret_spans(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut cursor = 0usize;
+    while cursor < raw.len() {
+        let rest = &raw[cursor..];
+        let mut earliest: Option<(usize, &str)> = None;
+        for prefix in SECRET_DIAGNOSTIC_PREFIXES {
+            if let Some(pos) = rest.find(prefix) {
+                match earliest {
+                    None => earliest = Some((pos, prefix)),
+                    Some((best, _)) if pos < best => earliest = Some((pos, prefix)),
+                    _ => {}
+                }
+            }
+        }
+        let Some((rel_start, prefix)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..rel_start]);
+        let after_prefix = &rest[rel_start + prefix.len()..];
+        let span_end_rel = if prefix == "-----BEGIN " {
+            if let Some(end_marker) = after_prefix.find("-----END ") {
+                let tail = &after_prefix[end_marker + "-----END ".len()..];
+                if let Some(close_dashes) = tail.find("-----") {
+                    rel_start
+                        + prefix.len()
+                        + end_marker
+                        + "-----END ".len()
+                        + close_dashes
+                        + "-----".len()
+                } else {
+                    rest.len()
+                }
+            } else {
+                rest.len()
+            }
+        } else {
+            let stop = after_prefix
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
+                })
+                .unwrap_or(after_prefix.len());
+            rel_start + prefix.len() + stop
+        };
+        out.push_str("[REDACTED:K-INV-12]");
+        cursor += span_end_rel;
+    }
+    out
+}
+
 fn unquote_yaml_val(raw: &str) -> String {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {

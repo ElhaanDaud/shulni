@@ -339,6 +339,8 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
                 i += 1;
                 if let Some(p) = args.get(i) {
                     cache_dir = PathBuf::from(p);
+                } else {
+                    return Err((3, "Missing value for --cache-dir.".to_owned()));
                 }
             }
             "--epoch" => {
@@ -347,7 +349,12 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
                     epoch = v
                         .parse::<u64>()
                         .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                } else {
+                    return Err((3, "Missing value for --epoch.".to_owned()));
                 }
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown cas-index argument '{other}'.")));
             }
             p => paths.push(PathBuf::from(p)),
         }
@@ -365,13 +372,24 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
+    let mut cache_dir = PathBuf::from("target/sn-cache");
     let mut target: Option<PathBuf> = None;
     let mut handle: Option<String> = None;
     let mut patch_file: Option<PathBuf> = None;
+    let mut expect_body_hash: Option<String> = None;
+    let mut expect_sig_hash: Option<String> = None;
+    let mut expect_file_hash: Option<String> = None;
     let mut epoch = 0u64;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--cache-dir" => {
+                i += 1;
+                cache_dir = args
+                    .get(i)
+                    .map(PathBuf::from)
+                    .ok_or_else(|| (3, "Missing value for --cache-dir.".to_owned()))?;
+            }
             "--target" => {
                 i += 1;
                 target = args.get(i).map(PathBuf::from);
@@ -384,18 +402,31 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                 i += 1;
                 patch_file = args.get(i).map(PathBuf::from);
             }
+            "--expect-body-hash" => {
+                i += 1;
+                expect_body_hash = args.get(i).cloned();
+            }
+            "--expect-sig-hash" => {
+                i += 1;
+                expect_sig_hash = args.get(i).cloned();
+            }
+            "--expect-file-hash" => {
+                i += 1;
+                expect_file_hash = args.get(i).cloned();
+            }
             "--epoch" => {
                 i += 1;
                 if let Some(v) = args.get(i) {
                     epoch = v
                         .parse::<u64>()
                         .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                } else {
+                    return Err((3, "Missing value for --epoch.".to_owned()));
                 }
             }
-            "--cache-dir" => {
-                i += 1;
+            other => {
+                return Err((3, format!("Unknown cas-patch argument '{other}'.")));
             }
-            _ => {}
         }
         i += 1;
     }
@@ -408,17 +439,14 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let Some(patch_file) = patch_file else {
         return Err((3, "cas-patch requires --patch-file <path>.".to_owned()));
     };
-    let src = fs::read_to_string(&target).map_err(|e| {
-        (
-            3,
-            format!("Failed reading target '{}': {e}", target.display()),
-        )
+    let sidecar = cas::load_lease_sidecar(&cache_dir, epoch, &target).map_err(|err| match err {
+        cas::CasError::StaleHandle(m)
+        | cas::CasError::SplitRequired(m)
+        | cas::CasError::OverlapSpan(m) => (2, m),
+        cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
     })?;
-    let module = check_source(&target.display().to_string(), &src)
-        .map_err(|_| (1, "Target check failed.".to_owned()))?;
-    let sidecar = cas::build_sidecar(&module, epoch);
     let Some(lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
-        return Err((2, format!("Handle '{handle}' not found.")));
+        return Err((2, format!("Handle '{handle}' not found in epoch {epoch}.")));
     };
     let new_content = fs::read_to_string(&patch_file).map_err(|e| {
         (
@@ -429,14 +457,20 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let op = cas::PatchOp {
         target_file: Path::new(&target).to_path_buf(),
         handle,
-        expect_body_hash: lease.body_hash.clone(),
-        expect_sig_hash: lease.sig_hash.clone(),
-        expect_file_hash: sidecar.file_hash.clone(),
+        expect_body_hash: expect_body_hash.unwrap_or_else(|| lease.body_hash.clone()),
+        expect_sig_hash: expect_sig_hash.unwrap_or_else(|| lease.sig_hash.clone()),
+        expect_file_hash: expect_file_hash.unwrap_or_else(|| sidecar.file_hash.clone()),
+        start_byte: None,
+        end_byte: None,
         new_content,
     };
-    cas::apply_batch_patch(&sidecar, &[op]).map_err(|err| match err {
-        cas::CasError::StaleHandle(m) | cas::CasError::SplitRequired(m) => (2, m),
-        cas::CasError::Io(m) => (3, m),
+    let mut sidecars = std::collections::BTreeMap::new();
+    sidecars.insert(target, sidecar);
+    cas::apply_batch_patch(&cache_dir, &sidecars, &[op]).map_err(|err| match err {
+        cas::CasError::StaleHandle(m)
+        | cas::CasError::SplitRequired(m)
+        | cas::CasError::OverlapSpan(m) => (2, m),
+        cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
     })
 }
 

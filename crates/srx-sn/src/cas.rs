@@ -1,20 +1,30 @@
-//! Harness-side `edit-CAS` YAML sidecars, atomic `K <= 4` batch patching, and hash-free JSONL.
+//! Harness-side `edit-CAS` YAML sidecars, locked `K <= 4` byte-span patching, and scrubbed JSONL.
 
+use crate::c11;
 use crate::frontend::Diagnostic;
 use crate::ir::ModuleIr;
 use crate::sha256::sha256_hex;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-/// Default maximum sidecar cache footprint (`50 MiB`, `specs/sn.md` §5).
+/// Current `edit-CAS` sidecar YAML schema version (`design/rfc-blood-matrix.md`).
+pub const SIDECAR_SCHEMA_VERSION: u32 = 2;
+
+/// Default maximum cache footprint across `leases/` and `ir/` (`50 MiB`, `specs/sn.md` §5).
 pub const MAX_CACHE_BYTES: u64 = 50 * 1024 * 1024;
 
 /// Maximum coupled functions allowed in one atomic batch refactor.
 pub const MAX_BATCH_FUNCTIONS: usize = 4;
+
+/// Number of prompt epochs retained per source file inside `target/sn-cache/leases/`.
+pub const MAX_RETAINED_EPOCHS: usize = 8;
+
+/// Minimum age before orphaned `.tmp.*` files may be evicted.
+pub const TMP_MIN_AGE_SECS: u64 = 60;
 
 /// Sidecar entry for one function inside a `.sn` module.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,6 +33,8 @@ pub struct FunctionLease {
     pub name: String,
     pub start_line: usize,
     pub end_line: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
     pub body_hash: String,
     pub sig_hash: String,
     pub dep_env_hash: String,
@@ -30,17 +42,18 @@ pub struct FunctionLease {
     pub inferred_frame_bytes: usize,
 }
 
-/// Regenerable module sidecar stored under `target/sn-cache/<hash16>.yaml`.
+/// Regenerable module lease sidecar stored under `target/sn-cache/leases/<epoch>_<path16>.yaml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sidecar {
     pub schema_version: u32,
+    pub hash_alg: String,
     pub prompt_epoch: u64,
     pub file_path: String,
     pub file_hash: String,
     pub functions: Vec<FunctionLease>,
 }
 
-/// One proposed edit inside an atomic `K <= 4` batch patch.
+/// One proposed edit inside a locked `K <= 4` batch patch.
 #[derive(Clone, Debug)]
 pub struct PatchOp {
     pub target_file: PathBuf,
@@ -48,18 +61,38 @@ pub struct PatchOp {
     pub expect_body_hash: String,
     pub expect_sig_hash: String,
     pub expect_file_hash: String,
+    pub start_byte: Option<usize>,
+    pub end_byte: Option<usize>,
     pub new_content: String,
 }
 
-/// Error returned by `apply_batch_patch`.
+/// Error returned by `load_lease_sidecar` and `apply_batch_patch`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CasError {
     StaleHandle(String),
     SplitRequired(String),
+    OverlapSpan(String),
+    LockFailed(String),
     Io(String),
 }
 
-/// Builds a `Sidecar` from checked `ModuleIr`.
+fn normalize_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn path_hash16(path: &Path) -> String {
+    let norm = normalize_path(path);
+    let digest = sha256_hex(norm.to_string_lossy().as_bytes());
+    digest[..16.min(digest.len())].to_owned()
+}
+
+/// Returns the deterministic lease path `cache_dir/leases/<epoch>_<path_hash16>.yaml`.
+pub fn lease_path_for(cache_dir: &Path, epoch: u64, target_path: &Path) -> PathBuf {
+    let key = path_hash16(target_path);
+    cache_dir.join("leases").join(format!("{epoch}_{key}.yaml"))
+}
+
+/// Builds a v2 `Sidecar` from checked `ModuleIr`.
 pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
     let functions = module
         .functions
@@ -70,6 +103,8 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
             name: f.name.clone(),
             start_line: f.span.line,
             end_line: f.span.end_line,
+            start_byte: f.span.start_byte,
+            end_byte: f.span.end_byte,
             body_hash: f.body_hash.clone(),
             sig_hash: f.sig_hash.clone(),
             dep_env_hash: f.dep_env_hash.clone(),
@@ -78,7 +113,8 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
         })
         .collect();
     Sidecar {
-        schema_version: 1,
+        schema_version: SIDECAR_SCHEMA_VERSION,
+        hash_alg: "sha256".to_owned(),
         prompt_epoch: epoch,
         file_path: module.module_path.clone(),
         file_hash: module.source_hash.clone(),
@@ -86,10 +122,11 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
     }
 }
 
-/// Serializes a `Sidecar` into canonical YAML (`specs/sn.md` §5).
+/// Serializes a `Sidecar` into canonical v2 YAML (`specs/sn.md` §5).
 pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "schema_version: {}", sidecar.schema_version);
+    let _ = writeln!(out, "hash_alg: \"{}\"", sidecar.hash_alg);
     let _ = writeln!(out, "prompt_epoch: {}", sidecar.prompt_epoch);
     let _ = writeln!(out, "file_path: \"{}\"", sidecar.file_path);
     let _ = writeln!(out, "file_hash: \"{}\"", sidecar.file_hash);
@@ -99,8 +136,8 @@ pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
         let _ = writeln!(out, "    name: \"{}\"", f.name);
         let _ = writeln!(
             out,
-            "    span: {{ start_line: {}, end_line: {} }}",
-            f.start_line, f.end_line
+            "    span: {{ start_line: {}, end_line: {}, start_byte: {}, end_byte: {} }}",
+            f.start_line, f.end_line, f.start_byte, f.end_byte
         );
         let _ = writeln!(out, "    body_hash: \"{}\"", f.body_hash);
         let _ = writeln!(out, "    sig_hash: \"{}\"", f.sig_hash);
@@ -115,17 +152,188 @@ pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
     out
 }
 
-/// Atomically writes a sidecar under `cache_dir/<hash16>.yaml` and enforces `max_bytes`.
+fn unquote_yaml(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some(inner) = t.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        inner.to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> {
+    let t = raw.trim();
+    let inner = t
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or_else(|| format!("Invalid span object '{raw}'."))?;
+    let mut start_line = None;
+    let mut end_line = None;
+    let mut start_byte = None;
+    let mut end_byte = None;
+    for part in inner.split(',') {
+        let Some((k, v)) = part.split_once(':') else {
+            continue;
+        };
+        let parsed = v
+            .trim()
+            .parse::<usize>()
+            .map_err(|e| format!("Invalid span integer '{}': {e}", v.trim()))?;
+        match k.trim() {
+            "start_line" => start_line = Some(parsed),
+            "end_line" => end_line = Some(parsed),
+            "start_byte" => start_byte = Some(parsed),
+            "end_byte" => end_byte = Some(parsed),
+            other => return Err(format!("Unknown span field '{other}'.")),
+        }
+    }
+    Ok((
+        start_line.ok_or_else(|| "Missing span.start_line.".to_owned())?,
+        end_line.ok_or_else(|| "Missing span.end_line.".to_owned())?,
+        start_byte.ok_or_else(|| "Missing span.start_byte.".to_owned())?,
+        end_byte.ok_or_else(|| "Missing span.end_byte.".to_owned())?,
+    ))
+}
+
+/// Parses canonical v2 sidecar YAML and fails closed on old or unknown schema versions.
+pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
+    let mut schema_version: Option<u32> = None;
+    let mut hash_alg: Option<String> = None;
+    let mut prompt_epoch: Option<u64> = None;
+    let mut file_path: Option<String> = None;
+    let mut file_hash: Option<String> = None;
+    let mut functions: Vec<FunctionLease> = Vec::new();
+    let mut current: Option<FunctionLease> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "functions:" {
+            continue;
+        }
+        if let Some(after_dash) = trimmed.strip_prefix("- handle:") {
+            if let Some(prev) = current.take() {
+                functions.push(prev);
+            }
+            current = Some(FunctionLease {
+                handle: unquote_yaml(after_dash),
+                name: String::new(),
+                start_line: 0,
+                end_line: 0,
+                start_byte: 0,
+                end_byte: 0,
+                body_hash: String::new(),
+                sig_hash: String::new(),
+                dep_env_hash: String::new(),
+                inferred_effect_hash: String::new(),
+                inferred_frame_bytes: 0,
+            });
+            continue;
+        }
+        let Some((key, val)) = trimmed.split_once(':') else {
+            return Err(format!("Malformed sidecar YAML line: '{trimmed}'."));
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if let Some(func) = current.as_mut() {
+            match key {
+                "name" => func.name = unquote_yaml(val),
+                "span" => {
+                    let (sl, el, sb, eb) = parse_span_inline(val)?;
+                    func.start_line = sl;
+                    func.end_line = el;
+                    func.start_byte = sb;
+                    func.end_byte = eb;
+                }
+                "body_hash" => func.body_hash = unquote_yaml(val),
+                "sig_hash" => func.sig_hash = unquote_yaml(val),
+                "dep_env_hash" => func.dep_env_hash = unquote_yaml(val),
+                "inferred_effect_hash" => func.inferred_effect_hash = unquote_yaml(val),
+                "inferred_frame_bytes" => {
+                    func.inferred_frame_bytes = val
+                        .parse::<usize>()
+                        .map_err(|e| format!("Invalid inferred_frame_bytes '{val}': {e}"))?;
+                }
+                other => return Err(format!("Unknown function lease field '{other}'.")),
+            }
+        } else {
+            match key {
+                "schema_version" => {
+                    schema_version = Some(
+                        val.parse::<u32>()
+                            .map_err(|e| format!("Invalid schema_version '{val}': {e}"))?,
+                    );
+                }
+                "hash_alg" => hash_alg = Some(unquote_yaml(val)),
+                "prompt_epoch" => {
+                    prompt_epoch = Some(
+                        val.parse::<u64>()
+                            .map_err(|e| format!("Invalid prompt_epoch '{val}': {e}"))?,
+                    );
+                }
+                "file_path" => file_path = Some(unquote_yaml(val)),
+                "file_hash" => file_hash = Some(unquote_yaml(val)),
+                other => return Err(format!("Unknown sidecar field '{other}'.")),
+            }
+        }
+    }
+    if let Some(last) = current.take() {
+        functions.push(last);
+    }
+
+    let ver = schema_version.ok_or_else(|| "Sidecar missing schema_version.".to_owned())?;
+    if ver != SIDECAR_SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported sidecar schema_version {ver}; expected {SIDECAR_SCHEMA_VERSION}."
+        ));
+    }
+    let alg = hash_alg.ok_or_else(|| "Sidecar missing hash_alg.".to_owned())?;
+    if alg != "sha256" {
+        return Err(format!("Unsupported sidecar hash_alg '{alg}'."));
+    }
+    Ok(Sidecar {
+        schema_version: ver,
+        hash_alg: alg,
+        prompt_epoch: prompt_epoch.ok_or_else(|| "Sidecar missing prompt_epoch.".to_owned())?,
+        file_path: file_path.ok_or_else(|| "Sidecar missing file_path.".to_owned())?,
+        file_hash: file_hash.ok_or_else(|| "Sidecar missing file_hash.".to_owned())?,
+        functions,
+    })
+}
+
+/// Loads a persisted v2 lease sidecar; fails closed with `StaleHandle` on miss, corruption, or v1.
+pub fn load_lease_sidecar(
+    cache_dir: &Path,
+    epoch: u64,
+    target_path: &Path,
+) -> Result<Sidecar, CasError> {
+    let path = lease_path_for(cache_dir, epoch, target_path);
+    let raw = fs::read_to_string(&path).map_err(|e| {
+        CasError::StaleHandle(format!(
+            "Missing lease sidecar '{}' for epoch {epoch}: {e}. Run cas-index.",
+            path.display()
+        ))
+    })?;
+    parse_sidecar_yaml(&raw).map_err(|e| {
+        CasError::StaleHandle(format!(
+            "Invalid or stale lease sidecar '{}': {e}. Run cas-index.",
+            path.display()
+        ))
+    })
+}
+
+/// Atomically writes a v2 lease sidecar under `cache_dir/leases/`, retains `N = 8` epochs, and caps size.
 pub fn write_sidecar(
     cache_dir: &Path,
     sidecar: &Sidecar,
     max_bytes: u64,
 ) -> Result<PathBuf, String> {
-    fs::create_dir_all(cache_dir)
-        .map_err(|e| format!("Failed creating cache dir '{}': {e}", cache_dir.display()))?;
-    let key = &sidecar.file_hash[..16.min(sidecar.file_hash.len())];
-    let final_path = cache_dir.join(format!("{key}.yaml"));
-    let tmp_path = cache_dir.join(format!("{key}.yaml.tmp.{}", process::id()));
+    let leases_dir = cache_dir.join("leases");
+    fs::create_dir_all(&leases_dir)
+        .map_err(|e| format!("Failed creating leases dir '{}': {e}", leases_dir.display()))?;
+    let key = path_hash16(Path::new(&sidecar.file_path));
+    let final_name = format!("{}_{key}.yaml", sidecar.prompt_epoch);
+    let final_path = leases_dir.join(&final_name);
+    let tmp_path = leases_dir.join(format!(".{final_name}.tmp.{}", process::id()));
     let body = render_sidecar_yaml(sidecar);
     fs::write(&tmp_path, body)
         .map_err(|e| format!("Failed writing temp sidecar '{}': {e}", tmp_path.display()))?;
@@ -133,35 +341,101 @@ pub fn write_sidecar(
         let _ = fs::remove_file(&tmp_path);
         format!("Failed renaming temp sidecar: {e}")
     })?;
+    prune_retained_epochs(&leases_dir, &key, MAX_RETAINED_EPOCHS);
     enforce_cache_cap(cache_dir, max_bytes)?;
     Ok(final_path)
 }
 
-/// Evicts oldest sidecars until total bytes in `cache_dir` are `<= max_bytes`.
-pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, String> {
-    let entries = fs::read_dir(cache_dir)
-        .map_err(|e| format!("Failed reading cache dir '{}': {e}", cache_dir.display()))?;
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
-    let mut total = 0u64;
+fn prune_retained_epochs(leases_dir: &Path, path_key: &str, max_epochs: usize) {
+    let Ok(entries) = fs::read_dir(leases_dir) else {
+        return;
+    };
+    let suffix = format!("_{path_key}.yaml");
+    let mut matching: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let Some(epoch_str) = name_str.strip_suffix(&suffix) else {
+            continue;
+        };
+        if let Ok(ep) = epoch_str.parse::<u64>() {
+            matching.push((ep, entry.path()));
+        }
+    }
+    if matching.len() <= max_epochs {
+        return;
+    }
+    matching.sort_by_key(|(ep, _)| *ep);
+    let drop_count = matching.len() - max_epochs;
+    for (_, path) in matching.into_iter().take(drop_count) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn collect_cache_files(
+    dir: &Path,
+    bucket: u8,
+    now: SystemTime,
+    out: &mut Vec<(u8, SystemTime, u64, PathBuf)>,
+    total: &mut u64,
+) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed reading cache dir '{}': {e}", dir.display()))?;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("yaml") {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str == ".lock" {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
+        if meta.is_dir() {
+            let sub_bucket = match name_str.as_ref() {
+                "ir" => 1,
+                "leases" => 2,
+                _ => bucket,
+            };
+            collect_cache_files(&path, sub_bucket, now, out, total)?;
+            continue;
+        }
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let is_tmp = name_str.contains(".tmp.");
+        if is_tmp {
+            let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
+            if age < Duration::from_secs(TMP_MIN_AGE_SECS) {
+                continue;
+            }
+        }
         let len = meta.len();
-        total = total.saturating_add(len);
-        files.push((modified, len, path));
+        *total = total.saturating_add(len);
+        let prio = if is_tmp { 0 } else { bucket };
+        out.push((prio, modified, len, path));
     }
+    Ok(())
+}
+
+/// Recursively evicts stale `.tmp.*`, then `ir/`, then `leases/` until size is `<= max_bytes`.
+pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, String> {
+    let now = SystemTime::now();
+    let mut files: Vec<(u8, SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+    collect_cache_files(cache_dir, 2, now, &mut files, &mut total)?;
     if total <= max_bytes {
         return Ok(0);
     }
-    files.sort_by_key(|(t, _, p)| (*t, p.clone()));
+    files.sort_by_key(|(prio, t, _, p)| (*prio, *t, p.clone()));
     let mut evicted = 0usize;
-    for (_, len, path) in files {
+    for (_, _, len, path) in files {
         if total <= max_bytes {
             break;
         }
@@ -173,84 +447,232 @@ pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, Stri
     Ok(evicted)
 }
 
-/// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked patches atomically.
-pub fn apply_batch_patch(sidecar: &Sidecar, ops: &[PatchOp]) -> Result<(), CasError> {
+fn sibling_temp_path(target: &Path, tag: &str, idx: usize) -> PathBuf {
+    let dir = target.parent().unwrap_or_else(|| Path::new("."));
+    let base = target
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file.sn".to_owned());
+    dir.join(format!(".{base}.{tag}.tmp.{}.{idx}", process::id()))
+}
+
+/// Applies up to `MAX_BATCH_FUNCTIONS` (`4`) lease-checked byte-span patches under `File::lock()`.
+///
+/// Phase A stages sibling temporary files before Phase B renames them onto targets.
+/// On non-fatal I/O errors during Phase B, already-renamed targets roll back via sibling
+/// temporary file + `rename`. Recovery from `SIGKILL` mid-rename uses `git checkout`.
+pub fn apply_batch_patch(
+    cache_dir: &Path,
+    sidecars: &BTreeMap<PathBuf, Sidecar>,
+    ops: &[PatchOp],
+) -> Result<(), CasError> {
     if ops.len() > MAX_BATCH_FUNCTIONS {
         return Err(CasError::SplitRequired(format!(
             "Batch patch touches {} functions; max is {MAX_BATCH_FUNCTIONS}. Split the refactor.",
             ops.len()
         )));
     }
-    let lease_map: BTreeMap<&str, &FunctionLease> = sidecar
-        .functions
-        .iter()
-        .map(|f| (f.handle.as_str(), f))
-        .collect();
+    if ops.is_empty() {
+        return Ok(());
+    }
 
-    // Validate every lease before writing any file.
-    let mut backups: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(ops.len());
-    for op in ops {
-        let Some(lease) = lease_map.get(op.handle.as_str()) else {
-            return Err(CasError::StaleHandle(format!(
-                "Handle '{}' not found in epoch {}.",
-                op.handle, sidecar.prompt_epoch
-            )));
-        };
-        if op.expect_body_hash != lease.body_hash
-            || op.expect_sig_hash != lease.sig_hash
-            || op.expect_file_hash != sidecar.file_hash
-        {
-            return Err(CasError::StaleHandle(format!(
-                "Stale edit-CAS lease for '{}' in epoch {}.",
-                op.handle, sidecar.prompt_epoch
-            )));
-        }
-        let prev = fs::read(&op.target_file).map_err(|e| {
-            CasError::Io(format!(
-                "Failed reading '{}': {e}",
-                op.target_file.display()
+    fs::create_dir_all(cache_dir).map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed creating cache dir '{}': {e}",
+            cache_dir.display()
+        ))
+    })?;
+    let lock_path = cache_dir.join(".lock");
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| {
+            CasError::LockFailed(format!(
+                "Failed opening lockfile '{}': {e}",
+                lock_path.display()
             ))
         })?;
-        let actual_hash = sha256_hex(&prev);
-        if actual_hash != op.expect_file_hash {
-            return Err(CasError::StaleHandle(format!(
-                "File hash mismatch on '{}'; rebuild sidecar.",
-                op.target_file.display()
-            )));
-        }
-        backups.push((op.target_file.clone(), prev));
+    lock_file.lock().map_err(|e| {
+        CasError::LockFailed(format!(
+            "Failed acquiring exclusive lock on '{}': {e}",
+            lock_path.display()
+        ))
+    })?;
+
+    // Index sidecars by normalized path for deterministic multi-file lookup.
+    let mut sidecar_map: BTreeMap<PathBuf, &Sidecar> = BTreeMap::new();
+    for (k, v) in sidecars {
+        sidecar_map.insert(normalize_path(k), v);
     }
 
-    // Write atomically; roll back all touched files on any failure.
-    let mut written: Vec<(PathBuf, Vec<u8>)> = Vec::new();
-    for (op, (path, prev)) in ops.iter().zip(backups) {
-        let tmp = op
-            .target_file
-            .with_extension(format!("sn.tmp.{}", process::id()));
-        let write_res =
-            fs::write(&tmp, &op.new_content).and_then(|()| fs::rename(&tmp, &op.target_file));
-        if let Err(err) = write_res {
-            let _ = fs::remove_file(&tmp);
-            for (bpath, bdata) in written {
-                let _ = fs::write(&bpath, bdata);
-            }
-            return Err(CasError::Io(format!(
-                "Failed writing '{}': {err}; rolled back batch.",
-                op.target_file.display()
+    // Group ops per target file while preserving order.
+    let mut grouped: BTreeMap<PathBuf, Vec<(PathBuf, &PatchOp)>> = BTreeMap::new();
+    for op in ops {
+        grouped
+            .entry(normalize_path(&op.target_file))
+            .or_default()
+            .push((op.target_file.clone(), op));
+    }
+
+    struct PreparedFile {
+        target: PathBuf,
+        prev_bytes: Vec<u8>,
+        merged_content: String,
+    }
+
+    let mut prepared: Vec<PreparedFile> = Vec::with_capacity(grouped.len());
+    for (norm_path, file_ops) in grouped {
+        let Some(sidecar) = sidecar_map.get(&norm_path).copied() else {
+            return Err(CasError::StaleHandle(format!(
+                "Missing lease sidecar for '{}'. Run cas-index.",
+                norm_path.display()
+            )));
+        };
+        if sidecar.schema_version != SIDECAR_SCHEMA_VERSION {
+            return Err(CasError::StaleHandle(format!(
+                "Unsupported sidecar schema_version {} for '{}'; expected {SIDECAR_SCHEMA_VERSION}.",
+                sidecar.schema_version,
+                norm_path.display()
             )));
         }
-        written.push((path, prev));
+        let target = file_ops[0].0.clone();
+        let prev_bytes = fs::read(&target)
+            .map_err(|e| CasError::Io(format!("Failed reading '{}': {e}", target.display())))?;
+        let actual_hash = sha256_hex(&prev_bytes);
+        if actual_hash != sidecar.file_hash {
+            return Err(CasError::StaleHandle(format!(
+                "File hash mismatch on '{}'; rebuild sidecar.",
+                target.display()
+            )));
+        }
+        let prev_str = String::from_utf8(prev_bytes.clone()).map_err(|e| {
+            CasError::Io(format!(
+                "Target '{}' is not valid UTF-8: {e}",
+                target.display()
+            ))
+        })?;
+        let lease_map: BTreeMap<&str, &FunctionLease> = sidecar
+            .functions
+            .iter()
+            .map(|f| (f.handle.as_str(), f))
+            .collect();
+
+        let mut resolved: Vec<(usize, usize, &str)> = Vec::with_capacity(file_ops.len());
+        for (_, op) in &file_ops {
+            let Some(lease) = lease_map.get(op.handle.as_str()) else {
+                return Err(CasError::StaleHandle(format!(
+                    "Handle '{}' not found in epoch {}.",
+                    op.handle, sidecar.prompt_epoch
+                )));
+            };
+            if op.expect_body_hash != lease.body_hash
+                || op.expect_sig_hash != lease.sig_hash
+                || op.expect_file_hash != sidecar.file_hash
+            {
+                return Err(CasError::StaleHandle(format!(
+                    "Stale edit-CAS lease for '{}' in epoch {}.",
+                    op.handle, sidecar.prompt_epoch
+                )));
+            }
+            let sb = op.start_byte.unwrap_or(lease.start_byte);
+            let eb = op.end_byte.unwrap_or(lease.end_byte);
+            if sb >= eb
+                || eb > prev_str.len()
+                || !prev_str.is_char_boundary(sb)
+                || !prev_str.is_char_boundary(eb)
+            {
+                return Err(CasError::StaleHandle(format!(
+                    "Invalid byte span {sb}..{eb} for '{}' on '{}'.",
+                    op.handle,
+                    target.display()
+                )));
+            }
+            resolved.push((sb, eb, op.new_content.as_str()));
+        }
+
+        // Reject overlapping spans before splicing.
+        resolved.sort_by_key(|(sb, eb, _)| (*sb, *eb));
+        for pair in resolved.windows(2) {
+            let (_, prev_end, _) = pair[0];
+            let (next_start, _, _) = pair[1];
+            if next_start < prev_end {
+                return Err(CasError::OverlapSpan(format!(
+                    "Overlapping patch spans on '{}'.",
+                    target.display()
+                )));
+            }
+        }
+
+        // Apply splices in descending byte-offset order so earlier offsets stay valid.
+        let mut merged = prev_str;
+        for (sb, eb, replacement) in resolved.into_iter().rev() {
+            merged.replace_range(sb..eb, replacement);
+        }
+        prepared.push(PreparedFile {
+            target,
+            prev_bytes,
+            merged_content: merged,
+        });
     }
+
+    // Phase A: stage every merged output into a sibling temp file.
+    let mut staged: Vec<(PathBuf, PathBuf, Vec<u8>)> = Vec::with_capacity(prepared.len());
+    for (idx, item) in prepared.into_iter().enumerate() {
+        let tmp = sibling_temp_path(&item.target, "patch", idx);
+        if let Err(err) = fs::write(&tmp, &item.merged_content) {
+            let _ = fs::remove_file(&tmp);
+            for (other_tmp, _, _) in staged {
+                let _ = fs::remove_file(other_tmp);
+            }
+            return Err(CasError::Io(format!(
+                "Failed staging '{}': {err}; no targets modified.",
+                item.target.display()
+            )));
+        }
+        staged.push((tmp, item.target, item.prev_bytes));
+    }
+
+    // Phase B: rename staged temps onto targets; roll back via sibling temp + rename on error.
+    let mut committed: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for idx in 0..staged.len() {
+        let (ref tmp, ref target, ref prev_bytes) = staged[idx];
+        if let Err(err) = fs::rename(tmp, target) {
+            for (rem_tmp, _, _) in staged.iter().skip(idx) {
+                let _ = fs::remove_file(rem_tmp);
+            }
+            for (ridx, (bpath, bdata)) in committed.into_iter().enumerate() {
+                let rtmp = sibling_temp_path(&bpath, "rollback", ridx);
+                if fs::write(&rtmp, &bdata).is_ok() {
+                    if fs::rename(&rtmp, &bpath).is_err() {
+                        let _ = fs::remove_file(&rtmp);
+                    }
+                } else {
+                    let _ = fs::remove_file(&rtmp);
+                }
+            }
+            return Err(CasError::Io(format!(
+                "Failed committing '{}': {err}; rolled back batch.",
+                target.display()
+            )));
+        }
+        committed.push((target.clone(), prev_bytes.clone()));
+    }
+
     Ok(())
 }
 
-/// Formats one diagnostic as a hash-free JSONL line (`specs/sn.md` §5).
+/// Formats one diagnostic as a hash-free, `K-INV-12`-scrubbed JSONL line (`specs/sn.md` §5).
 pub fn format_diagnostic_jsonl(
     diag: &Diagnostic,
     epoch: u64,
     handle: &str,
     check_ms: u64,
 ) -> String {
+    let safe_msg = c11::redact_secret_spans(&diag.message);
+    let safe_delta = c11::redact_secret_spans(&diag.delta);
     format!(
         "{{\"ep\":{epoch},\"h\":\"{}\",\"op\":\"err\",\"code\":\"{}\",\"loc\":\"{}:{}:{}\",\"fn\":\"{}\",\"msg\":\"{}\",\"fix_kind\":\"{}\",\"auto_fixable\":{},\"requires_human_approval\":{},\"delta\":\"{}\",\"check_ms\":{check_ms}}}",
         json_escape(handle),
@@ -259,11 +681,11 @@ pub fn format_diagnostic_jsonl(
         diag.span.line,
         diag.span.col,
         json_escape(&diag.fn_name),
-        json_escape(&diag.message),
+        json_escape(&safe_msg),
         diag.fix_kind.as_str(),
         diag.fix_kind.auto_fixable(),
         diag.fix_kind.requires_human_approval(),
-        json_escape(&diag.delta),
+        json_escape(&safe_delta),
     )
 }
 
