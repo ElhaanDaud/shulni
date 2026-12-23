@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
 
@@ -864,16 +864,39 @@ fn render_home(
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-2\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-3\">\
+<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-4\">\
 <div class=\"stage-bar\">\
 <div class=\"stage-dots\"><span class=\"stage-dot stage-dot--a\"></span><span class=\"stage-dot stage-dot--b\"></span><span class=\"stage-dot stage-dot--c\"></span></div>\
 <div class=\"stage-tabs\">\
 <label class=\"stage-tab\" for=\"hs-1\">Source (.sn)</label>\
 <label class=\"stage-tab\" for=\"hs-2\">edit-CAS Sidecar</label>\
 <label class=\"stage-tab\" for=\"hs-3\">Emitted ISO C11</label>\
+<label class=\"stage-tab\" for=\"hs-4\">Effect Row</label>\
 </div></div>\
 <div class=\"stage-pane stage-pane-1\">{blood_sn}</div>\
 <div class=\"stage-pane stage-pane-2\">{blood_sidecar}</div>\
 <div class=\"stage-pane stage-pane-3\">{blood_c11}</div>\
+<div class=\"stage-pane stage-pane-4\"><div class=\"eff-lab\">\
+<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-pure\" checked>\
+<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-io\">\
+<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-arena\">\
+<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-secret\">\
+<div class=\"eff-bar\"><div class=\"eff-pills\" role=\"group\" aria-label=\"Inspect Shulni effect rows\">\
+<label class=\"eff-pill\" for=\"eff-pure\">Pure</label>\
+<label class=\"eff-pill\" for=\"eff-io\">IO / Net</label>\
+<label class=\"eff-pill\" for=\"eff-arena\">Arena</label>\
+<label class=\"eff-pill\" for=\"eff-secret\">Secret&lt;T&gt;</label>\
+</div><button type=\"button\" class=\"btn btn-sm\" popovertarget=\"pop-sn-effects\">Inspect Effect Rules</button></div>\
+<div class=\"eff-panels\">\
+<div class=\"eff-panel eff-panel-pure\"><strong><code>fn add(a: i32, b: i32) -&gt; i32</code> (Zero Effects)</strong><p>Deterministic, cacheable, and safe for compile-time contract checks. Cannot read files, allocate heap memory, or leak secrets.</p></div>\
+<div class=\"eff-panel eff-panel-io\"><strong><code>fn send(msg: Bytes) -&gt; Result&lt;u32&gt; ! net</code></strong><p>Callers must declare or handle <code>! net</code> in their signature. Undeclared I/O fails static checking before C11 or WASI emission.</p></div>\
+<div class=\"eff-panel eff-panel-arena\"><strong><code>fn layout(a: &amp;mut Arena) -&gt; Handle&lt;Node&gt; ! alloc(a)</code></strong><p>Lexical arenas reclaim all frame memory in O(1) with zero garbage collector and zero dangling borrows across strict ISO C11 boundaries.</p></div>\
+<div class=\"eff-panel eff-panel-secret\"><strong><code>fn seal(k: Secret&lt;Key&gt;, pt: Bytes) -&gt; Ct ! crypto</code></strong><p><code>Secret&lt;T&gt;</code> cannot be logged, formatted, or branch-inspected. Keys stay isolated in non-LTO archives for constant-time safety.</p></div>\
+</div>\
+<div id=\"pop-sn-effects\" class=\"proof-popover\" popover>\
+<div class=\"pop-head\"><strong>How Shulni Effect Rows Work</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"pop-sn-effects\" popovertargetaction=\"hide\">Esc</button></div>\
+<p>Every public function lists its exact capabilities after <code>!</code>. Code reviewers and local coding agents can see immediately whether a patch touches disk, network, arenas, or secret keys.</p>\
+</div></div></div>\\
 <p class=\"stage-note\">Build-time verified snapshot from <code>srx-sn</code>. {runtime_note}</p>\
 </div></div>\n\
 </section>\n\
@@ -883,6 +906,7 @@ fn render_home(
 <div class=\"rail-cell\"><span class=\"rail-num\">0</span><span class=\"rail-lbl\">unsafe Blocks</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">{drill_count}</span><span class=\"rail-lbl\">Interactive Labs</span></div>\
 <div class=\"rail-cell\"><span class=\"rail-num\">0 B JS</span><span class=\"rail-lbl\">{runtime_lbl}</span></div>\
+<div class=\"rail-cell\"><span class=\"rail-num\">Apache-2.0</span><span class=\"rail-lbl\">Zero Royalties</span></div>\
 </div></section>\n\
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">WHY SHULNI</div><h2>Four Guarantees for Edge, UI, and Local AI</h2></div><a class=\"btn\" href=\"{}\">{} Language Reference</a></div>\
@@ -894,8 +918,26 @@ fn render_home(
 </div>\n\
 </section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Deterministic Outputs</h2><p class=\"muted\">Hover any stage below. The compiler emits ISO C11, WASI 0.3 modules, and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Compile-Fail Tests {}</a></div>\
-<div class=\"pipe-wrap\">{}</div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Deterministic Outputs</h2><p class=\"muted\">Select or hover any stage below. The compiler emits ISO C11, WASI 0.3 modules, and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Compile-Fail Tests {}</a></div>\
+<div class=\"pipe-wrap\">\
+<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-all\" checked>\
+<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-src\">\
+<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-ir\">\
+<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-c11\">\
+<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-cas\">\
+<div class=\"pipe-controls\" role=\"group\" aria-label=\"Highlight compiler pipeline stage\">\
+<label class=\"pipe-pill\" for=\"pipe-all\">All Stages</label>\
+<label class=\"pipe-pill\" for=\"pipe-src\">Source &amp; Effects</label>\
+<label class=\"pipe-pill\" for=\"pipe-ir\">Typed SSA IR</label>\
+<label class=\"pipe-pill\" for=\"pipe-c11\">C11 &amp; WASI</label>\
+<label class=\"pipe-pill\" for=\"pipe-cas\">edit-CAS &amp; LSP</label>\
+</div>{}<div class=\"pipe-inspector\">\
+<div class=\"pipe-detail pipe-detail-all\"><strong>End-to-End Deterministic Flow</strong><p>Pick any stage above to trace what enters, what gets verified, and what bytes leave the compiler.</p></div>\
+<div class=\"pipe-detail pipe-detail-src\"><strong>Source &amp; Effects</strong><p>Parses strict <code>.sn</code> syntax, enforces lexical arenas, and checks declared effect rows before lowering.</p></div>\
+<div class=\"pipe-detail pipe-detail-ir\"><strong>Typed SSA IR</strong><p>Shared intermediate graph that powers both ISO C11 and WASI 0.3 emission plus static contract checks.</p></div>\
+<div class=\"pipe-detail pipe-detail-c11\"><strong>C11 &amp; WASI Backends</strong><p>Emits strict <code>-std=c11 -pedantic-errors</code> code with byte-exact <code>abi/*.h</code> headers alongside WASI 0.3 modules.</p></div>\
+<div class=\"pipe-detail pipe-detail-cas\"><strong>edit-CAS &amp; Local Agents</strong><p>Tracks function epochs with <code>@fn:k</code> leases and emits compact JSONL diagnostics tuned for 7B&ndash;14B local models.</p></div>\
+</div></div>\n\
 </section>\n\
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">HARDWARE AND VERIFICATION CEILINGS</div><h2>Bounded Targets and Open Gaps</h2></div><a class=\"btn\" href=\"{}\">Budgets and Benchmarks {}</a></div>\
@@ -1730,7 +1772,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
         "</tbody></table></div>\n<h2>Brand Asset Gallery</h2>\n\
 <section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Brand Asset Gallery\">\n\
 <input class=\"carousel-radio\" type=\"checkbox\" id=\"art-manual\">\n\
-<div class=\"carousel-toolbar\"><span class=\"carousel-hint\">Auto-scrolling &middot; Hover to zoom &amp; pause</span><label class=\"carousel-toggle\" for=\"art-manual\"><span class=\"carousel-dot-live\" aria-hidden=\"true\"></span> Pause / Manual scroll</label></div>\n\
+<div class=\"carousel-toolbar\"><span class=\"carousel-hint\">Scroll-snap rail (0 Hz idle) &middot; Hover to zoom</span><label class=\"carousel-toggle\" for=\"art-manual\"><span class=\"carousel-dot-live\" aria-hidden=\"true\"></span> Auto-glide</label></div>\n\
 <div class=\"carousel-viewport\" tabindex=\"0\">\n\
 <div class=\"carousel-track\">\n",
     );
@@ -1792,7 +1834,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
         "<div class=\"carousel-group\">\n{wide_primary}</div>\n<div class=\"carousel-group carousel-group--clone\" aria-hidden=\"true\">\n{wide_clone}</div>\n</div>\n</div>\n<nav class=\"carousel-dots\" aria-label=\"Brand artwork slides\">{wide_dots}</nav>\n</section>\n<h3>Emblems &amp; Marks</h3>\n\
 <section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Emblems and Marks\">\n\
 <input class=\"carousel-radio\" type=\"checkbox\" id=\"mark-manual\">\n\
-<div class=\"carousel-toolbar\"><span class=\"carousel-hint\">Auto-scrolling &middot; Hover to zoom &amp; pause</span><label class=\"carousel-toggle\" for=\"mark-manual\"><span class=\"carousel-dot-live\" aria-hidden=\"true\"></span> Pause / Manual scroll</label></div>\n\
+<div class=\"carousel-toolbar\"><span class=\"carousel-hint\">Scroll-snap rail (0 Hz idle) &middot; Hover to zoom</span><label class=\"carousel-toggle\" for=\"mark-manual\"><span class=\"carousel-dot-live\" aria-hidden=\"true\"></span> Auto-glide</label></div>\n\
 <div class=\"carousel-viewport\" tabindex=\"0\">\n\
 <div class=\"carousel-track carousel-track--marks\">\n"
     ));
@@ -1866,7 +1908,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 </div>\n\
 <section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Wallpapers\">\n\
 <input class=\"carousel-radio\" type=\"checkbox\" id=\"wp-manual\">\n\
-<div class=\"carousel-toolbar\"><span class=\"carousel-hint\">Auto-scrolling &middot; Hover to zoom &amp; pause</span><label class=\"carousel-toggle\" for=\"wp-manual\"><span class=\"carousel-dot-live\" aria-hidden=\"true\"></span> Pause / Manual scroll</label></div>\n\
+<div class=\"carousel-toolbar\"><span class=\"carousel-hint\">Scroll-snap rail (0 Hz idle) &middot; Hover to zoom</span><label class=\"carousel-toggle\" for=\"wp-manual\"><span class=\"carousel-dot-live\" aria-hidden=\"true\"></span> Auto-glide</label></div>\n\
 <div class=\"carousel-viewport\" tabindex=\"0\">\n\
 <div class=\"carousel-track carousel-track--wallpapers\">\n"
     ));
