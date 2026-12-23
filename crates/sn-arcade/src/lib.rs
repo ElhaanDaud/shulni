@@ -379,6 +379,7 @@ mod tests {
             speed: 3.4,
             mutated: false,
             active: true,
+            boss_hp: 0,
         });
         cas.apply_action(Action::Deny, &mut Vec::new());
         assert!((cas.payloads[1].z - (-14.4)).abs() < 1e-4);
@@ -391,6 +392,7 @@ mod tests {
             speed: 3.4,
             mutated: false,
             active: true,
+            boss_hp: 0,
         });
         eff.apply_action(Action::Deny, &mut Vec::new());
         assert!((eff.payloads[1].z - (-12.0)).abs() < 1e-4);
@@ -399,5 +401,77 @@ mod tests {
         rm.apply_action(Action::Allow, &mut Vec::new());
         assert_eq!(rm.shake_timer, 0.0);
         assert!(VS_SRC.len() + FS_SRC.len() <= GLSL_MAX_BYTES);
+    }
+
+    #[test]
+    fn boss_multihit_perfect_timing_and_overdrive_hold() {
+        use crate::effects::Payload;
+        let mut g = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
+        g.payloads.clear();
+        g.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 1,
+            z: -10.0,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+            boss_hp: 0,
+        });
+        g.focus = 0;
+        g.apply_action(Action::Deny, &mut Vec::new());
+        let far_score = g.score;
+        let far_focus = g.focus;
+
+        let mut gp = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
+        gp.payloads.clear();
+        gp.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 1,
+            z: -2.2,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+            boss_hp: 0,
+        });
+        gp.focus = 0;
+        gp.apply_action(Action::Deny, &mut Vec::new());
+        assert_eq!(gp.score - far_score, 150);
+        assert_eq!(gp.focus - far_focus, 10);
+
+        let mut b = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
+        b.payloads.clear();
+        b.payloads.push(Payload {
+            kind: PayloadKind::Rp2350HeapAlloc,
+            lane: 1,
+            z: -5.0,
+            speed: 3.4,
+            mutated: true,
+            active: true,
+            boss_hp: 3,
+        });
+        b.player_lane = 1;
+        b.apply_action(Action::Deny, &mut Vec::new());
+        assert_eq!(b.payloads[0].boss_hp, 2);
+        assert_eq!(b.payloads[0].lane, 2);
+        assert!(b.payloads[0].z < -10.0);
+        b.player_lane = 2;
+        b.payloads[0].z = -5.0;
+        b.apply_action(Action::Deny, &mut Vec::new());
+        assert_eq!(b.payloads[0].boss_hp, 1);
+        assert_eq!(b.payloads[0].lane, 0);
+        let before_kill = b.score;
+        b.player_lane = 0;
+        b.payloads[0].z = -5.0;
+        b.apply_action(Action::Deny, &mut Vec::new());
+        assert_eq!(b.payloads[0].boss_hp, 0);
+        assert!(!b.payloads[0].active);
+        assert!(b.score - before_kill >= 1_000);
+
+        b.streak = 6;
+        let mut out = Vec::new();
+        assert!(b.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
+        b.reduced_motion = true;
+        out.clear();
+        assert!(b.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
     }
 }

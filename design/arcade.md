@@ -11,14 +11,21 @@
 
 ## Overview
 
-`sn-arcade` adds a four-title procedural 3D WebGL2 developer arcade (`effects`, `arena`, `secrets`, `cas`) to `shulni.sharbh.dev/learn/{effects,arena,secrets,cas}/` using a declarative `TitleSpec` table and one `boot.js` (`data-game-id="1|2|3|4"`). Each run lasts 2 to 4 minutes inside pure-Rust WebAssembly crates (`crates/sn-arcade` and `crates/sn-arcade-sys`). Both crates stay outside the root `[workspace].members` runtime partition alongside `crates/sn-site` and hold zero cross-repository `../../` dependencies on `sharbh`.
+`sn-arcade` adds six procedural 3D WebGL2 developer games (`effects`, `arena`, `secrets`, `cas`, `ffi`, `pqc`) to `shulni.sharbh.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/`. A declarative `TitleSpec` table drives each title through one `boot.js` (`data-game-id="1|2|3|4|5|6"`). Each run lasts 2 to 4 minutes inside pure-Rust WebAssembly crates (`crates/sn-arcade` and `crates/sn-arcade-sys`). Both crates stay outside the root `[workspace].members` runtime partition alongside `crates/sn-site` and hold zero cross-repository dependencies on `sharbh`.
 
 The arcade targets two outcomes:
 
-1. **Tactile language pedagogy:** Teach Shulni effect rows, lexical arenas, affine `Secret<T>` opacity, and `edit-CAS` `@fn:k` handles under time pressure.
+1. **Tactile language pedagogy:** Teach Shulni effect rows, lexical arenas, affine `Secret<T>`, `edit-CAS`, strict ISO C11, and X-Wing PQC rules.
 2. **Organic developer growth:** Turn systems engineers and Rust builders into visitors and contributors of [SharbhDev/shulni](https://github.com/SharbhDev/shulni), [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh), and [SharbhDev/prangri](https://github.com/SharbhDev/prangri).
 
-JavaScript and WebAssembly ship only on `shulni.sharbh.dev/learn/{effects,arena,secrets,cas}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.sharbh.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.sharbh.dev/play/` (`pn-arcade`). The M3 upgrade adds dual-light GGX shading, a procedural emerald floor grid, gate-centered shockwaves, ACES filmic tone mapping, damped camera banking, micro-shake (`reduced_motion` safe), combo beacons, and per-title mechanics (`speed_mul`, `drift_amp`, `burst_chance`, `rewind_on_hit`, `gate_pulse_hz`).
+JavaScript and WebAssembly ship only on `shulni.sharbh.dev/learn/{effects,arena,secrets,cas,ffi,pqc}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.sharbh.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.sharbh.dev/play/` (`pn-arcade`) for 18 Trinity games total.
+
+M3 to M6 add these visual and gameplay upgrades:
+
+* Dual-light Cook-Torrance GGX shading, a dynamic gate point light, energy-vein shimmer, horizon depth glow, and ACES tone mapping.
+* HiDPI Retina viewport resize, dual-voice harmonic WebAudio, and optional DualSense `dual-rumble` haptics.
+* Live `streak`, `grade`, `sram_kib`, and `rule` HUD fields, tactile action buttons, and a `CVD-Safe` toggle.
+* Per-title `TitleSpec` tuning, Wave-4 multi-hit Boss encounters (`3` HP with halo ring), precision gate-timing bonuses, and Overdrive streak atmosphere.
 
 ### Key Terms
 

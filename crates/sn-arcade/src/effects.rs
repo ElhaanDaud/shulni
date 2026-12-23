@@ -525,6 +525,7 @@ pub struct Payload {
     pub speed: f32,
     pub mutated: bool,
     pub active: bool,
+    pub boss_hp: u8,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -595,6 +596,7 @@ pub struct EffectsGame {
     pub caption: &'static str,
     rng: SplitMix64,
     pub(crate) shake_timer: f32,
+    pub(crate) boss_spawned: bool,
     cam_x: f32,
     recoil: f32,
     pub(crate) payloads: Vec<Payload>,
@@ -616,6 +618,7 @@ impl EffectsGame {
             speed: 3.4,
             mutated: false,
             active: true,
+            boss_hp: 0,
         };
         let _ = rng.next_u64();
         Self {
@@ -651,6 +654,7 @@ impl EffectsGame {
             caption: kind.spec().start_caption,
             rng,
             shake_timer: 0.0,
+            boss_spawned: false,
             cam_x: 0.0,
             recoil: 0.0,
             payloads: vec![first],
@@ -738,38 +742,60 @@ impl EffectsGame {
         };
         let p = self.payloads[idx];
         let correct = p.kind.expected_action() == action;
-        self.payloads[idx].active = false;
         let color = p.kind.color(self.cvd_safe, self.high_contrast);
         if correct {
             self.streak = self.streak.saturating_add(1);
             let mult = self.streak.min(4) as i32;
             let focus_bonus = if self.focus_timer > 0.0 { 50 } else { 0 };
-            self.score += p.kind.points() * mult + focus_bonus;
-            self.focus = (self.focus + 25).min(100);
+            let perfect = (INTERCEPT_Z - 2.2..=INTERCEPT_Z + 0.6).contains(&p.z);
+            let perf_bonus = if perfect { 150 } else { 0 };
+            self.score += p.kind.points() * mult + focus_bonus + perf_bonus;
+            self.focus = (self.focus + 25 + if perfect { 10 } else { 0 }).min(100);
             self.sram_kib = (self.sram_kib - 4).max(48);
-            self.wave_cleared_count += 1;
             let react_ms = ((BREACH_Z - p.z).max(0.1) * 45.0) as u32;
             self.fastest_ms = self.fastest_ms.min(react_ms.max(80));
             self.caption = p.kind.caption_for(self.kind);
             self.hitstop_timer = 0.04;
             self.ripple = 0.02;
             self.recoil = 1.0;
-            if self.kind.spec().rewind_on_hit {
-                for other in &mut self.payloads {
-                    if other.active && other.z > SPAWN_Z + 4.0 {
-                        other.z = (other.z - 2.4).max(SPAWN_Z);
+            if p.boss_hp > 1 {
+                self.payloads[idx].boss_hp -= 1;
+                self.payloads[idx].lane = (p.lane + 1) % 3;
+                self.payloads[idx].z = (p.z - 6.5).max(SPAWN_Z);
+                self.score += 400;
+                self.spawn_shards(lane, p.z, color);
+                audio.push(AudioCue::DenySlam as u8);
+            } else if p.boss_hp == 1 {
+                self.payloads[idx].active = false;
+                self.payloads[idx].boss_hp = 0;
+                self.score += 1_000;
+                self.wave_cleared_count += 2;
+                for bl in 0..3u8 {
+                    self.spawn_shards(bl, p.z, color);
+                }
+                audio.push(AudioCue::WaveClear as u8);
+                self.advance_wave_if_ready(audio);
+            } else {
+                self.payloads[idx].active = false;
+                self.wave_cleared_count += 1;
+                if self.kind.spec().rewind_on_hit {
+                    for other in &mut self.payloads {
+                        if other.active && other.z > SPAWN_Z + 4.0 {
+                            other.z = (other.z - 2.4).max(SPAWN_Z);
+                        }
                     }
                 }
+                self.spawn_shards(lane, p.z, color);
+                audio.push(match action {
+                    Action::Deny => AudioCue::DenySlam as u8,
+                    Action::Allow => AudioCue::AllowLock as u8,
+                    Action::Cap => AudioCue::CapStasis as u8,
+                });
+                self.advance_wave_if_ready(audio);
             }
             self.trigger_flash(0.16);
-            self.spawn_shards(lane, p.z, color);
-            audio.push(match action {
-                Action::Deny => AudioCue::DenySlam as u8,
-                Action::Allow => AudioCue::AllowLock as u8,
-                Action::Cap => AudioCue::CapStasis as u8,
-            });
-            self.advance_wave_if_ready(audio);
         } else {
+            self.payloads[idx].active = false;
             self.streak = 0;
             if p.kind == PayloadKind::PureCall {
                 self.score = (self.score - 100).max(0);
@@ -826,7 +852,7 @@ impl EffectsGame {
         audio.push(AudioCue::PresetApply as u8);
         let mut cleared = 0u32;
         for p in &mut self.payloads {
-            if p.active && preset.matches(p.kind) {
+            if p.active && p.boss_hp == 0 && preset.matches(p.kind) {
                 p.active = false;
                 cleared += 1;
             }
@@ -847,6 +873,20 @@ impl EffectsGame {
     }
 
     fn spawn_wave_payload(&mut self) {
+        if self.wave == 4 && !self.boss_spawned {
+            self.boss_spawned = true;
+            let speed = 3.4 * self.kind.spec().speed_mul;
+            self.payloads.push(Payload {
+                kind: PayloadKind::Rp2350HeapAlloc,
+                lane: 1,
+                z: SPAWN_Z,
+                speed,
+                mutated: true,
+                active: true,
+                boss_hp: 3,
+            });
+            return;
+        }
         let lane = self.rng.next_u32_range(3) as u8;
         let roll = self.rng.next_u32_range(6);
         let kind = match self.wave {
@@ -881,6 +921,7 @@ impl EffectsGame {
             speed,
             mutated: false,
             active: true,
+            boss_hp: 0,
         });
         if self.wave >= 2
             && self.payloads.iter().filter(|p| p.active).count() < 4
@@ -893,6 +934,7 @@ impl EffectsGame {
                 speed,
                 mutated: false,
                 active: true,
+                boss_hp: 0,
             });
         }
     }
@@ -1004,6 +1046,7 @@ impl EffectsGame {
                 self.caption = self.kind.spec().mutate_caption;
             }
             if let Some(pr) = preset
+                && self.payloads[i].boss_hp == 0
                 && pr.matches(self.payloads[i].kind)
                 && self.payloads[i].z > INTERCEPT_Z - 4.0
             {
@@ -1074,8 +1117,14 @@ impl EffectsGame {
             (LANE_X[usize::from(self.player_lane.min(2))] * 0.30 - self.cam_x) * 0.08
         };
         let (rs, rc) = roll.sin_cos();
+        let overdrive = self.streak >= 6;
+        let fov = if overdrive && !self.reduced_motion {
+            0.98
+        } else {
+            0.92
+        };
         let eye = Vec3::new(self.cam_x + shx, 3.6 + shy, 7.6);
-        let vp = Mat4::perspective(0.92, aspect, 0.2, 80.0).combine(Mat4::look_at(
+        let vp = Mat4::perspective(fov, aspect, 0.2, 80.0).combine(Mat4::look_at(
             eye,
             Vec3::new(0.0, 0.8, -12.0),
             Vec3::new(rs, rc, 0.0),
@@ -1150,7 +1199,16 @@ impl EffectsGame {
                     1.0,
                 )),
                 col,
-                [0.8, 0.25, if sel { 0.38 } else { 0.06 }, flash],
+                [
+                    0.8,
+                    0.25,
+                    if sel {
+                        if overdrive { 0.58 } else { 0.38 }
+                    } else {
+                        0.06
+                    },
+                    flash,
+                ],
             );
             if sel {
                 for b in 0..self.streak.min(4) {
@@ -1180,12 +1238,23 @@ impl EffectsGame {
             let rot = Mat4::rotate_y(self.time_s * 1.6 + p.z * 0.15)
                 .combine(Mat4::rotate_x(self.time_s * 0.6));
             let col = p.kind.color(self.cvd_safe, self.high_contrast);
+            let sc = if p.boss_hp > 0 { 1.65 } else { 1.0 };
+            let pos = Mat4::translation(x + weave, 0.95 + bob, p.z);
             draw(
                 p.kind.mesh(),
-                Mat4::translation(x + weave, 0.95 + bob, p.z).combine(rot),
+                pos.combine(rot).combine(Mat4::scale(sc, sc, sc)),
                 col,
                 [0.55, 0.28, 0.24, self.flash_timer * 4.0],
             );
+            if p.boss_hp > 0 {
+                draw(
+                    MeshId::DoubleTorus,
+                    pos.combine(Mat4::rotate_y(-self.time_s * 2.2))
+                        .combine(Mat4::scale(1.9, 1.9, 1.9)),
+                    [0.98, 0.78, 0.22, 1.0],
+                    [0.9, 0.15, 0.65, 0.0],
+                );
+            }
         }
         for s in &self.shards {
             let rot = Mat4::rotate_y(s.life * 8.0).combine(Mat4::rotate_x(s.life * 6.0));
