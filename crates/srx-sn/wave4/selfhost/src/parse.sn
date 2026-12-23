@@ -1,0 +1,763 @@
+use lex::TK_ANDAND
+use lex::TK_ARROW
+use lex::TK_BANG
+use lex::TK_COLON
+use lex::TK_COMMA
+use lex::TK_EOF
+use lex::TK_EQ
+use lex::TK_EQEQ
+use lex::TK_GE
+use lex::TK_GT
+use lex::TK_IDENT
+use lex::TK_INT
+use lex::TK_KW_ELSE
+use lex::TK_KW_FALSE
+use lex::TK_KW_FN
+use lex::TK_KW_IF
+use lex::TK_KW_LET
+use lex::TK_KW_PUB
+use lex::TK_KW_RETURN
+use lex::TK_KW_TRUE
+use lex::TK_KW_WHILE
+use lex::TK_LBRACE
+use lex::TK_LE
+use lex::TK_LPAREN
+use lex::TK_LT
+use lex::TK_MINUS
+use lex::TK_NE
+use lex::TK_OROR
+use lex::TK_PERCENT
+use lex::TK_PLUS
+use lex::TK_RBRACE
+use lex::TK_RPAREN
+use lex::TK_SEMI
+use lex::TK_SLASH
+use lex::TK_STAR
+use lex::TokBuf
+use lex::effect_bit_for_ident
+
+pub struct AstBuf {
+    fn_name_st: [U32; 8],
+    fn_name_ln: [U32; 8],
+    fn_name_h: [U64; 8],
+    fn_is_pub: [Bool; 8],
+    fn_has_ret: [Bool; 8],
+    fn_has_eff: [Bool; 8],
+    fn_eff_mask: [U32; 8],
+    fn_p_st: [U32; 8],
+    fn_p_cnt: [U32; 8],
+    fn_s_st: [U32; 8],
+    fn_s_cnt: [U32; 8],
+    fn_count: U32,
+    p_name_st: [U32; 16],
+    p_name_ln: [U32; 16],
+    p_name_h: [U64; 16],
+    p_count: U32,
+    st_kind: [U32; 48],
+    st_name_st: [U32; 48],
+    st_name_ln: [U32; 48],
+    st_name_h: [U32; 48],
+    st_expr: [U32; 48],
+    st_count: U32,
+    ex_kind: [U32; 96],
+    ex_op: [U32; 96],
+    ex_lhs: [U32; 96],
+    ex_rhs: [U32; 96],
+    ex_name_st: [U32; 96],
+    ex_name_ln: [U32; 96],
+    ex_name_h: [U64; 96],
+    ex_val: [U64; 96],
+    ex_argc: [U32; 96],
+    ex_count: U32,
+    pos: U32,
+}
+
+pub const FN_CAP: U32 = 8
+
+pub const PARAM_CAP: U32 = 16
+
+pub const STMT_CAP: U32 = 48
+
+pub const EXPR_CAP: U32 = 96
+
+pub const ERR_PARSE_SYNTAX: U32 = 10
+
+pub const ERR_PARSE_CAP: U32 = 11
+
+pub const ERR_UNKNOWN_EFFECT: U32 = 12
+
+pub const EX_INT: U32 = 1
+
+pub const EX_BOOL: U32 = 2
+
+pub const EX_VAR: U32 = 3
+
+pub const EX_CALL: U32 = 4
+
+pub const EX_BIN: U32 = 5
+
+pub const ST_LET: U32 = 1
+
+pub const ST_ASSIGN: U32 = 2
+
+pub const ST_RETURN: U32 = 3
+
+pub const ST_IF_START: U32 = 4
+
+pub const ST_ELSE: U32 = 5
+
+pub const ST_WHILE_START: U32 = 6
+
+pub const ST_BLOCK_END: U32 = 7
+
+pub const ST_CALL: U32 = 8
+
+const OP_LPAREN: U32 = 900
+
+const OP_CALL: U32 = 901
+
+const BK_FN: U32 = 1
+
+const BK_IF_THEN: U32 = 2
+
+const BK_IF_ELSE: U32 = 3
+
+const BK_WHILE: U32 = 4
+
+pub fn ast_new() -> AstBuf ! {} {
+    AstBuf { fn_name_st: [0; 8], fn_name_ln: [0; 8], fn_name_h: [0; 8], fn_is_pub: [false; 8], fn_has_ret: [false; 8], fn_has_eff: [false; 8], fn_eff_mask: [0; 8], fn_p_st: [0; 8], fn_p_cnt: [0; 8], fn_s_st: [0; 8], fn_s_cnt: [0; 8], fn_count: 0, p_name_st: [0; 16], p_name_ln: [0; 16], p_name_h: [0; 16], p_count: 0, st_kind: [0; 48], st_name_st: [0; 48], st_name_ln: [0; 48], st_name_h: [0; 48], st_expr: [0; 48], st_count: 0, ex_kind: [0; 96], ex_op: [0; 96], ex_lhs: [0; 96], ex_rhs: [0; 96], ex_name_st: [0; 96], ex_name_ln: [0; 96], ex_name_h: [0; 96], ex_val: [0; 96], ex_argc: [0; 96], ex_count: 0, pos: 0 }
+}
+
+fn peek(t: &TokBuf, a: &AstBuf) -> U32 {
+    if a.pos < t.count {
+        t.kinds[a.pos]
+    } else {
+        TK_EOF
+    }
+}
+
+fn peek_at(t: &TokBuf, idx: U32) -> U32 {
+    if idx < t.count {
+        t.kinds[idx]
+    } else {
+        TK_EOF
+    }
+}
+
+fn push_expr(a: &mut AstBuf, kind: U32, op: U32, lhs: U32, rhs: U32, nst: U32, nln: U32, nh: U64, val: U64, argc: U32) -> Result<U32, U32> {
+    if a.ex_count >= EXPR_CAP {
+        return Err(ERR_PARSE_CAP)
+    }
+    let idx = a.ex_count
+    a.ex_kind[idx] = kind
+    a.ex_op[idx] = op
+    a.ex_lhs[idx] = lhs
+    a.ex_rhs[idx] = rhs
+    a.ex_name_st[idx] = nst
+    a.ex_name_ln[idx] = nln
+    a.ex_name_h[idx] = nh
+    a.ex_val[idx] = val
+    a.ex_argc[idx] = argc
+    a.ex_count = idx + 1
+    Ok(idx)
+}
+
+fn push_stmt(a: &mut AstBuf, kind: U32, nst: U32, nln: U32, nh: U64, ex: U32) -> U32 {
+    if a.st_count >= STMT_CAP {
+        return ERR_PARSE_CAP
+    }
+    let idx = a.st_count
+    a.st_kind[idx] = kind
+    a.st_name_st[idx] = nst
+    a.st_name_ln[idx] = nln
+    a.st_name_h[idx] = nh
+    a.st_expr[idx] = ex
+    a.st_count = idx + 1
+    0
+}
+
+fn bin_prec(k: U32) -> U32 {
+    if k == TK_OROR {
+        return 1
+    }
+    if k == TK_ANDAND {
+        return 2
+    }
+    if k == TK_EQEQ || k == TK_NE || k == TK_LT || k == TK_LE || k == TK_GT || k == TK_GE {
+        return 3
+    }
+    if k == TK_PLUS || k == TK_MINUS {
+        return 4
+    }
+    if k == TK_STAR || k == TK_SLASH || k == TK_PERCENT {
+        return 5
+    }
+    0
+}
+
+fn is_err_u32(r: Result<U32, U32>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn unwrap_u32(r: Result<U32, U32>) -> U32 {
+    match r {
+        Ok(v) => v,
+        Err(_e) => 0,
+    }
+}
+
+fn err_of(r: Result<U32, U32>) -> U32 {
+    match r {
+        Ok(_v) => 0,
+        Err(e) => e,
+    }
+}
+
+fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
+    let val_stk: [U32; 32] = [0; 32]
+    let vsp: U32 = 0
+    let op_stk: [U32; 32] = [0; 32]
+    let osp: U32 = 0
+    let call_node: [U32; 8] = [0; 8]
+    let call_argc: [U32; 8] = [0; 8]
+    let call_arg0: [U32; 8] = [0; 8]
+    let call_arg1: [U32; 8] = [0; 8]
+    let csp: U32 = 0
+    let expect_primary = true
+    loop {
+        let k = peek(t, a)
+        if expect_primary {
+            if k == TK_INT {
+                let p = a.pos
+                a.pos = p + 1
+                let nr = push_expr(a, EX_INT, 0, 0, 0, t.starts[p], t.lens[p], 0, t.vals[p], 0)
+                if is_err_u32(nr) {
+                    return nr
+                }
+                if vsp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                val_stk[vsp] = unwrap_u32(nr)
+                vsp += 1
+                expect_primary = false
+                continue
+            }
+            if k == TK_KW_TRUE {
+                a.pos += 1
+                let nr = push_expr(a, EX_BOOL, 0, 0, 0, 0, 0, 0, 1, 0)
+                if is_err_u32(nr) {
+                    return nr
+                }
+                if vsp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                val_stk[vsp] = unwrap_u32(nr)
+                vsp += 1
+                expect_primary = false
+                continue
+            }
+            if k == TK_KW_FALSE {
+                a.pos += 1
+                let nr = push_expr(a, EX_BOOL, 0, 0, 0, 0, 0, 0, 0, 0)
+                if is_err_u32(nr) {
+                    return nr
+                }
+                if vsp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                val_stk[vsp] = unwrap_u32(nr)
+                vsp += 1
+                expect_primary = false
+                continue
+            }
+            if k == TK_LPAREN {
+                if osp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                a.pos += 1
+                op_stk[osp] = OP_LPAREN
+                osp += 1
+                continue
+            }
+            if k == TK_IDENT {
+                let p = a.pos
+                let nst = t.starts[p]
+                let nln = t.lens[p]
+                let nh = t.hashes[p]
+                a.pos = p + 1
+                if peek(t, a) == TK_LPAREN {
+                    a.pos += 1
+                    let cr = push_expr(a, EX_CALL, 0, 0, 0, nst, nln, nh, 0, 0)
+                    if is_err_u32(cr) {
+                        return cr
+                    }
+                    let cid = unwrap_u32(cr)
+                    if peek(t, a) == TK_RPAREN {
+                        a.pos += 1
+                        if vsp >= 32 {
+                            return Err(ERR_PARSE_CAP)
+                        }
+                        val_stk[vsp] = cid
+                        vsp += 1
+                        expect_primary = false
+                        continue
+                    }
+                    if csp >= 8 || osp >= 32 {
+                        return Err(ERR_PARSE_CAP)
+                    }
+                    call_node[csp] = cid
+                    call_argc[csp] = 0
+                    call_arg0[csp] = 0
+                    call_arg1[csp] = 0
+                    csp += 1
+                    op_stk[osp] = OP_CALL
+                    osp += 1
+                    continue
+                }
+                let vr = push_expr(a, EX_VAR, 0, 0, 0, nst, nln, nh, 0, 0)
+                if is_err_u32(vr) {
+                    return vr
+                }
+                if vsp >= 32 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                val_stk[vsp] = unwrap_u32(vr)
+                vsp += 1
+                expect_primary = false
+                continue
+            }
+            return Err(ERR_PARSE_SYNTAX)
+        }
+        let prec = bin_prec(k)
+        if prec > 0 {
+            while osp > 0 {
+                let top = op_stk[osp - 1]
+                if top == OP_LPAREN || top == OP_CALL {
+                    break
+                }
+                if bin_prec(top) < prec {
+                    break
+                }
+                if vsp < 2 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                let rhs = val_stk[vsp - 1]
+                let lhs = val_stk[vsp - 2]
+                vsp -= 2
+                osp -= 1
+                let br = push_expr(a, EX_BIN, top, lhs, rhs, 0, 0, 0, 0, 0)
+                if is_err_u32(br) {
+                    return br
+                }
+                val_stk[vsp] = unwrap_u32(br)
+                vsp += 1
+            }
+            if osp >= 32 {
+                return Err(ERR_PARSE_CAP)
+            }
+            a.pos += 1
+            op_stk[osp] = k
+            osp += 1
+            expect_primary = true
+            continue
+        }
+        if k == TK_COMMA && csp > 0 {
+            while osp > 0 && op_stk[osp - 1] != OP_CALL {
+                let top = op_stk[osp - 1]
+                if top == OP_LPAREN || vsp < 2 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                let rhs = val_stk[vsp - 1]
+                let lhs = val_stk[vsp - 2]
+                vsp -= 2
+                osp -= 1
+                let br = push_expr(a, EX_BIN, top, lhs, rhs, 0, 0, 0, 0, 0)
+                if is_err_u32(br) {
+                    return br
+                }
+                val_stk[vsp] = unwrap_u32(br)
+                vsp += 1
+            }
+            if osp == 0 || vsp == 0 {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            let cidx = csp - 1
+            let av = val_stk[vsp - 1]
+            vsp -= 1
+            if call_argc[cidx] == 0 {
+                call_arg0[cidx] = av
+                call_argc[cidx] = 1
+            } else {
+                return Err(ERR_PARSE_CAP)
+            }
+            a.pos += 1
+            expect_primary = true
+            continue
+        }
+        if k == TK_RPAREN && osp > 0 {
+            while osp > 0 && op_stk[osp - 1] != OP_LPAREN && op_stk[osp - 1] != OP_CALL {
+                let top = op_stk[osp - 1]
+                if vsp < 2 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                let rhs = val_stk[vsp - 1]
+                let lhs = val_stk[vsp - 2]
+                vsp -= 2
+                osp -= 1
+                let br = push_expr(a, EX_BIN, top, lhs, rhs, 0, 0, 0, 0, 0)
+                if is_err_u32(br) {
+                    return br
+                }
+                val_stk[vsp] = unwrap_u32(br)
+                vsp += 1
+            }
+            if osp == 0 {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+            let delim = op_stk[osp - 1]
+            osp -= 1
+            a.pos += 1
+            if delim == OP_CALL {
+                if csp == 0 || vsp == 0 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                csp -= 1
+                let cid = call_node[csp]
+                let av = val_stk[vsp - 1]
+                vsp -= 1
+                let ac = call_argc[csp]
+                if ac == 0 {
+                    call_arg0[csp] = av
+                    ac = 1
+                } else {
+                    call_arg1[csp] = av
+                    ac = 2
+                }
+                a.ex_lhs[cid] = call_arg0[csp]
+                a.ex_rhs[cid] = call_arg1[csp]
+                a.ex_argc[cid] = ac
+                val_stk[vsp] = cid
+                vsp += 1
+            }
+            expect_primary = false
+            continue
+        }
+        break
+    }
+    while osp > 0 {
+        let top = op_stk[osp - 1]
+        if top == OP_LPAREN || top == OP_CALL || vsp < 2 {
+            return Err(ERR_PARSE_SYNTAX)
+        }
+        let rhs = val_stk[vsp - 1]
+        let lhs = val_stk[vsp - 2]
+        vsp -= 2
+        osp -= 1
+        let br = push_expr(a, EX_BIN, top, lhs, rhs, 0, 0, 0, 0, 0)
+        if is_err_u32(br) {
+            return br
+        }
+        val_stk[vsp] = unwrap_u32(br)
+        vsp += 1
+    }
+    if vsp != 1 {
+        return Err(ERR_PARSE_SYNTAX)
+    }
+    Ok(val_stk[0])
+}
+
+fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf) -> U32 {
+    if peek(t, a) != TK_LBRACE {
+        return ERR_PARSE_SYNTAX
+    }
+    a.pos += 1
+    let bstk: [U32; 16] = [0; 16]
+    let bsp: U32 = 1
+    bstk[0] = BK_FN
+    while bsp > 0 {
+        let k = peek(t, a)
+        if k == TK_EOF {
+            return ERR_PARSE_SYNTAX
+        }
+        if k == TK_SEMI {
+            a.pos += 1
+            continue
+        }
+        if k == TK_RBRACE {
+            a.pos += 1
+            let top = bstk[bsp - 1]
+            bsp -= 1
+            if top == BK_FN {
+                break
+            }
+            if top == BK_IF_THEN && peek(t, a) == TK_KW_ELSE {
+                a.pos += 1
+                if peek(t, a) != TK_LBRACE {
+                    return ERR_PARSE_SYNTAX
+                }
+                a.pos += 1
+                let ee = push_stmt(a, ST_ELSE, 0, 0, 0, 0)
+                if ee != 0 {
+                    return ee
+                }
+                if bsp >= 16 {
+                    return ERR_PARSE_CAP
+                }
+                bstk[bsp] = BK_IF_ELSE
+                bsp += 1
+                continue
+            }
+            let end_e = push_stmt(a, ST_BLOCK_END, 0, 0, 0, 0)
+            if end_e != 0 {
+                return end_e
+            }
+            continue
+        }
+        if k == TK_KW_LET {
+            a.pos += 1
+            if peek(t, a) != TK_IDENT {
+                return ERR_PARSE_SYNTAX
+            }
+            let p = a.pos
+            let nst = t.starts[p]
+            let nln = t.lens[p]
+            let nh = t.hashes[p]
+            a.pos = p + 1
+            if peek(t, a) == TK_COLON {
+                a.pos += 1
+                if peek(t, a) != TK_IDENT {
+                    return ERR_PARSE_SYNTAX
+                }
+                a.pos += 1
+            }
+            if peek(t, a) != TK_EQ {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            let er = parse_expr_iter(t, a)
+            if is_err_u32(er) {
+                return err_of(er)
+            }
+            let pe = push_stmt(a, ST_LET, nst, nln, nh, unwrap_u32(er))
+            if pe != 0 {
+                return pe
+            }
+            if peek(t, a) == TK_SEMI {
+                a.pos += 1
+            }
+            continue
+        }
+        if k == TK_KW_RETURN {
+            a.pos += 1
+            let er = parse_expr_iter(t, a)
+            if is_err_u32(er) {
+                return err_of(er)
+            }
+            let pe = push_stmt(a, ST_RETURN, 0, 0, 0, unwrap_u32(er))
+            if pe != 0 {
+                return pe
+            }
+            if peek(t, a) == TK_SEMI {
+                a.pos += 1
+            }
+            continue
+        }
+        if k == TK_KW_IF {
+            a.pos += 1
+            let cr = parse_expr_iter(t, a)
+            if is_err_u32(cr) {
+                return err_of(cr)
+            }
+            let pe = push_stmt(a, ST_IF_START, 0, 0, 0, unwrap_u32(cr))
+            if pe != 0 {
+                return pe
+            }
+            if peek(t, a) != TK_LBRACE {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            if bsp >= 16 {
+                return ERR_PARSE_CAP
+            }
+            bstk[bsp] = BK_IF_THEN
+            bsp += 1
+            continue
+        }
+        if k == TK_KW_WHILE {
+            a.pos += 1
+            let cr = parse_expr_iter(t, a)
+            if is_err_u32(cr) {
+                return err_of(cr)
+            }
+            let pe = push_stmt(a, ST_WHILE_START, 0, 0, 0, unwrap_u32(cr))
+            if pe != 0 {
+                return pe
+            }
+            if peek(t, a) != TK_LBRACE {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            if bsp >= 16 {
+                return ERR_PARSE_CAP
+            }
+            bstk[bsp] = BK_WHILE
+            bsp += 1
+            continue
+        }
+        if k == TK_IDENT && peek_at(t, a.pos + 1) == TK_EQ {
+            let p = a.pos
+            let nst = t.starts[p]
+            let nln = t.lens[p]
+            let nh = t.hashes[p]
+            a.pos = p + 2
+            let er = parse_expr_iter(t, a)
+            if is_err_u32(er) {
+                return err_of(er)
+            }
+            let pe = push_stmt(a, ST_ASSIGN, nst, nln, nh, unwrap_u32(er))
+            if pe != 0 {
+                return pe
+            }
+            if peek(t, a) == TK_SEMI {
+                a.pos += 1
+            }
+            continue
+        }
+        let er = parse_expr_iter(t, a)
+        if is_err_u32(er) {
+            return err_of(er)
+        }
+        let pe = push_stmt(a, ST_CALL, 0, 0, 0, unwrap_u32(er))
+        if pe != 0 {
+            return pe
+        }
+        if peek(t, a) == TK_SEMI {
+            a.pos += 1
+        }
+    }
+    0
+}
+
+pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
+    a.fn_count = 0
+    a.p_count = 0
+    a.st_count = 0
+    a.ex_count = 0
+    a.pos = 0
+    while peek(t, a) != TK_EOF {
+        if a.fn_count >= FN_CAP {
+            return ERR_PARSE_CAP
+        }
+        let fi = a.fn_count
+        let is_pub = false
+        if peek(t, a) == TK_KW_PUB {
+            is_pub = true
+            a.pos += 1
+        }
+        if peek(t, a) != TK_KW_FN {
+            return ERR_PARSE_SYNTAX
+        }
+        a.pos += 1
+        if peek(t, a) != TK_IDENT {
+            return ERR_PARSE_SYNTAX
+        }
+        let np = a.pos
+        a.fn_name_st[fi] = t.starts[np]
+        a.fn_name_ln[fi] = t.lens[np]
+        a.fn_name_h[fi] = t.hashes[np]
+        a.fn_is_pub[fi] = is_pub
+        a.pos = np + 1
+        if peek(t, a) != TK_LPAREN {
+            return ERR_PARSE_SYNTAX
+        }
+        a.pos += 1
+        let p_st = a.p_count
+        let p_cnt: U32 = 0
+        while peek(t, a) != TK_RPAREN && peek(t, a) != TK_EOF {
+            if peek(t, a) != TK_IDENT {
+                return ERR_PARSE_SYNTAX
+            }
+            if a.p_count >= PARAM_CAP {
+                return ERR_PARSE_CAP
+            }
+            let pp = a.pos
+            let pi = a.p_count
+            a.p_name_st[pi] = t.starts[pp]
+            a.p_name_ln[pi] = t.lens[pp]
+            a.p_name_h[pi] = t.hashes[pp]
+            a.p_count = pi + 1
+            p_cnt += 1
+            a.pos = pp + 1
+            if peek(t, a) != TK_COLON {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            if peek(t, a) != TK_IDENT {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            if peek(t, a) == TK_COMMA {
+                a.pos += 1
+            }
+        }
+        if peek(t, a) != TK_RPAREN {
+            return ERR_PARSE_SYNTAX
+        }
+        a.pos += 1
+        let has_ret = false
+        if peek(t, a) == TK_ARROW {
+            a.pos += 1
+            if peek(t, a) != TK_IDENT {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            has_ret = true
+        }
+        let has_eff = false
+        let eff_mask: U32 = 0
+        if peek(t, a) == TK_BANG {
+            has_eff = true
+            a.pos += 1
+            if peek(t, a) != TK_LBRACE {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+            while peek(t, a) != TK_RBRACE && peek(t, a) != TK_EOF {
+                if peek(t, a) != TK_IDENT {
+                    return ERR_PARSE_SYNTAX
+                }
+                let ep = a.pos
+                let bit = effect_bit_for_ident(t.lens[ep], t.hashes[ep])
+                if bit == 0 {
+                    return ERR_UNKNOWN_EFFECT
+                }
+                eff_mask = eff_mask | bit
+                a.pos = ep + 1
+                if peek(t, a) == TK_COMMA {
+                    a.pos += 1
+                }
+            }
+            if peek(t, a) != TK_RBRACE {
+                return ERR_PARSE_SYNTAX
+            }
+            a.pos += 1
+        }
+        let s_st = a.st_count
+        let be = parse_fn_body_iter(t, a)
+        if be != 0 {
+            return be
+        }
+        a.fn_has_ret[fi] = has_ret
+        a.fn_has_eff[fi] = has_eff
+        a.fn_eff_mask[fi] = eff_mask
+        a.fn_p_st[fi] = p_st
+        a.fn_p_cnt[fi] = p_cnt
+        a.fn_s_st[fi] = s_st
+        a.fn_s_cnt[fi] = a.st_count - s_st
+        a.fn_count = fi + 1
+    }
+    0
+}

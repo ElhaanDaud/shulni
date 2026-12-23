@@ -1,0 +1,372 @@
+pub struct SrcBuf {
+    bytes: [U8; 512],
+    len: U32,
+}
+
+pub struct TokBuf {
+    kinds: [U32; 128],
+    starts: [U32; 128],
+    lens: [U32; 128],
+    hashes: [U64; 128],
+    vals: [U64; 128],
+    count: U32,
+}
+
+pub const SRC_CAP: U32 = 512
+
+pub const TOK_CAP: U32 = 128
+
+pub const ERR_OK: U32 = 0
+
+pub const ERR_LEX_CHAR: U32 = 1
+
+pub const ERR_LEX_OVERFLOW: U32 = 2
+
+pub const ERR_FORBIDDEN_KW: U32 = 3
+
+pub const TK_EOF: U32 = 0
+
+pub const TK_IDENT: U32 = 1
+
+pub const TK_INT: U32 = 2
+
+pub const TK_KW_PUB: U32 = 3
+
+pub const TK_KW_FN: U32 = 4
+
+pub const TK_KW_LET: U32 = 5
+
+pub const TK_KW_RETURN: U32 = 6
+
+pub const TK_KW_IF: U32 = 7
+
+pub const TK_KW_ELSE: U32 = 8
+
+pub const TK_KW_WHILE: U32 = 9
+
+pub const TK_KW_TRUE: U32 = 10
+
+pub const TK_KW_FALSE: U32 = 11
+
+pub const TK_LPAREN: U32 = 12
+
+pub const TK_RPAREN: U32 = 13
+
+pub const TK_LBRACE: U32 = 14
+
+pub const TK_RBRACE: U32 = 15
+
+pub const TK_COMMA: U32 = 16
+
+pub const TK_COLON: U32 = 17
+
+pub const TK_SEMI: U32 = 18
+
+pub const TK_BANG: U32 = 19
+
+pub const TK_ARROW: U32 = 20
+
+pub const TK_EQ: U32 = 21
+
+pub const TK_EQEQ: U32 = 22
+
+pub const TK_NE: U32 = 23
+
+pub const TK_LT: U32 = 24
+
+pub const TK_LE: U32 = 25
+
+pub const TK_GT: U32 = 26
+
+pub const TK_GE: U32 = 27
+
+pub const TK_PLUS: U32 = 28
+
+pub const TK_MINUS: U32 = 29
+
+pub const TK_STAR: U32 = 30
+
+pub const TK_SLASH: U32 = 31
+
+pub const TK_PERCENT: U32 = 32
+
+pub const TK_ANDAND: U32 = 33
+
+pub const TK_OROR: U32 = 34
+
+pub fn src_new() -> SrcBuf ! {} {
+    SrcBuf { bytes: [0; 512], len: 0 }
+}
+
+pub fn src_push(s: &mut SrcBuf, b: U8) -> Unit ! {} {
+    if s.len < SRC_CAP {
+        let i = s.len
+        s.bytes[i] = b
+        s.len = i + 1
+    }
+}
+
+pub fn tok_buf_new() -> TokBuf ! {} {
+    TokBuf { kinds: [0; 128], starts: [0; 128], lens: [0; 128], hashes: [0; 128], vals: [0; 128], count: 0 }
+}
+
+pub fn m61_hash_step(acc: U64, byte: U64) -> U64 ! {} {
+    let safe = acc % 17601855032165602
+    (safe * 131 + byte) % 2305843009213693951
+}
+
+fn is_ws(b: U8) -> Bool {
+    b == 32 || b == 9 || b == 13 || b == 10
+}
+
+fn is_digit(b: U8) -> Bool {
+    b >= 48 && b <= 57
+}
+
+fn is_alpha(b: U8) -> Bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
+}
+
+fn is_alnum(b: U8) -> Bool {
+    is_alpha(b) || is_digit(b)
+}
+
+fn is_forbidden_kw(len: U32, h: U64) -> Bool {
+    if len == 5 && h == 28827113792 {
+        return true
+    }
+    if len == 5 && h == 28835693654 {
+        return true
+    }
+    if len == 6 && h == 4546455489022 {
+        return true
+    }
+    if len == 5 && h == 32320270200 {
+        return true
+    }
+    if len == 3 && h == 1732061 {
+        return true
+    }
+    if len == 5 && h == 35872287505 {
+        return true
+    }
+    if len == 4 && h == 233473551 {
+        return true
+    }
+    if len == 6 && h == 4466648413899 {
+        return true
+    }
+    false
+}
+
+fn match_bytes2(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8) -> Bool {
+    len == 2 && s.bytes[st] == c0 && s.bytes[st + 1] == c1
+}
+
+fn match_bytes3(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8) -> Bool {
+    len == 3 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2
+}
+
+fn match_bytes4(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8) -> Bool {
+    len == 4 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3
+}
+
+fn match_bytes5(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c4: U8) -> Bool {
+    len == 5 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4
+}
+
+fn match_bytes6(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c4: U8, c5: U8) -> Bool {
+    len == 6 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5
+}
+
+fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
+    if match_bytes2(s, st, len, 102, 110) {
+        return TK_KW_FN
+    }
+    if match_bytes2(s, st, len, 105, 102) {
+        return TK_KW_IF
+    }
+    if match_bytes3(s, st, len, 112, 117, 98) {
+        return TK_KW_PUB
+    }
+    if match_bytes3(s, st, len, 108, 101, 116) {
+        return TK_KW_LET
+    }
+    if match_bytes4(s, st, len, 101, 108, 115, 101) {
+        return TK_KW_ELSE
+    }
+    if match_bytes4(s, st, len, 116, 114, 117, 101) {
+        return TK_KW_TRUE
+    }
+    if match_bytes5(s, st, len, 119, 104, 105, 108, 101) {
+        return TK_KW_WHILE
+    }
+    if match_bytes5(s, st, len, 102, 97, 108, 115, 101) {
+        return TK_KW_FALSE
+    }
+    if match_bytes6(s, st, len, 114, 101, 116, 117, 114, 110) {
+        return TK_KW_RETURN
+    }
+    TK_IDENT
+}
+
+pub fn effect_bit_for_ident(len: U32, h: U64) -> U32 ! {} {
+    if len == 5 && h == 19387156721 {
+        return 1
+    }
+    if len == 8 && h == 44246267385639788 {
+        return 2
+    }
+    if len == 7 && h == 352998171009873 {
+        return 4
+    }
+    if len == 2 && h == 9674 {
+        return 8
+    }
+    if len == 6 && h == 3119861524577 {
+        return 16
+    }
+    if len == 7 && h == 408701877772283 {
+        return 32
+    }
+    if len == 4 && h == 190519433 {
+        return 64
+    }
+    if len == 5 && h == 24975926813 {
+        return 128
+    }
+    0
+}
+
+fn push_tok(t: &mut TokBuf, kind: U32, start: U32, len: U32, h: U64, val: U64) -> U32 {
+    if t.count >= TOK_CAP {
+        return ERR_LEX_OVERFLOW
+    }
+    let i = t.count
+    t.kinds[i] = kind
+    t.starts[i] = start
+    t.lens[i] = len
+    t.hashes[i] = h
+    t.vals[i] = val
+    t.count = i + 1
+    ERR_OK
+}
+
+pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
+    t.count = 0
+    let i: U32 = 0
+    while i < s.len {
+        let b0 = s.bytes[i]
+        let b1: U8 = 0
+        if i + 1 < s.len {
+            b1 = s.bytes[i + 1]
+        }
+        if is_ws(b0) {
+            i += 1
+            continue
+        }
+        if b0 == 47 && b1 == 47 {
+            while i < s.len && s.bytes[i] != 10 {
+                i += 1
+            }
+            continue
+        }
+        if is_alpha(b0) {
+            let st = i
+            let h: U64 = 0
+            while i < s.len && is_alnum(s.bytes[i]) {
+                h = m61_hash_step(h, s.bytes[i])
+                i += 1
+            }
+            let ln = i - st
+            if is_forbidden_kw(ln, h) {
+                return ERR_FORBIDDEN_KW
+            }
+            let k = classify_kw(s, st, ln)
+            let err = push_tok(t, k, st, ln, h, 0)
+            if err != ERR_OK {
+                return err
+            }
+            continue
+        }
+        if is_digit(b0) {
+            let st = i
+            let v: U64 = 0
+            while i < s.len && is_digit(s.bytes[i]) {
+                let d: U64 = s.bytes[i] - 48
+                v = v * 10 + d
+                i += 1
+            }
+            let err = push_tok(t, TK_INT, st, i - st, v, v)
+            if err != ERR_OK {
+                return err
+            }
+            continue
+        }
+        let kind: U32 = 0
+        let adv: U32 = 1
+        if b0 == 45 && b1 == 62 {
+            kind = TK_ARROW
+            adv = 2
+        } else {
+            if b0 == 61 && b1 == 61 {
+                kind = TK_EQEQ
+                adv = 2
+            } else {
+                if b0 == 33 && b1 == 61 {
+                    kind = TK_NE
+                    adv = 2
+                } else {
+                    if b0 == 60 && b1 == 61 {
+                        kind = TK_LE
+                        adv = 2
+                    } else {
+                        if b0 == 62 && b1 == 61 {
+                            kind = TK_GE
+                            adv = 2
+                        } else {
+                            if b0 == 38 && b1 == 38 {
+                                kind = TK_ANDAND
+                                adv = 2
+                            } else {
+                                if b0 == 124 && b1 == 124 {
+                                    kind = TK_OROR
+                                    adv = 2
+                                } else {
+                                    kind = match b0 {
+                                        40 => TK_LPAREN,
+                                        41 => TK_RPAREN,
+                                        123 => TK_LBRACE,
+                                        125 => TK_RBRACE,
+                                        44 => TK_COMMA,
+                                        58 => TK_COLON,
+                                        59 => TK_SEMI,
+                                        33 => TK_BANG,
+                                        61 => TK_EQ,
+                                        60 => TK_LT,
+                                        62 => TK_GT,
+                                        43 => TK_PLUS,
+                                        45 => TK_MINUS,
+                                        42 => TK_STAR,
+                                        47 => TK_SLASH,
+                                        37 => TK_PERCENT,
+                                        _ => 0,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if kind == 0 {
+            return ERR_LEX_CHAR
+        }
+        let err = push_tok(t, kind, i, adv, b0, 0)
+        if err != ERR_OK {
+            return err
+        }
+        i += adv
+    }
+    push_tok(t, TK_EOF, s.len, 0, 0, 0)
+}

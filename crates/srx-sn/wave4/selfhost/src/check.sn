@@ -1,0 +1,179 @@
+use parse::AstBuf
+use parse::EX_BIN
+use parse::EX_CALL
+use parse::EX_VAR
+use parse::ST_ASSIGN
+use parse::ST_BLOCK_END
+use parse::ST_CALL
+use parse::ST_ELSE
+use parse::ST_IF_START
+use parse::ST_LET
+use parse::ST_RETURN
+use parse::ST_WHILE_START
+
+pub const ERR_PUB_SEAM_INCOMPLETE: U32 = 20
+
+pub const ERR_UNDEF_VAR: U32 = 21
+
+pub const ERR_UNDEF_FN: U32 = 22
+
+pub const ERR_ARITY: U32 = 23
+
+pub const ERR_EFFECT_LEAK: U32 = 24
+
+pub const ERR_EFFECT_RECURSION: U32 = 25
+
+fn find_fn(a: &AstBuf, ln: U32, h: U64) -> U32 {
+    let i: U32 = 0
+    while i < a.fn_count {
+        if a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
+            return i
+        }
+        i += 1
+    }
+    255
+}
+
+fn var_defined(ln_arr: &[U32; 32], h_arr: &[U64; 32], cnt: U32, ln: U32, h: U64) -> Bool {
+    let i: U32 = 0
+    while i < cnt {
+        if ln_arr[i] == ln && h_arr[i] == h {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], vcnt: U32, reach: &mut [U32; 8]) -> U32 {
+    let stack: [U32; 64] = [0; 64]
+    let sp: U32 = 1
+    stack[0] = root
+    while sp > 0 {
+        sp -= 1
+        let idx = stack[sp]
+        let k = a.ex_kind[idx]
+        if k == EX_VAR {
+            if !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) {
+                return ERR_UNDEF_VAR
+            }
+        } else {
+            if k == EX_BIN {
+                if sp + 2 <= 64 {
+                    stack[sp] = a.ex_lhs[idx]
+                    stack[sp + 1] = a.ex_rhs[idx]
+                    sp += 2
+                }
+            } else {
+                if k == EX_CALL {
+                    let callee = find_fn(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+                    if callee == 255 {
+                        return ERR_UNDEF_FN
+                    }
+                    if a.fn_p_cnt[callee] != a.ex_argc[idx] {
+                        return ERR_ARITY
+                    }
+                    let c_eff = a.fn_eff_mask[callee]
+                    let f_eff = a.fn_eff_mask[fi]
+                    if c_eff & ~f_eff != 0 {
+                        return ERR_EFFECT_LEAK
+                    }
+                    let rbit: U32 = 1 << callee
+                    reach[fi] = reach[fi] | rbit
+                    let ac = a.ex_argc[idx]
+                    if ac >= 1 && sp < 64 {
+                        stack[sp] = a.ex_lhs[idx]
+                        sp += 1
+                    }
+                    if ac >= 2 && sp < 64 {
+                        stack[sp] = a.ex_rhs[idx]
+                        sp += 1
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn check_module(a: &AstBuf) -> U32 ! {} {
+    let reach: [U32; 8] = [0; 8]
+    let fi: U32 = 0
+    while fi < a.fn_count {
+        if a.fn_is_pub[fi] && (!a.fn_has_ret[fi] || !a.fn_has_eff[fi]) {
+            return ERR_PUB_SEAM_INCOMPLETE
+        }
+        let vln: [U32; 32] = [0; 32]
+        let vh: [U64; 32] = [0; 32]
+        let vcnt: U32 = 0
+        let pi: U32 = 0
+        while pi < a.fn_p_cnt[fi] {
+            let gp = a.fn_p_st[fi] + pi
+            if vcnt < 32 {
+                vln[vcnt] = a.p_name_ln[gp]
+                vh[vcnt] = a.p_name_h[gp]
+                vcnt += 1
+            }
+            pi += 1
+        }
+        let si: U32 = 0
+        while si < a.fn_s_cnt[fi] {
+            let gs = a.fn_s_st[fi] + si
+            let sk = a.st_kind[gs]
+            if sk == ST_LET {
+                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, vcnt, &mut reach)
+                if err != 0 {
+                    return err
+                }
+                if vcnt < 32 {
+                    vln[vcnt] = a.st_name_ln[gs]
+                    vh[vcnt] = a.st_name_h[gs]
+                    vcnt += 1
+                }
+            } else {
+                if sk == ST_ASSIGN {
+                    if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
+                        return ERR_UNDEF_VAR
+                    }
+                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, vcnt, &mut reach)
+                    if err != 0 {
+                        return err
+                    }
+                } else {
+                    if sk == ST_RETURN || sk == ST_IF_START || sk == ST_WHILE_START || sk == ST_CALL {
+                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, vcnt, &mut reach)
+                        if err != 0 {
+                            return err
+                        }
+                    } else {
+                        if sk == ST_ELSE || sk == ST_BLOCK_END {
+                        }
+                    }
+                }
+            }
+            si += 1
+        }
+        fi += 1
+    }
+    let k: U32 = 0
+    while k < a.fn_count {
+        let i: U32 = 0
+        while i < a.fn_count {
+            let kb: U32 = 1 << k
+            if reach[i] & kb != 0 {
+                reach[i] = reach[i] | reach[k]
+            }
+            i += 1
+        }
+        k += 1
+    }
+    let ci: U32 = 0
+    while ci < a.fn_count {
+        let self_bit: U32 = 1 << ci
+        if reach[ci] & self_bit != 0 && a.fn_eff_mask[ci] != 0 {
+            return ERR_EFFECT_RECURSION
+        }
+        ci += 1
+    }
+    0
+}

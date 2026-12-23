@@ -1,0 +1,202 @@
+pub use check::ERR_ARITY
+pub use check::ERR_EFFECT_LEAK
+pub use check::ERR_EFFECT_RECURSION
+pub use check::ERR_PUB_SEAM_INCOMPLETE
+pub use check::ERR_UNDEF_FN
+pub use check::ERR_UNDEF_VAR
+pub use check::check_module
+pub use emit::ERR_EMIT_OVERFLOW
+pub use emit::OUT_CAP
+pub use emit::OutBuf
+pub use emit::emit_c11_buf
+pub use emit::out_digest_m61
+pub use emit::out_new
+pub use lex::ERR_FORBIDDEN_KW
+pub use lex::ERR_LEX_CHAR
+pub use lex::ERR_LEX_OVERFLOW
+pub use lex::ERR_OK
+pub use lex::SRC_CAP
+pub use lex::SrcBuf
+pub use lex::TOK_CAP
+pub use lex::TokBuf
+pub use lex::lex_all
+pub use lex::src_new
+pub use lex::src_push
+pub use lex::tok_buf_new
+pub use parse::AstBuf
+pub use parse::ERR_PARSE_CAP
+pub use parse::ERR_PARSE_SYNTAX
+pub use parse::ERR_UNKNOWN_EFFECT
+pub use parse::ast_new
+pub use parse::parse_module
+
+pub fn stage2_compile(src: &SrcBuf, toks: &mut TokBuf, ast: &mut AstBuf, out: &mut OutBuf) -> U32 ! {} {
+    let le = lex_all(src, toks)
+    if le != 0 {
+        return le
+    }
+    let pe = parse_module(toks, ast)
+    if pe != 0 {
+        return pe
+    }
+    let ce = check_module(ast)
+    if ce != 0 {
+        return ce
+    }
+    emit_c11_buf(src, ast, out)
+}
+
+fn push_add2(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 56] = [112, 117, 98, 32, 102, 110, 32, 97, 100, 100, 50, 40, 97, 58, 32, 85, 54, 52, 44, 32, 98, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 97, 32, 43, 32, 98, 32, 125]
+    let i: U32 = 0
+    while i < 56 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_sum_to(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 106] = [112, 117, 98, 32, 102, 110, 32, 115, 117, 109, 95, 116, 111, 40, 110, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 115, 32, 61, 32, 48, 59, 32, 108, 101, 116, 32, 105, 32, 61, 32, 49, 59, 32, 119, 104, 105, 108, 101, 32, 105, 32, 60, 61, 32, 110, 32, 123, 32, 115, 32, 61, 32, 115, 32, 43, 32, 105, 59, 32, 105, 32, 61, 32, 105, 32, 43, 32, 49, 32, 125, 32, 114, 101, 116, 117, 114, 110, 32, 115, 32, 125]
+    let i: U32 = 0
+    while i < 106 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_helper_run(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 132] = [102, 110, 32, 100, 98, 108, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 42, 32, 50, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 114, 117, 110, 40, 97, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 105, 102, 32, 97, 32, 62, 32, 53, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 100, 98, 108, 40, 97, 41, 32, 43, 32, 49, 32, 125, 32, 101, 108, 115, 101, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 100, 98, 108, 40, 97, 41, 32, 125, 32, 125]
+    let i: U32 = 0
+    while i < 132 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_eff_leak(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 83] = [102, 110, 32, 105, 111, 95, 111, 112, 40, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 32, 73, 111, 32, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 49, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 40, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 105, 111, 95, 111, 112, 40, 41, 32, 125]
+    let i: U32 = 0
+    while i < 83 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_eff_rec(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 79] = [112, 117, 98, 32, 102, 110, 32, 114, 101, 99, 40, 110, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 32, 73, 111, 32, 125, 32, 123, 32, 105, 102, 32, 110, 32, 61, 61, 32, 48, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 48, 32, 125, 32, 114, 101, 116, 117, 114, 110, 32, 114, 101, 99, 40, 110, 32, 45, 32, 49, 41, 32, 125]
+    let i: U32 = 0
+    while i < 79 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_pub_seam(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 36] = [112, 117, 98, 32, 102, 110, 32, 102, 40, 97, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 97, 32, 125]
+    let i: U32 = 0
+    while i < 36 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_forbidden(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 41] = [112, 117, 98, 32, 102, 110, 32, 102, 40, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 97, 115, 121, 110, 99, 32, 114, 101, 116, 117, 114, 110, 32, 48, 32, 125]
+    let i: U32 = 0
+    while i < 41 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
+    s.len = 0
+    if id == 1 {
+        push_add2(s)
+    } else {
+        if id == 2 {
+            push_sum_to(s)
+        } else {
+            if id == 3 {
+                push_helper_run(s)
+            } else {
+                if id == 4 {
+                    push_err_eff_leak(s)
+                } else {
+                    if id == 5 {
+                        push_err_eff_rec(s)
+                    } else {
+                        if id == 6 {
+                            push_err_pub_seam(s)
+                        } else {
+                            if id == 7 {
+                                push_err_forbidden(s)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn stage2_sample_compile_code(id: U32) -> U32 ! {} {
+    let src = src_new()
+    let toks = tok_buf_new()
+    let ast = ast_new()
+    let out = out_new()
+    stage2_load_sample(id, &mut src)
+    stage2_compile(&src, &mut toks, &mut ast, &mut out)
+}
+
+pub fn stage2_sample_out_len(id: U32) -> U32 ! {} {
+    let src = src_new()
+    let toks = tok_buf_new()
+    let ast = ast_new()
+    let out = out_new()
+    stage2_load_sample(id, &mut src)
+    if stage2_compile(&src, &mut toks, &mut ast, &mut out) != 0 {
+        return 0
+    }
+    out.len
+}
+
+pub fn stage2_sample_out_digest(id: U32) -> U64 ! {} {
+    let src = src_new()
+    let toks = tok_buf_new()
+    let ast = ast_new()
+    let out = out_new()
+    stage2_load_sample(id, &mut src)
+    if stage2_compile(&src, &mut toks, &mut ast, &mut out) != 0 {
+        return 0
+    }
+    out_digest_m61(&out)
+}
+
+pub fn selfhost_parity_suite() -> U32 ! {} {
+    if stage2_sample_compile_code(1) != ERR_OK {
+        return 1
+    }
+    if stage2_sample_out_len(1) == 0 {
+        return 2
+    }
+    if stage2_sample_compile_code(2) != ERR_OK {
+        return 3
+    }
+    if stage2_sample_compile_code(3) != ERR_OK {
+        return 4
+    }
+    if stage2_sample_compile_code(4) != ERR_EFFECT_LEAK {
+        return 5
+    }
+    if stage2_sample_compile_code(5) != ERR_EFFECT_RECURSION {
+        return 6
+    }
+    if stage2_sample_compile_code(6) != ERR_PUB_SEAM_INCOMPLETE {
+        return 7
+    }
+    if stage2_sample_compile_code(7) != ERR_FORBIDDEN_KW {
+        return 8
+    }
+    0
+}

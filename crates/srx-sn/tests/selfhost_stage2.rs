@@ -1,0 +1,378 @@
+//! Real pure-Shulni Stage 2 self-hosting compiler pipeline verification (`SN-DEF-008` progress).
+//!
+//! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
+//! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
+//! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
+//! across all 7 samples (3 valid programs + 4 static errors), and compiles & executes the
+//! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "srx-sn-selfhost-{label}-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn detect_c11_cc() -> Option<(String, bool)> {
+    if let Ok(explicit) = std::env::var("SRX_SN_CC")
+        && !explicit.trim().is_empty()
+    {
+        let bin = explicit.trim().to_owned();
+        let lower = bin.to_ascii_lowercase();
+        return Some((bin, lower == "cl" || lower.ends_with("cl.exe")));
+    }
+    if cfg!(target_env = "msvc") && Command::new("cl").output().is_ok() {
+        return Some(("cl".to_owned(), true));
+    }
+    for cand in ["clang", "gcc", "cc"] {
+        if Command::new(cand).arg("--version").output().is_ok() {
+            return Some((cand.to_owned(), false));
+        }
+    }
+    None
+}
+
+fn compile_c11(
+    cc: &str,
+    is_msvc: bool,
+    dir: &std::path::Path,
+    abi_dir: &std::path::Path,
+    sources: &[&str],
+    out_bin: &std::path::Path,
+    ubsan: bool,
+) -> Result<(), String> {
+    let mut cmd = Command::new(cc);
+    cmd.current_dir(dir);
+    if is_msvc {
+        cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
+            .arg(format!("/I{}", abi_dir.display()));
+        for s in sources {
+            cmd.arg(s);
+        }
+        cmd.arg(format!("/Fe:{}", out_bin.display()));
+    } else {
+        cmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ]);
+        if ubsan {
+            cmd.arg("-fsanitize=undefined");
+        }
+        cmd.arg("-I").arg(abi_dir);
+        for s in sources {
+            cmd.arg(s);
+        }
+        cmd.arg("-o").arg(out_bin);
+    }
+    let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "C11 compile failed ({}):\n{}\n{}",
+            sources.join(", "),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let pkg_dir = manifest_dir.join("wave4/selfhost");
+    let src_dir = pkg_dir.join("src");
+
+    // 1. Canonical formatting idempotence across all 5 .sn files.
+    let mut sn_count = 0usize;
+    for entry in fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sn") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| format!("read {path:?}: {e}"))?;
+        let ast = srx_sn::frontend::parse_module(&path.display().to_string(), &raw)
+            .map_err(|e| format!("parse {path:?}: {e:?}"))?;
+        let formatted = srx_sn::frontend::format_module(&ast);
+        assert_eq!(raw, formatted, "non-canonical formatting in {path:?}");
+        sn_count += 1;
+    }
+    assert_eq!(sn_count, 5, "expected lex, parse, check, emit, and lib.sn");
+
+    // 2. McuStaticVault (G5): zero Alloc, zero recursion, < 256 KiB SRAM, valid SHA-256 sn.lock.
+    let manifest_path = pkg_dir.join("sn.toml");
+    let (loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
+        &manifest_path,
+        srx_sn::ir::TargetProfile::McuStaticVault,
+    )
+    .map_err(|e| format!("check stage2_core mcu: {e:?}"))?;
+    for f in &ir_mod.functions {
+        assert!(
+            !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
+            "stage2_core::{} unexpectedly requires Alloc",
+            f.name
+        );
+    }
+    let total_struct_bytes = ir_mod.structs.iter().map(|s| s.size).sum::<usize>();
+    let max_frame_bytes = ir_mod
+        .functions
+        .iter()
+        .map(|f| f.frame_layout.frame_bytes)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        total_struct_bytes.saturating_add(max_frame_bytes) < 256 * 1024,
+        "stage2_core exceeds 256 KiB SRAM budget: structs={total_struct_bytes} frame={max_frame_bytes}"
+    );
+    let lock_text =
+        fs::read_to_string(pkg_dir.join("sn.lock")).map_err(|e| format!("read sn.lock: {e}"))?;
+    srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+
+    let dir = temp_dir("stage2");
+    let mut c11_digests: Vec<(u32, u32, u64)> = Vec::new();
+
+    // 3. Backend Tier 1: compile stage2_core, run parity suite, dump & compile emitted ISO C11.
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let out_dir = dir.join("c11");
+        let abi_dir = out_dir.join("abi");
+        let c11_art = srx_sn::c11::emit_c11(&ir_mod, "stage2_core")
+            .map_err(|e| format!("emit_c11 stage2_core: {e:?}"))?;
+        srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "stage2_core")?;
+
+        let driver = out_dir.join("driver.c");
+        let driver_src = r#"
+#include "stage2_core.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int dump_sample(uint32_t id, const char *path) {
+    srx_lex__SrcBuf_t *src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));
+    srx_lex__TokBuf_t *toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));
+    srx_parse__AstBuf_t *ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));
+    srx_emit__OutBuf_t *out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));
+    FILE *fp = NULL;
+    uint32_t rc = 0u;
+    if (!src || !toks || !ast || !out) {
+        free(src); free(toks); free(ast); free(out);
+        return 1;
+    }
+    sn_stage2_load_sample(id, src);
+    rc = sn_stage2_compile(src, toks, ast, out);
+    if (rc != 0u) {
+        fprintf(stderr, "sample %u compile failed: %u\n", id, rc);
+        free(src); free(toks); free(ast); free(out);
+        return 2;
+    }
+    fp = fopen(path, "wb");
+    if (!fp) {
+        free(src); free(toks); free(ast); free(out);
+        return 3;
+    }
+    if (fwrite(out->bytes.data, 1u, (size_t)out->len, fp) != (size_t)out->len) {
+        fclose(fp);
+        free(src); free(toks); free(ast); free(out);
+        return 4;
+    }
+    fclose(fp);
+    free(src); free(toks); free(ast); free(out);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    uint32_t suite = sn_selfhost_parity_suite();
+    if (suite != 0u) {
+        fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
+        return 10;
+    }
+    if (argc == 4) {
+        if (dump_sample(1u, argv[1]) != 0) return 11;
+        if (dump_sample(2u, argv[2]) != 0) return 12;
+        if (dump_sample(3u, argv[3]) != 0) return 13;
+    }
+    for (uint32_t id = 1u; id <= 7u; id += 1u) {
+        uint32_t code = sn_stage2_sample_compile_code(id);
+        uint32_t len = sn_stage2_sample_out_len(id);
+        uint64_t dig = sn_stage2_sample_out_digest(id);
+        printf("%u,%u,%llu\n", code, len, (unsigned long long)dig);
+    }
+    return 0;
+}
+"#;
+        fs::write(&driver, driver_src).map_err(|e| e.to_string())?;
+        let bin = out_dir.join(if is_msvc { "stage2.exe" } else { "stage2" });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &abi_dir,
+            &["stage2_core.c", "driver.c"],
+            &bin,
+            true,
+        )?;
+
+        let s1 = out_dir.join("emitted_add2.c");
+        let s2 = out_dir.join("emitted_sum_to.c");
+        let s3 = out_dir.join("emitted_run.c");
+        let run = Command::new(&bin)
+            .arg(&s1)
+            .arg(&s2)
+            .arg(&s3)
+            .output()
+            .map_err(|e| format!("run stage2 c11: {e}"))?;
+        assert!(
+            run.status.success(),
+            "stage2 C11 failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        for line in stdout.lines() {
+            let mut parts = line.split(',');
+            let code = parts
+                .next()
+                .ok_or("missing code")?
+                .parse::<u32>()
+                .map_err(|e| e.to_string())?;
+            let len = parts
+                .next()
+                .ok_or("missing len")?
+                .parse::<u32>()
+                .map_err(|e| e.to_string())?;
+            let dig = parts
+                .next()
+                .ok_or("missing digest")?
+                .parse::<u64>()
+                .map_err(|e| e.to_string())?;
+            c11_digests.push((code, len, dig));
+        }
+        assert_eq!(c11_digests.len(), 7);
+
+        // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
+        let check_dir = dir.join("emitted_check");
+        fs::create_dir_all(&check_dir).map_err(|e| e.to_string())?;
+        let harness = check_dir.join("harness.c");
+        let emitted_s1 = fs::read_to_string(&s1).map_err(|e| e.to_string())?;
+        let emitted_s2 = fs::read_to_string(&s2).map_err(|e| e.to_string())?;
+        let emitted_s3 = fs::read_to_string(&s3).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s1.contains("sn_add2")
+                && emitted_s2.contains("sn_sum_to")
+                && emitted_s3.contains("sn_dbl"),
+            "missing expected emitted C11 functions"
+        );
+        fs::write(check_dir.join("s1.c"), &emitted_s1).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s2.c"), &emitted_s2).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s3.c"), &emitted_s3).map_err(|e| e.to_string())?;
+        fs::write(
+            &harness,
+            r#"
+#include <stdint.h>
+uint64_t sn_add2(uint64_t a, uint64_t b);
+uint64_t sn_sum_to(uint64_t n);
+uint64_t sn_run(uint64_t a);
+int main(void) {
+    if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
+    if (sn_sum_to(100ULL) != 5050ULL) return 2;
+    if (sn_run(3ULL) != 6ULL) return 3;
+    if (sn_run(7ULL) != 15ULL) return 4;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let check_bin = check_dir.join(if is_msvc { "exec.exe" } else { "exec" });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &check_dir,
+            &check_dir,
+            &["s1.c", "s2.c", "s3.c", "harness.c"],
+            &check_bin,
+            true,
+        )?;
+        let exec = Command::new(&check_bin)
+            .output()
+            .map_err(|e| format!("run emitted c11: {e}"))?;
+        assert!(
+            exec.status.success(),
+            "emitted C11 execution failed ({:?}): {}",
+            exec.status.code(),
+            String::from_utf8_lossy(&exec.stderr)
+        );
+    }
+
+    // 4. Backend Tier 2: wasm32 / WASI 0.3 parity & exact (code, len, m61_digest) match vs Tier 1.
+    let wasm_art = srx_sn::wasm::emit_wasm(&ir_mod, "stage2_core")
+        .map_err(|e| format!("emit_wasm stage2_core: {e:?}"))?;
+    assert!(wasm_art.wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_art.wasm_bytes.len() <= 256 * 1024,
+        "stage2_core.wasm exceeded 256 KiB budget: {} B",
+        wasm_art.wasm_bytes.len()
+    );
+
+    if Command::new("node").arg("--version").output().is_ok() {
+        let wasm_path = dir.join("stage2_core.wasm");
+        fs::write(&wasm_path, &wasm_art.wasm_bytes).map_err(|e| e.to_string())?;
+        let wasm_json_path = wasm_path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let js = format!(
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=7;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+        );
+        let out = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| format!("spawn node: {e}"))?;
+        assert!(
+            out.status.success(),
+            "WASM stage2_core failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if !c11_digests.is_empty() {
+            let mut wasm_digests: Vec<(u32, u32, u64)> = Vec::new();
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.split(',');
+                let code = parts
+                    .next()
+                    .ok_or("missing wasm code")?
+                    .parse::<u32>()
+                    .map_err(|e| e.to_string())?;
+                let len = parts
+                    .next()
+                    .ok_or("missing wasm len")?
+                    .parse::<u32>()
+                    .map_err(|e| e.to_string())?;
+                let dig = parts
+                    .next()
+                    .ok_or("missing wasm digest")?
+                    .parse::<u64>()
+                    .map_err(|e| e.to_string())?;
+                wasm_digests.push((code, len, dig));
+            }
+            assert_eq!(
+                wasm_digests, c11_digests,
+                "Stage 2a (C11) vs Stage 2b (WASM) emitted C11 parity mismatch"
+            );
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

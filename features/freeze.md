@@ -42,7 +42,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-FF-028` | `Backend Tier 2` `wasm32`/`WASI 0.3` emitter (`sn-emit-wasm`, `G10`) | `v0.3.0` | Implemented (`t-v03-wasm-backend`) |
 | `SN-FF-029` | Coarse-grained `FoundationBridge` codegen & host dispatch seams | `v0.3.0` | Implemented (`crates/sn-bridge`) |
 | `SN-FF-030` | Host `Sharbh` ADE core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`) | `v0.3.0` | In Progress (`stdlib/sharbh-core` 7 ADE kernels incl. `srx-kit` live) |
-| `SN-FF-031` | Full `Stage 2a == Stage 2b` self-host (`G8`), `sn-lsp`, DWARF v5 | `v0.4.0` | In Progress (`sn-lsp` live; `Stage 2a==2b` deferred in `SN-DEF-008`) |
+| `SN-FF-031` | Full `Stage 2a == Stage 2b` self-host (`G8`), `sn-lsp`, DWARF v5 | `v0.4.0` | In Progress (`sn-lsp` and pure-`.sn` `wave4/selfhost` pipeline live; full `Stage 2a==2b` deferred in `SN-DEF-008`) |
 | `SN-FF-032` | Public `v1.0.0` freeze, `SHA-256` registry, `72 h` soak, SBOM/attestation | `v1.0.0` | Planned |
 
 ## 2. Refused Anti-Features (`SN-AF-001` to `SN-AF-012`)
