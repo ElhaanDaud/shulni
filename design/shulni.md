@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 * **`Backend Tier 1` (`sn-emit-core`, `v0.1`–`v0.4`):** Strict ISO C11 (`-std=c11 -pedantic-errors -Werror -ffp-contract=off`; MSVC `/std:c11 /W4 /WX /permissive- /fp:strict /Brepro`) serving Desktop, `512 MiB` ARM SBC, and `RP2350` MCU (`<= 256 KiB` static SRAM).
-* **`Backend Tier 2` (`sn-emit-wasm`, Shulni `v0.3.0`):** Direct `wasm32`/`WASI 0.3` emitter serving `Prangri v0.3.0` (`pg-web`, `<= 2.0 MiB` gzip) and `Sharbh v0.4.0` (`srx-wasm`). Verified by `10,000` differential fuzz programs against `Backend Tier 1` (`G10`).
+* **`Backend Tier 2` (`sn-emit-wasm`, Shulni `v0.3.0`):** Direct `wasm32`/`WASI 0.3` emitter serving `Prangri v0.3.0` (`pn-web`, `<= 2.0 MiB` gzip) and `Sharbh v0.4.0` (`srx-wasm`). Verified by `10,000` differential fuzz programs against `Backend Tier 1` (`G10`).
 * **`Backend Tier 3` (post-`v0.4`, `OQ-5`):** Optional direct `ARM64`, `x86-64`, `Thumb-2`, and `RV32IMAC` code generators evaluated strictly after `Stage 2a == Stage 2b` (`G8`).
 
 **Terminology rule:** `Stage 1` (Rust bootstrap compiler), `Stage 2a`, and `Stage 2b` (self-hosted `.sn` compiler) refer strictly to bootstrap self-hosting (`G8`), never to the backend ladder.
@@ -39,16 +39,16 @@ Shulni permanently rejects tracing GC, implicit RC, and explicit `'a` lifetime s
 | :--- | :--- | :--- | :--- |
 | **1. Arenas** | Values, `FrameArena`, `PaneEpochArena`, `CallerArena` | Reset in O(1) at frame or epoch boundary. Optional bounded `! {Alloc}` pool on hosts; zero heap on `RP2350`. | Transient text runs, layout passes, parser buffers, CLI formatting. |
 | **2. Second-Class Borrows** | `&T` / `&mut T` function parameters | Non-storable: cannot enter struct fields, closures, or return values. Zero `'a` annotations required. | Read/mutate helpers, slices, iterators, visitor callbacks. |
-| **3. Generational Handles** | `Handle<T>` inside `SlabPool<SLOTS>` | ABA-safe `(index, generation)` `u64` keys with explicit `Draining` quarantine (`G12`). | `pg-layout` `SignalGraph` observers, `srxd` sessions, `srx-editor` views, `SecretLease`. |
+| **3. Generational Handles** | `Handle<T>` inside `SlabPool<SLOTS>` | ABA-safe `(index, generation)` `u64` keys with explicit `Draining` quarantine (`G12`). | `pn-layout` `SignalGraph` observers, `srxd` sessions, `srx-editor` views, `SecretLease`. |
 
 ## 3. Hosting `Prangri` (All `10` Runtime Crates)
 
-`SharbhDev/prangri` currently contains **`10` runtime `pg-*` crates** (`pg-core`, `pg-diff`, `pg-layout`, `pg-platform`, `pg-render`, `pg-sbc`, `pg-seam`, `pg-shell`, `pg-web`, `pg-widgets`) plus excluded `pg-site`. Shulni hosts them across `v0.2.0`–`v0.3.0`:
+`SharbhDev/prangri` currently contains **`10` runtime `pn-*` crates** (`pn-core`, `pn-diff`, `pn-layout`, `pn-platform`, `pn-render`, `pn-sbc`, `pn-seam`, `pn-shell`, `pn-web`, `pn-widgets`) plus excluded `pn-site`. Shulni hosts them across `v0.2.0`–`v0.3.0`:
 
-* **`pg-seam` & `pg-core`:** Expose `StranglerSeam` (`ViewModel` / `UiIntent`), `SrxDisplayList`, overlays, TV focus grid, and `AccessKit` descriptors via queued command buffers (`0` recursive UI reentrancy across effect boundaries, `G11`).
-* **`pg-layout` & `pg-diff`:** Map reactive `SignalGraph` nodes onto Stratum 3 `Handle<T>` slots with cycle breakers and `FrameArena` layout sweeps (`0` leaked observers across `50` morphs, `G6`).
-* **`pg-sbc`, `pg-render`, `pg-widgets`, `pg-platform`, `pg-shell`:** Compile via `Backend Tier 1` C11 with quantized `RGB565` / `DRM_FORMAT_C8` LUTs (`G13`, `<= 32 MiB` idle `VmRSS`, `0 Hz` dormant, `G14`) and clipboard quarantine.
-* **`pg-web`:** Compiles via `Backend Tier 2` (`sn-emit-wasm`) into `<= 2.0 MiB` gzip with zero `wgpu` link, DOM IME/ARIA bridge, and `WebGPU`-to-`Canvas2D` failover.
+* **`pn-seam` & `pn-core`:** Expose `StranglerSeam` (`ViewModel` / `UiIntent`), `SrxDisplayList`, overlays, TV focus grid, and `AccessKit` descriptors via queued command buffers (`0` recursive UI reentrancy across effect boundaries, `G11`).
+* **`pn-layout` & `pn-diff`:** Map reactive `SignalGraph` nodes onto Stratum 3 `Handle<T>` slots with cycle breakers and `FrameArena` layout sweeps (`0` leaked observers across `50` morphs, `G6`).
+* **`pn-sbc`, `pn-render`, `pn-widgets`, `pn-platform`, `pn-shell`:** Compile via `Backend Tier 1` C11 with quantized `RGB565` / `DRM_FORMAT_C8` LUTs (`G13`, `<= 32 MiB` idle `VmRSS`, `0 Hz` dormant, `G14`) and clipboard quarantine.
+* **`pn-web`:** Compiles via `Backend Tier 2` (`sn-emit-wasm`) into `<= 2.0 MiB` gzip with zero `wgpu` link, DOM IME/ARIA bridge, and `WebGPU`-to-`Canvas2D` failover.
 
 ## 4. Hosting `Sharbh` Core & Coarse `FoundationBridge` Seams
 

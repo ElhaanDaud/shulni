@@ -28,7 +28,7 @@ flowchart LR
 
 ### Phase 1 — Trinity Dogfooding (`v0.2.0`–`v0.3.0`)
 * **Objective:** Prove Shulni can build real software, not toy Fibonacci demos.
-* **Artifacts:** All `10` `Prangri` GUI crates (`srx-sbc`, Desktop, `pg-web` `<= 2.0 MiB` gzip) and `Sharbh` ADE core (`srx-lint`, `srxd`, `srx-pty`, `srx-editor`, `srx-agent`).
+* **Artifacts:** All `10` `Prangri` GUI crates (`srx-sbc`, Desktop, `pn-web` `<= 2.0 MiB` gzip) and `Sharbh` ADE core (`srx-lint`, `srxd`, `srx-pty`, `srx-editor`, `srx-agent`).
 * **Story:** Every bug discovered in `Prangri` or `Sharbh` hardens the compiler before external adopters arrive.
 
 ### Phase 2 — C11 Leaf Drop-In Wedge (`v0.3.0`–`v0.4.0`)

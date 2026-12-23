@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Specs Index](./README.md) | [SN-P10 Seams](../principles/seams.md) | [ADR-0005](../adr/0005-trinity-authority.md)
 
-This document specifies the C-ABI contract connecting Shulni (`srx-sn`), `Prangri` (`pg-*`), `Sharbh` (`srx-*`), and external C/Rust drop-in consumers.
+This document specifies the C-ABI contract connecting Shulni (`srx-sn`), `Prangri` (`pn-*`), `Sharbh` (`srx-*`), and external C/Rust drop-in consumers.
 
 ## 1. `ModuleSeam` Header Contract (`G16`)
 

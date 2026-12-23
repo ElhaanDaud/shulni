@@ -12,5 +12,5 @@ This directory stores sequential Architecture Decision Records named `NNNN-<slug
 | [ADR-0001](./0001-stage1-c11.md) | Stage 1 Strict ISO C11 Backend | **Accepted** | `crates/srx-sn`, `sn-emit-core`, `SN-INV-01`, Waves 0–4 |
 | [ADR-0002](./0002-memory-model.md) | Three-Stratum Zero-Lifetime Memory Model | **Accepted** | Arenas, non-storable borrows, `Handle<T>` (`SlabPool`) |
 | [ADR-0003](./0003-effects-dispatch.md) | Single-Shot Algebraic Effects and Static/Capability Dispatch | **Accepted** | `! { ... }` rows, `BlockFfiPools`, `G11`/`G12` dispatch |
-| [ADR-0004](./0004-wasm-backend.md) | Backend Tier 2 (`wasm32`/`WASI 0.3`) and `OQ-5` Native Evaluation | **Accepted** | `Backend Tier 1/2/3`, `pg-web`, `srx-wasm`, `G10` |
+| [ADR-0004](./0004-wasm-backend.md) | Backend Tier 2 (`wasm32`/`WASI 0.3`) and `OQ-5` Native Evaluation | **Accepted** | `Backend Tier 1/2/3`, `pn-web`, `srx-wasm`, `G10` |
 | [ADR-0005](./0005-trinity-authority.md) | Trinity Repository Authority and Dual-Gate Governance | **Accepted** | `shulni`/`sharbh`/`prangri` split, `plan/`, `sn-xtask` |

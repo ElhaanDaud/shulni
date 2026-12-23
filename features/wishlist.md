@@ -15,7 +15,7 @@ This document separates candidate enhancements (`v0.2.0`–`v1.0.0`) from anti-f
 | `SN-W-01` | Bounded parametric generics without boxed dynamic dispatch | `Prangri` collections and `srx-editor` ropes | `v0.2.0` |
 | `SN-W-02` | Multi-file module namespaces and `sn.toml` declarative manifests | Hosting `10` `Prangri` crates cleanly | `v0.2.0` |
 | `SN-W-03` | `sn-lsp` incremental server backed by `edit-CAS` sidecars | Sub-`100 ms` editor diagnostics and hover types | `v0.2.0`–`v0.4.0` |
-| `SN-W-04` | `Backend Tier 2` (`wasm32` / `WASI 0.3`) Component Model WIT emitter | `pg-web` and sandboxed `Sharbh` plugins | `v0.3.0` |
+| `SN-W-04` | `Backend Tier 2` (`wasm32` / `WASI 0.3`) Component Model WIT emitter | `pn-web` and sandboxed `Sharbh` plugins | `v0.3.0` |
 | `SN-W-05` | Optional async SMT verification (`cvc5` / `Z3`) outside `Tier 0` | High-assurance protocol and parser proofs | `v0.4.0`+ |
 | `SN-W-06` | `Backend Tier 3` native codegen evaluation (`OQ-5`) | Compile-time speed beyond host C11 | Post-`v0.4.0` |
 

@@ -15,7 +15,7 @@ Every cross-language boundary exposes a tracked `<crate>/abi/<crate>.h` `ModuleS
 ## 2. Mechanism and Current Bindings
 
 * **`Backend Tier 1` (v0.1–v0.4):** Strict ISO C11 (`sn-emit-core`) targeting Desktop, `512 MiB` SBC, and `RP2350` MCU.
-* **`Backend Tier 2` (Shulni `v0.3.0`):** First-class `wasm32`/`WASI 0.3` emitter (`sn-emit-wasm`) serving `Prangri v0.3.0` (`pg-web`) and `Sharbh v0.4.0` (`srx-wasm`).
+* **`Backend Tier 2` (Shulni `v0.3.0`):** First-class `wasm32`/`WASI 0.3` emitter (`sn-emit-wasm`) serving `Prangri v0.3.0` (`pn-web`) and `Sharbh v0.4.0` (`srx-wasm`).
 * **`Backend Tier 3` (post-`v0.4`, `OQ-5`):** Optional direct native emitters (`ARM64`, `x86-64`, `Thumb-2`, `RV32IMAC`) evaluated against permanent ISO C11.
 * `FoundationBridge` batches calls (`BufferHandle`, `PolicyBatch`, `StreamFrame`) instead of crossing C-ABI per byte or per character.
 

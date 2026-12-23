@@ -16,7 +16,7 @@ Shulni eliminates both tracing garbage collection and explicit `'a` lifetime ann
 
 1. **Stratum 1 — Values and Lexical/Caller Arenas:** Transient data allocates into `FrameArena`, `PaneEpochArena`, or a caller-provided arena (`crates/sn-base/src/slice.rs`).
 2. **Stratum 2 — Non-Storable Second-Class Borrows:** Functions may accept `&T` or `&mut T` parameters that never escape the call frame, never enter struct fields, and never appear in return types.
-3. **Stratum 3 — Generational Slot Handles (`Handle<T>` / `SlabPool`):** Long-lived cyclic graphs (`pg-layout` `SignalGraph`, `srxd` sessions, `srx-editor` views) store ABA-safe `(index, generation)` handles inside fixed slabs (`crates/sn-base/src/lease.rs`).
+3. **Stratum 3 — Generational Slot Handles (`Handle<T>` / `SlabPool`):** Long-lived cyclic graphs (`pn-layout` `SignalGraph`, `srxd` sessions, `srx-editor` views) store ABA-safe `(index, generation)` handles inside fixed slabs (`crates/sn-base/src/lease.rs`).
 
 ## 3. Enforcement Gates
 

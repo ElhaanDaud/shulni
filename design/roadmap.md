@@ -11,7 +11,7 @@ This roadmap separates **Shulni language SemVer releases** (`v0.1.0` to `v1.0.0`
 ```mermaid
 flowchart LR
     V00["v0.0.1 (Canon + POD Scaffold)"] --> V01["v0.1.0 (Real Types, Yield, G0-G2/G5/G9/G15)"]
-    V01 --> V02["v0.2.0 (Modules, Generics, 3-Stratum, 10 pg-* Crates)"]
+    V01 --> V02["v0.2.0 (Modules, Generics, 3-Stratum, 10 pn-* Crates)"]
     V02 --> V03["v0.3.0 (Backend Tier 2 WASI 0.3, FoundationBridge, Sharbh Core)"]
     V03 --> V04["v0.4.0 (Full Stage 2a==2b, sn-lsp, DWARF v5, OQ-5)"]
     V04 --> V10["v1.0.0 (Public GA Freeze, Registry, Fuzz, Soak, GTM)"]
@@ -38,8 +38,8 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | :--- | :--- | :--- | :--- | :--- |
 | **`v0.0.1`** | Canon & Scaffold | `srx-sn` POD bootstrap, `sn-base`/`sn-sys` Rust crates, `sn-xtask`, `sn-site`, 12 principles, 15 dossiers, GTM/SWOT. | All CI jobs green; `docs/plan/agents/gates/site check` exit `0`. | `G1`, `G9`, `G15`, `G16` (harnesses) |
 | **`v0.1.0`** | Bootstrap Parity | Sync `guide.rs` EBNF; real `Result<T, E>`, `Option<T>`, tagged enums, fixed arrays; real multi-block `Yield` hoisting; run physical `G0`, `G2`, `G5`, `G14`. | Zero erased enums/arrays; zero UBSan/ASan/MSan/TSan hits; `G2` 3-arm CI report published. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
-| **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pg-*` crates. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `44` theme/`CVD` LUT parity. | `G4`, `G6`, `G13`, `G14`, `G16` |
-| **`v0.3.0`** | `Sharbh` Core & `WASI 0.3` | `Backend Tier 2` (`sn-emit-wasm` for `pg-web` & `srx-wasm`); coarse `FoundationBridge` codegen; host dispatch seams; migrate `srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`. | `>= 10,000` `Tier 1` vs `Tier 2` fuzz parity; `<= 2.0 MiB` gzip `pg-web`; `10,000` reactor cancels clean; `60 d` `srx-lint` canary. | `G3`, `G7`, `G10`, `G12`, `G16`, `G17.1`–`G17.7` |
+| **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pn-*` crates. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `44` theme/`CVD` LUT parity. | `G4`, `G6`, `G13`, `G14`, `G16` |
+| **`v0.3.0`** | `Sharbh` Core & `WASI 0.3` | `Backend Tier 2` (`sn-emit-wasm` for `pn-web` & `srx-wasm`); coarse `FoundationBridge` codegen; host dispatch seams; migrate `srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`. | `>= 10,000` `Tier 1` vs `Tier 2` fuzz parity; `<= 2.0 MiB` gzip `pn-web`; `10,000` reactor cancels clean; `60 d` `srx-lint` canary. | `G3`, `G7`, `G10`, `G12`, `G16`, `G17.1`–`G17.7` |
 | **`v0.4.0`** | Self-Host, LSP & `OQ-5` | Full `srx-sn` rewritten in `.sn`; incremental `sn-lsp`; DWARF v5 source-map debug; evaluate `Backend Tier 3` native emitters (`OQ-5`). | `SHA-256(Stage 2a) == SHA-256(Stage 2b)` on 3 OSes; pre-`G8` external audit complete. | `G8`, `G11` |
 | **`v1.0.0`** | Public GA Freeze | Freeze `.sn` `1.0` grammar, IR, ABI; public package registry + `SHA-256` lockfile; GTM public launch kit (`SKILL.md`, interactive drills). | `72 h` soak; `10M` fuzz runs; CycloneDX `1.6` SBOM + `sigstore`/`DSSE` signed releases. | All `G0`–`G17` |
 
@@ -47,4 +47,4 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 
 1. Keep `.srx/gates.yaml` frozen at exactly `18` primary + `7` PQC sub-gates (`sn-site` validates this exact count).
 2. Track every compiler task inside `plan/tasks/*.md` with `ext.milestone` and `ext.satisfies_gates`.
-3. Note timing difference explicitly: **Shulni `v0.3.0`** delivers `Backend Tier 2` (`sn-emit-wasm`) ahead of **Sharbh `v0.4.0`** (`srx-wasm`) so `Prangri v0.3.0` (`pg-web`) consumes it first.
+3. Note timing difference explicitly: **Shulni `v0.3.0`** delivers `Backend Tier 2` (`sn-emit-wasm`) ahead of **Sharbh `v0.4.0`** (`srx-wasm`) so `Prangri v0.3.0` (`pn-web`) consumes it first.

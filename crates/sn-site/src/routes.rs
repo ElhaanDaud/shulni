@@ -218,7 +218,7 @@ fn page_shell(
 <div class=\"footer-col\"><h4>Sharbh Trinity</h4><ul>\
 <li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (sr)</a></li>\
 <li><a href=\"https://shulni.sharbh.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
-<li><a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">Prangri (pg)</a></li>\
+<li><a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">Prangri (pn)</a></li>\
 <li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Machine Specs</h4><ul>\
@@ -622,7 +622,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>4 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, and LATTICE: TRISHULA.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
-<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>4 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, and SEAM: FAILOVER.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>4 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, and SEAM: FAILOVER.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/</span></a>\n\
 </div>\n\
 </section>\n\
 </div>\n"
@@ -769,7 +769,7 @@ fn render_home(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> 
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY</div><h2>Three Repositories, Clear Boundaries</h2></div><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div>\n\
 <div class=\"grid grid-3\">\
 <a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">Local-first pure-Rust runtime, PTY multiplexer, OS sandbox, and Cedar policy gate.</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
-<a class=\"card-link\" href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">GUI TOOLKIT &middot; pg</div><h3>Prangri</h3><p class=\"muted\">Pure-Rust display IR, software compositor, hostile-input quarantine, and 512 MiB SBC framebuffer engine.</p></div><span class=\"card-foot\">prangri.sharbh.dev {}</span></a>\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">GUI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">Pure-Rust display IR, software compositor, hostile-input quarantine, and 512 MiB SBC framebuffer engine.</p></div><span class=\"card-foot\">prangri.sharbh.dev {}</span></a>\
 <div class=\"card card--active\"><div><div class=\"eyebrow\">COMPILER &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">Zero-dependency pure-Rust bootstrap compiler and strict ISO C11 systems language.</p></div><span class=\"card-foot\">shulni.sharbh.dev</span></div>\
 </div>\n\
 </section>\n\
@@ -1324,7 +1324,7 @@ fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>4 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, and LATTICE: TRISHULA.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
-<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>4 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, and SEAM: FAILOVER.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>4 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, and SEAM: FAILOVER.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/</span></a>\n\
 </div>\n\
 </section>\n",
     );

@@ -8,7 +8,7 @@
 
 ## 1. Overview and Long-Term Thesis
 
-**Shulni (`sn` / `.sn`)** is a Trinity-first systems and AI-native programming language (`MIT`, pure-Rust bootstrap compiler `srx-sn`). Across `v0.1.0` to `v0.4.0`, Shulni evolves strictly to host **all `10` `Prangri` runtime crates** (`pg-core`, `pg-diff`, `pg-layout`, `pg-platform`, `pg-render`, `pg-sbc`, `pg-seam`, `pg-shell`, `pg-web`, `pg-widgets`) and the **`Sharbh` app/ADE core** (`srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`) while keeping audited `Foundation` crates (`rustls`, `rusqlite`, `cedar-policy`, `tree-sitter`, `ropey`, `loro`, `alacritty_terminal`, `iroh`) behind coarse-grained `FoundationBridge` FFI seams (`SRX_ABI_VERSION`). At `v1.0.0`, Shulni freezes its grammar, IR, ABI, and package tooling for public adoption.
+**Shulni (`sn` / `.sn`)** is a Trinity-first systems and AI-native programming language (`MIT`, pure-Rust bootstrap compiler `srx-sn`). Across `v0.1.0` to `v0.4.0`, Shulni evolves strictly to host **all `10` `Prangri` runtime crates** (`pn-core`, `pn-diff`, `pn-layout`, `pn-platform`, `pn-render`, `pn-sbc`, `pn-seam`, `pn-shell`, `pn-web`, `pn-widgets`) and the **`Sharbh` app/ADE core** (`srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`) while keeping audited `Foundation` crates (`rustls`, `rusqlite`, `cedar-policy`, `tree-sitter`, `ropey`, `loro`, `alacritty_terminal`, `iroh`) behind coarse-grained `FoundationBridge` FFI seams (`SRX_ABI_VERSION`). At `v1.0.0`, Shulni freezes its grammar, IR, ABI, and package tooling for public adoption.
 
 ## 2. Honest `MultiPL-E` Counter-Strategy
 

@@ -10,7 +10,7 @@ This document defines five end-to-end journeys for human developers and local co
 
 ## 1. Prangri GUI Widget Author
 
-A `Prangri` contributor writes a widget layout or diff renderer in `.sn` targeting all `10` runtime crates (`pg-core` through `pg-widgets`).
+A `Prangri` contributor writes a widget layout or diff renderer in `.sn` targeting all `10` runtime crates (`pn-core` through `pn-widgets`).
 
 ```mermaid
 flowchart LR

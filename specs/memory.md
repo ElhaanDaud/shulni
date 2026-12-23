@@ -25,7 +25,7 @@ This specification defines memory safety rules for Shulni without garbage collec
 
 ## 3. Stratum 3 — Generational Slot Handles (`Handle<T>` / `SlabPool`)
 
-* Long-lived cyclic graphs (`pg-layout` `SignalGraph`, `srxd` sessions, `srx-editor` views) store `Handle<T>` values backed by `SlabPool<SLOTS>`.
+* Long-lived cyclic graphs (`pn-layout` `SignalGraph`, `srxd` sessions, `srx-editor` views) store `Handle<T>` values backed by `SlabPool<SLOTS>`.
 * `Handle<T>` packs `(index: u32, generation: u32)` into `u64` (ABA-safe).
 * Lookups return `Option<&T>` / `Option<&mut T>` (returning `None` on stale generation, never UB).
 * Canceled in-flight I/O leases enter bounded `Draining` quarantine until terminal `CQE`, `kqueue`, or `CancelIoEx`; full quarantine returns `Err(SlabExhausted)`.

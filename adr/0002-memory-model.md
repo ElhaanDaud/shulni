@@ -9,7 +9,7 @@
 
 ## Context
 
-Hosting cyclic GUI trees (`pg-layout` `SignalGraph`) and long-lived daemon graphs (`srxd`, `srx-editor`) without tracing GC or explicit `'a` lifetimes requires a complete aliasing and reclamation contract. Lexical arenas alone handle transient frame data only.
+Hosting cyclic GUI trees (`pn-layout` `SignalGraph`) and long-lived daemon graphs (`srxd`, `srx-editor`) without tracing GC or explicit `'a` lifetimes requires a complete aliasing and reclamation contract. Lexical arenas alone handle transient frame data only.
 
 ## Decision
 

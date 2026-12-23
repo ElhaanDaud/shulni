@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Architecture](../design/shulni.md) | [ABI Spec](../specs/abi.md) | [WASM Spec](../specs/wasm.md) | [ADR Index](../adr/README.md)
 
-This guide defines the architectural seams connecting **Shulni (`sn`)**, **Prangri (`pg`)**, **Sharbh (`srx`)**, and audited Rust `Foundation` crates.
+This guide defines the architectural seams connecting **Shulni (`sn`)**, **Prangri (`pn`)**, **Sharbh (`srx`)**, and audited Rust `Foundation` crates.
 
 ## 1. Trinity Hosting Boundaries
 

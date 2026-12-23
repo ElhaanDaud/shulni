@@ -38,7 +38,7 @@
 
 > **In one line:** One clean-room, pure-Rust compiler that turns explicit-effect `.sn` modules into strict ISO C11 for `512 MiB` SBCs, `520 KiB` SRAM MCUs, and local `7B`–`14B` coding agents.
 
-**Shulni (`sn` / `.sn`)** forms the **Right Wing (*Dakshinacara*)** of the **Sharbh Trinity**, paired with [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`) and [**Prangri**](https://prangri.sharbh.dev/) (`pg`). Zero `setjmp`/`longjmp`, zero GNU extensions, zero hidden runtime reflection.
+**Shulni (`sn` / `.sn`)** forms the **Right Wing (*Dakshinacara*)** of the **Sharbh Trinity**, paired with [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`) and [**Prangri**](https://prangri.sharbh.dev/) (`pn`). Zero `setjmp`/`longjmp`, zero GNU extensions, zero hidden runtime reflection.
 
 * **Predictable memory and effects:** Lexical arenas replace explicit lifetime graphs; public functions declare exact `! { ... }` effect rows.
 * **Strict ISO C11 lowering (`sn-emit-core`):** Emits portable C11 (`-std=c11 -pedantic-errors -Werror`), tracked `abi/*.h` headers, and deterministic source maps across GCC, Clang, and MSVC.
@@ -200,7 +200,7 @@ Shulni uses a dual-gate roadmap: [design/roadmap.md](./design/roadmap.md) and [p
 | :--- | :--- | :--- |
 | **`v0.0.1` / Wave 0** | Standalone canon, `srx-sn` POD bootstrap, `blood` and `RP2350` probes, `G2` harness, `sn-xtask`, `sn-site`. | `G1`, `G9`, `G15`, `G16` |
 | **`v0.1.0` / Wave 0** | `guide.rs` EBNF sync, real tagged enums/arrays, multi-block `Yield` hoisting, physical `G0`/`G2`/`G5`/`G14` runs. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
-| **`v0.2.0` / Wave 2** | `sn.toml` modules, monomorphized generics, 3-Stratum borrows/`Handle<T>`, `.sn`-native stdlib, all `10` `Prangri` `pg-*` crates. | `G4`, `G6`, `G13`, `G14`, `G16` |
+| **`v0.2.0` / Wave 2** | `sn.toml` modules, monomorphized generics, 3-Stratum borrows/`Handle<T>`, `.sn`-native stdlib, all `10` `Prangri` `pn-*` crates. | `G4`, `G6`, `G13`, `G14`, `G16` |
 | **`v0.3.0` / Waves 1–3** | `Backend Tier 2` (`sn-emit-wasm` for `WASI 0.3`), `FoundationBridge`, Sharbh core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`). | `G3`, `G7`, `G10`, `G12`, `G16`, `G17` |
 | **`v0.4.0` / Wave 4** | Full self-hosted `srx-sn` (`Stage 2a == Stage 2b`), incremental `sn-lsp`, DWARF v5, `OQ-5` `Backend Tier 3` evaluation. | `G8`, `G11` |
 | **`v1.0.0`** | Public GA freeze, `SHA-256` package registry, `72 h` soak, `10M` fuzz runs, SBOM/attestations, GTM launch. | All `G0`–`G17` |
@@ -249,7 +249,7 @@ In classical Indian iconography, **Shulini** (*Ugra-Shulini*) wields the trident
   <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing emerald-green winged Shulni on the viewer-left, marbled emerald-sapphire Sharbh at the center apex, and cosmic sapphire-blue winged Prangri on the viewer-right" width="100%" />
 </p>
 
-Explore the full Trinity: [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, center ADE kernel), [**Shulni**](https://shulni.sharbh.dev/) (`sn` / `.sn`, Right Wing language), and [**Prangri**](https://prangri.sharbh.dev/) (`pg`, Left Wing GPU GUI toolkit).
+Explore the full Trinity: [**Sharbh**](https://sharbh.dev/) (`sr` / `srx`, center ADE kernel), [**Shulni**](https://shulni.sharbh.dev/) (`sn` / `.sn`, Right Wing language), and [**Prangri**](https://prangri.sharbh.dev/) (`pn`, Left Wing GPU GUI toolkit).
 
 ---
 
