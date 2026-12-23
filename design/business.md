@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Proposed (Pre-Revenue)
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [Landscape](./landscape.md) | [Governance](../GOVERNANCE.md) | [Trademarks](../TRADEMARKS.md) | [Sharbh Business Model](https://github.com/SharbhDev/sharbh/blob/main/design/business.md)
+* **References:** [Vision](./vision.md) | [Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [GTM Strategy](./gtm.md) | [Landscape](./landscape.md) | [Governance](../GOVERNANCE.md) | [Trademarks](../TRADEMARKS.md) | [Sharbh Business Model](https://github.com/SharbhDev/sharbh/blob/main/design/business.md) | [ADR-0020](https://github.com/SharbhDev/sharbh/blob/main/adr/0020-commercial.md)
 
 > [!NOTE]
 > All revenue, pricing, margin, and deal-count figures in this document represent a **Target Model — Pre-Revenue Hypothesis**. Shulni claims zero revenue, zero customers, and zero paid SLAs during pre-`v0.1.0` work.
@@ -51,7 +51,7 @@ flowchart LR
     CI --> Bin
 ```
 
-* **Zero entitlement code:** Do not add license checks, account gates, or telemetry into `srx-sn`, `sn-lsp`, `sn-sys`, or `sn-base`.
+* **Zero entitlement code:** Do not add license checks, account gates, or telemetry into `srx-sn`, `sn-lsp`, `sn-sys`, or `sn-base`. CI enforces this boundary automatically via `cargo xtask gates check` (`check_zero_entitlement_boundary`, mirroring [Sharbh ADR-0020](https://github.com/SharbhDev/sharbh/blob/main/adr/0020-commercial.md)).
 * **First-party patent grant:** Restrict commercial MSA patent grants and IP indemnity strictly to Sharbh first-party code inside `SharbhDev/sharbh-enterprise`.
 * **Upstream contribution rule:** Funded board-support or target improvements merge upstream under `Apache-2.0`.
 
