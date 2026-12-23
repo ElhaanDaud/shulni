@@ -67,6 +67,7 @@ pub enum TokKindCode {
     TokCaretEq,
     TokShlEq,
     TokShrEq,
+    TokDotDot,
 }
 
 pub fn lex_is_ws_inline(b: U8) -> Bool ! {} {
@@ -79,6 +80,30 @@ pub fn lex_is_newline(b: U8) -> Bool ! {} {
 
 pub fn lex_is_digit(b: U8) -> Bool ! {} {
     b >= 48 && b <= 57
+}
+
+pub fn lex_is_hex_digit(b: U8) -> Bool ! {} {
+    b >= 48 && b <= 57 || b >= 65 && b <= 70 || b >= 97 && b <= 102
+}
+
+pub fn lex_is_radix_prefix(b: U8) -> Bool ! {} {
+    b == 120 || b == 88 || b == 98 || b == 66 || b == 111 || b == 79
+}
+
+pub fn lex_is_radix_digit(b: U8, radix: U8) -> Bool ! {} {
+    if radix == 16 {
+        lex_is_hex_digit(b)
+    } else {
+        if radix == 8 {
+            b >= 48 && b <= 55
+        } else {
+            if radix == 2 {
+                b == 48 || b == 49
+            } else {
+                lex_is_digit(b)
+            }
+        }
+    }
 }
 
 pub fn lex_is_ident_start(b: U8) -> Bool ! {} {
@@ -224,7 +249,11 @@ pub fn lex_punct_step(b0: U8, b1: U8) -> LexStepPod ! {} {
                                                                         if b0 == 94 && b1 == 61 {
                                                                             LexStepPod { kind: TokCaretEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
                                                                         } else {
-                                                                            lex_punct_one(b0)
+                                                                            if b0 == 46 && b1 == 46 {
+                                                                                LexStepPod { kind: TokDotDot, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                                            } else {
+                                                                                lex_punct_one(b0)
+                                                                            }
                                                                         }
                                                                     }
                                                                 }

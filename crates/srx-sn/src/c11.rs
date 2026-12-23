@@ -1000,6 +1000,51 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.scopes.pop();
                     self.writeln(indent, "}");
                 }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                    ..
+                } => {
+                    let (start_expr, start_ty) = self.lower_expr(start, indent);
+                    let (end_expr, end_ty) = self.lower_expr(end, indent);
+                    let is_signed = is_signed_int_ty(&start_ty) || is_signed_int_ty(&end_ty);
+                    let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                    let start_c =
+                        coerce_value(&start_expr, &start_ty, &loop_ty, &self.mod_ctx.structs);
+                    let end_c = coerce_value(&end_expr, &end_ty, &loop_ty, &self.mod_ctx.structs);
+                    let end_tmp = self.fresh_tmp();
+                    let idx_var = self.fresh_local(var);
+                    self.writeln(indent, "{");
+                    if is_signed {
+                        self.writeln(indent + 1, &format!("int64_t {end_tmp} = {end_c};"));
+                        self.writeln(
+                            indent + 1,
+                            &format!(
+                                "for (int64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} = sn_u64_to_i64(sn_wrap_add_u64((uint64_t){idx_var}, 1ull))) {{"
+                            ),
+                        );
+                    } else {
+                        self.writeln(indent + 1, &format!("uint64_t {end_tmp} = {end_c};"));
+                        self.writeln(
+                            indent + 1,
+                            &format!(
+                                "for (uint64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} += 1ull) {{"
+                            ),
+                        );
+                    }
+                    self.writeln(indent + 2, &format!("(void){idx_var};"));
+                    let mut loop_scope = BTreeMap::new();
+                    loop_scope.insert(var.clone(), (idx_var, loop_ty));
+                    self.scopes.push(loop_scope);
+                    self.loop_depth += 1;
+                    let _ = self.lower_block_value(body, indent + 2, false);
+                    self.loop_depth -= 1;
+                    self.scopes.pop();
+                    self.writeln(indent + 1, "}");
+                    self.writeln(indent, "}");
+                }
                 Stmt::Return { value, .. } => {
                     if matches!(self.ret_ty, IrTy::Unit) {
                         if let Some(e) = value {

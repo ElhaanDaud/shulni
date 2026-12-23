@@ -593,6 +593,65 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &mut errs,
                     );
                 }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                    span,
+                } => {
+                    check_expr(
+                        start,
+                        &module.file,
+                        &f.name,
+                        &secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                    check_expr(
+                        end,
+                        &module.file,
+                        &f.name,
+                        &secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                    if expr_is_secret(start, &secrets) || expr_is_secret(end, &secrets) {
+                        errs.push(make_diag(
+                            "SN_INV_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            "For-range bounds cannot use Secret<T> (SN-INV-01).".to_owned(),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
+                    let mut loop_secrets = secrets.clone();
+                    loop_secrets.remove(var);
+                    check_nested_stmts(
+                        body,
+                        &module.file,
+                        &f.name,
+                        &mut loop_secrets,
+                        active_locks,
+                        &extern_effects,
+                        &declared_map,
+                        &mut inferred,
+                        &mut callees,
+                        &mut subframe_unions,
+                        &mut errs,
+                    );
+                }
                 Stmt::Return { value, .. } => {
                     if let Some(e) = value {
                         check_expr(
@@ -876,6 +935,65 @@ fn check_nested_stmts(
                     errs,
                 );
                 let mut loop_secrets = secrets.clone();
+                check_nested_stmts(
+                    body,
+                    file,
+                    fn_name,
+                    &mut loop_secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                span,
+            } => {
+                check_expr(
+                    start,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                check_expr(
+                    end,
+                    file,
+                    fn_name,
+                    secrets,
+                    active_locks,
+                    extern_effects,
+                    declared_map,
+                    inferred,
+                    callees,
+                    subframe_unions,
+                    errs,
+                );
+                if expr_is_secret(start, secrets) || expr_is_secret(end, secrets) {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *span,
+                        fn_name,
+                        "For-range bounds cannot use Secret<T> (SN-INV-01).".to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+                let mut loop_secrets = secrets.clone();
+                loop_secrets.remove(var);
                 check_nested_stmts(
                     body,
                     file,

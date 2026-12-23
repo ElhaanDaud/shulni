@@ -1462,7 +1462,12 @@ pub fn all_ops(a: U64, b: U64) -> U64 ! {} {
     x ^= 5
     x <<= 2
     x >>= 1
-    x
+    let mask = 0xFF_00 | 0b1010_0101 | 0o755
+    let big = 1_000_000
+    for i in 0x0..0x10 {
+        x += i
+    }
+    x + mask + big
 }
 ";
     fs::write(&ops_fixture, ops_src).map_err(|e| format!("write all_ops.sn: {e}"))?;
@@ -1488,6 +1493,24 @@ pub fn all_ops(a: U64, b: U64) -> U64 ! {} {
         s2_ops_count, rust_ops_count,
         "token_count mismatch on all_ops.sn"
     );
+
+    for (name, bad_radix) in [
+        ("bad_hex.sn", "pub fn f() -> U64 ! {} { 0x1G }\n"),
+        ("bad_bin.sn", "pub fn f() -> U64 ! {} { 0b2 }\n"),
+        ("bad_empty_hex.sn", "pub fn f() -> U64 ! {} { 0x }\n"),
+    ] {
+        let p = dir.join(name);
+        fs::write(&p, bad_radix).map_err(|e| format!("write {name}: {e}"))?;
+        let out = Command::new(&s2a_bin)
+            .arg("--lex")
+            .arg(&p)
+            .output()
+            .map_err(|e| format!("stage2a --lex {name}: {e}"))?;
+        assert!(
+            !out.status.success(),
+            "stage2a accepted invalid radix literal in {name}"
+        );
+    }
 
     // Bootstrap Stage 2a -> 2b -> 2c and assert bit-identical C, H, and object outputs.
     let emit_b = Command::new(&s2a_bin)
@@ -2860,5 +2883,186 @@ int main(void) {
         run.status.code(),
         String::from_utf8_lossy(&run.stderr)
     );
+    Ok(())
+}
+
+#[test]
+fn radix_literals_and_for_range_loops_execute_under_ubsan() -> Result<(), String> {
+    let raw_src = "\
+const LIMIT: U64 = 0x10
+
+pub fn radix_sum() -> U64 ! {} {
+    let a = 0xFF_00
+    let b = 0X1a_2B
+    let c = 0b1010_0101
+    let d = 0o755
+    let e = 1_000_000
+    a + b + c + d + e
+}
+
+pub fn range_flow() -> U64 ! {} {
+    let acc = 0
+    for i in 0..LIMIT {
+        if i == 2 {
+            continue
+        }
+        if i == 6 {
+            break
+        }
+        acc += i
+    }
+    acc
+}
+
+pub fn range_early_return(target: U64) -> U64 ! {} {
+    for i in 0..10 {
+        if i == target {
+            return i * 3
+        }
+    }
+    99
+}
+
+pub fn nested_range(rows: U64, cols: U64) -> U64 ! {} {
+    let acc = 0
+    for r in 0..rows {
+        for c in 0..cols {
+            acc += r * 10 + c
+        }
+    }
+    acc
+}
+
+pub fn signed_range() -> I64 ! {} {
+    let acc: I64 = 0
+    for i in -3..4 {
+        acc += i
+    }
+    acc
+}
+
+pub fn wildcard_and_empty() -> U64 ! {} {
+    let count = 0
+    for _ in 0..5 {
+        count += 1
+    }
+    for j in 5..5 {
+        count += j + 100
+    }
+    for k in 8..3 {
+        count += k + 200
+    }
+    count
+}
+
+pub fn end_eval_once() -> U64 ! {} {
+    let n = 4
+    let ticks = 0
+    for i in 0..n {
+        n += 10
+        ticks += i
+    }
+    ticks
+}
+";
+
+    let ast1 = parse_module("radix_for.sn", raw_src).map_err(|e| format!("parse1: {e:?}"))?;
+    let formatted = format_module(&ast1);
+    let ast2 = parse_module("radix_for.sn", &formatted).map_err(|e| format!("parse2: {e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+    assert!(
+        formatted.contains("for i in 0..LIMIT {"),
+        "unexpected formatted for-range:\n{formatted}"
+    );
+
+    let driver_c = r#"
+#include "radix_for_exec.h"
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void) {
+    uint64_t expected_radix = 0xFF00ull + 0x1A2Bull + 0xA5ull + 0755ull + 1000000ull;
+    if (sn_radix_sum() != expected_radix) {
+        fprintf(stderr, "radix_sum\n"); return 1;
+    }
+    if (sn_range_flow() != (0u + 1u + 3u + 4u + 5u)) {
+        fprintf(stderr, "range_flow\n"); return 2;
+    }
+    if (sn_range_early_return(4u) != 12u || sn_range_early_return(20u) != 99u) {
+        fprintf(stderr, "range_early_return\n"); return 3;
+    }
+    if (sn_nested_range(3u, 2u) != (0u + 1u + 10u + 11u + 20u + 21u)) {
+        fprintf(stderr, "nested_range\n"); return 4;
+    }
+    if (sn_signed_range() != 0) {
+        fprintf(stderr, "signed_range\n"); return 5;
+    }
+    if (sn_wildcard_and_empty() != 5u) {
+        fprintf(stderr, "wildcard_and_empty\n"); return 6;
+    }
+    if (sn_end_eval_once() != 6u) {
+        fprintf(stderr, "end_eval_once\n"); return 7;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("radix_for_exec", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "radix_for_exec failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    for (label, bad_src, expected_code) in [
+        (
+            "empty_hex",
+            "pub fn f() -> U64 ! {} { 0x }\n",
+            "LEX_INT_LITERAL",
+        ),
+        (
+            "under_hex",
+            "pub fn f() -> U64 ! {} { 0x_ }\n",
+            "LEX_INT_LITERAL",
+        ),
+        (
+            "bad_hex_dig",
+            "pub fn f() -> U64 ! {} { 0x1G }\n",
+            "LEX_INT_LITERAL",
+        ),
+        (
+            "bad_bin_dig",
+            "pub fn f() -> U64 ! {} { 0b2 }\n",
+            "LEX_INT_LITERAL",
+        ),
+        (
+            "bad_oct_dig",
+            "pub fn f() -> U64 ! {} { 0o8 }\n",
+            "LEX_INT_LITERAL",
+        ),
+        (
+            "overflow_hex",
+            "pub fn f() -> U64 ! {} { 0x8000_0000_0000_0000 }\n",
+            "LEX_INT_RANGE",
+        ),
+        (
+            "secret_end",
+            "pub fn f(k: Secret<U64>) -> Unit ! {} {\n    for i in 0..k {\n        let _x = i\n    }\n}\n",
+            "SN_INV_01",
+        ),
+        (
+            "secret_start",
+            "pub fn f(k: Secret<U64>) -> Unit ! {} {\n    for i in k..10 {\n        let _x = i\n    }\n}\n",
+            "SN_INV_01",
+        ),
+    ] {
+        let Err(errs) = check_source(label, bad_src) else {
+            return Err(format!("expected {expected_code} error on {label}"));
+        };
+        assert!(
+            errs.iter().any(|d| d.code == expected_code),
+            "missing {expected_code} on {label}: {errs:?}"
+        );
+    }
     Ok(())
 }

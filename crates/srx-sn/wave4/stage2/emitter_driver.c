@@ -341,10 +341,10 @@ static uint32_t ty_kind_from_name(const char *name, size_t len, const char **c_n
     if (len == 3u && memcmp(name, "U16", 3u) == 0) { *c_name_out = "uint16_t"; return SRX_SNTYPEKIND_TYU16; }
     if (len == 3u && memcmp(name, "U32", 3u) == 0) { *c_name_out = "uint32_t"; return SRX_SNTYPEKIND_TYU32; }
     if (len == 3u && memcmp(name, "U64", 3u) == 0) { *c_name_out = "uint64_t"; return SRX_SNTYPEKIND_TYU64; }
-    if (len == 2u && memcmp(name, "I8", 2u) == 0) { *c_name_out = "uint8_t"; return SRX_SNTYPEKIND_TYI8; }
-    if (len == 3u && memcmp(name, "I16", 3u) == 0) { *c_name_out = "uint16_t"; return SRX_SNTYPEKIND_TYI16; }
-    if (len == 3u && memcmp(name, "I32", 3u) == 0) { *c_name_out = "uint32_t"; return SRX_SNTYPEKIND_TYI32; }
-    if (len == 3u && memcmp(name, "I64", 3u) == 0) { *c_name_out = "uint64_t"; return SRX_SNTYPEKIND_TYI64; }
+    if (len == 2u && memcmp(name, "I8", 2u) == 0) { *c_name_out = "int8_t"; return SRX_SNTYPEKIND_TYI8; }
+    if (len == 3u && memcmp(name, "I16", 3u) == 0) { *c_name_out = "int16_t"; return SRX_SNTYPEKIND_TYI16; }
+    if (len == 3u && memcmp(name, "I32", 3u) == 0) { *c_name_out = "int32_t"; return SRX_SNTYPEKIND_TYI32; }
+    if (len == 3u && memcmp(name, "I64", 3u) == 0) { *c_name_out = "int64_t"; return SRX_SNTYPEKIND_TYI64; }
     if (len == 3u && memcmp(name, "F32", 3u) == 0) { *c_name_out = "float"; return SRX_SNTYPEKIND_TYF32; }
     if (len == 3u && memcmp(name, "F64", 3u) == 0) { *c_name_out = "double"; return SRX_SNTYPEKIND_TYF64; }
     if (len == 3u && memcmp(name, "Str", 3u) == 0) { *c_name_out = "srx_slice_t"; return SRX_SNTYPEKIND_TYSTR; }

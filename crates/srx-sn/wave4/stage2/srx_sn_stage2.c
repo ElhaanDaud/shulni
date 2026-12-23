@@ -140,6 +140,9 @@ typedef struct srx_EmitFramePod {
 extern uint8_t sn_lex_is_ws_inline(uint8_t sn_v_b);
 extern uint8_t sn_lex_is_newline(uint8_t sn_v_b);
 extern uint8_t sn_lex_is_digit(uint8_t sn_v_b);
+extern uint8_t sn_lex_is_hex_digit(uint8_t sn_v_b);
+extern uint8_t sn_lex_is_radix_prefix(uint8_t sn_v_b);
+extern uint8_t sn_lex_is_radix_digit(uint8_t sn_v_b, uint8_t sn_v_radix);
 extern uint8_t sn_lex_is_ident_start(uint8_t sn_v_b);
 extern uint8_t sn_lex_is_ident_cont(uint8_t sn_v_b);
 extern uint64_t sn_lex_poly131_step(uint64_t sn_v_acc, uint8_t sn_v_byte);
@@ -581,10 +584,10 @@ static uint32_t ty_kind_from_name(const char *name, size_t len, const char **c_n
     if (len == 3u && memcmp(name, "U16", 3u) == 0) { *c_name_out = "uint16_t"; return SRX_SNTYPEKIND_TYU16; }
     if (len == 3u && memcmp(name, "U32", 3u) == 0) { *c_name_out = "uint32_t"; return SRX_SNTYPEKIND_TYU32; }
     if (len == 3u && memcmp(name, "U64", 3u) == 0) { *c_name_out = "uint64_t"; return SRX_SNTYPEKIND_TYU64; }
-    if (len == 2u && memcmp(name, "I8", 2u) == 0) { *c_name_out = "uint8_t"; return SRX_SNTYPEKIND_TYI8; }
-    if (len == 3u && memcmp(name, "I16", 3u) == 0) { *c_name_out = "uint16_t"; return SRX_SNTYPEKIND_TYI16; }
-    if (len == 3u && memcmp(name, "I32", 3u) == 0) { *c_name_out = "uint32_t"; return SRX_SNTYPEKIND_TYI32; }
-    if (len == 3u && memcmp(name, "I64", 3u) == 0) { *c_name_out = "uint64_t"; return SRX_SNTYPEKIND_TYI64; }
+    if (len == 2u && memcmp(name, "I8", 2u) == 0) { *c_name_out = "int8_t"; return SRX_SNTYPEKIND_TYI8; }
+    if (len == 3u && memcmp(name, "I16", 3u) == 0) { *c_name_out = "int16_t"; return SRX_SNTYPEKIND_TYI16; }
+    if (len == 3u && memcmp(name, "I32", 3u) == 0) { *c_name_out = "int32_t"; return SRX_SNTYPEKIND_TYI32; }
+    if (len == 3u && memcmp(name, "I64", 3u) == 0) { *c_name_out = "int64_t"; return SRX_SNTYPEKIND_TYI64; }
     if (len == 3u && memcmp(name, "F32", 3u) == 0) { *c_name_out = "float"; return SRX_SNTYPEKIND_TYF32; }
     if (len == 3u && memcmp(name, "F64", 3u) == 0) { *c_name_out = "double"; return SRX_SNTYPEKIND_TYF64; }
     if (len == 3u && memcmp(name, "Str", 3u) == 0) { *c_name_out = "srx_slice_t"; return SRX_SNTYPEKIND_TYSTR; }
@@ -682,10 +685,51 @@ static int lex_buffer(const uint8_t *bytes, size_t len, const char *path, LexSta
         if (sn_lex_is_digit(b0)) {
             size_t start = i;
             uint64_t poly = 0u;
-            while (i < len && sn_lex_is_digit(bytes[i])) {
+            if (b0 == (uint8_t)'0' && i + 1u < len && sn_lex_is_radix_prefix(bytes[i + 1u])) {
+                uint8_t p = bytes[i + 1u];
+                uint8_t radix = (p == (uint8_t)'x' || p == (uint8_t)'X')
+                    ? 16u
+                    : ((p == (uint8_t)'b' || p == (uint8_t)'B') ? 2u : 8u);
+                uint32_t digits = 0u;
                 poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), bytes[i]);
-                i += 1u;
-                col += 1u;
+                poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), bytes[i + 1u]);
+                i += 2u;
+                col += 2u;
+                while (i < len && sn_lex_is_ident_cont(bytes[i])) {
+                    uint8_t c = bytes[i];
+                    if (c != (uint8_t)'_') {
+                        if (!sn_lex_is_radix_digit(c, radix)) {
+                            fprintf(
+                                stderr,
+                                "%s:%u:%u: [LEX_INT_LITERAL] Invalid radix integer literal.\n",
+                                path,
+                                line,
+                                col
+                            );
+                            return 1;
+                        }
+                        digits += 1u;
+                    }
+                    poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), c);
+                    i += 1u;
+                    col += 1u;
+                }
+                if (digits == 0u) {
+                    fprintf(
+                        stderr,
+                        "%s:%u:%u: [LEX_INT_LITERAL] Invalid radix integer literal.\n",
+                        path,
+                        line,
+                        col
+                    );
+                    return 1;
+                }
+            } else {
+                while (i < len && (sn_lex_is_digit(bytes[i]) || bytes[i] == (uint8_t)'_')) {
+                    poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), bytes[i]);
+                    i += 1u;
+                    col += 1u;
+                }
             }
             stats->token_count += 1u;
             stats->stream_digest = sn_lex_stream_mix(
@@ -1452,9 +1496,9 @@ static int run_self_tests(void) {
     const char *effects[8] = {"Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer"};
     const char *allowed[6] = {"fn", "pub", "let", "srx_sn", "async_x", "Iox"};
     const char *three_ops[2] = {"<<=", ">>="};
-    const char *two_ops[18] = {
+    const char *two_ops[19] = {
         "->", "=>", "==", "!=", "<=", ">=", "&&", "||",
-        "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+        "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ".."
     };
     const char one_ops[] = "{}()[],:;,.!?=<>+-*/%@&|^~";
     const char *valid_kws[5] = {"fn", "pub", "let", "match", "loop"};
@@ -1514,7 +1558,7 @@ static int run_self_tests(void) {
             return 1;
         }
     }
-    for (i = 0u; i < 18u; ++i) {
+    for (i = 0u; i < 19u; ++i) {
         srx_LexStepPod_t s = sn_lex_punct_step((uint8_t)two_ops[i][0], (uint8_t)two_ops[i][1]);
         if (s.advance != 2u || s.kind == SRX_TOKKINDCODE_TOKINVALID) {
             fprintf(stderr, "lexer 2-char op failed: %s\n", two_ops[i]);
@@ -1527,6 +1571,27 @@ static int run_self_tests(void) {
             fprintf(stderr, "lexer 1-char op failed: %c\n", one_ops[i]);
             return 1;
         }
+    }
+    if (!sn_lex_is_radix_prefix((uint8_t)'x')
+        || !sn_lex_is_radix_prefix((uint8_t)'X')
+        || !sn_lex_is_radix_prefix((uint8_t)'b')
+        || !sn_lex_is_radix_prefix((uint8_t)'B')
+        || !sn_lex_is_radix_prefix((uint8_t)'o')
+        || !sn_lex_is_radix_prefix((uint8_t)'O')
+        || sn_lex_is_radix_prefix((uint8_t)'a')
+        || sn_lex_is_radix_prefix((uint8_t)'0')) {
+        fprintf(stderr, "lexer radix prefix classification failed\n");
+        return 1;
+    }
+    if (!sn_lex_is_radix_digit((uint8_t)'f', 16u)
+        || !sn_lex_is_radix_digit((uint8_t)'F', 16u)
+        || sn_lex_is_radix_digit((uint8_t)'g', 16u)
+        || !sn_lex_is_radix_digit((uint8_t)'7', 8u)
+        || sn_lex_is_radix_digit((uint8_t)'8', 8u)
+        || !sn_lex_is_radix_digit((uint8_t)'1', 2u)
+        || sn_lex_is_radix_digit((uint8_t)'2', 2u)) {
+        fprintf(stderr, "lexer radix digit classification failed\n");
+        return 1;
     }
 
     /* 2. parser.sn */

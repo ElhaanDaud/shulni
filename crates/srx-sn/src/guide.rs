@@ -88,11 +88,12 @@ type_expr: "[" type_expr ";" INT "]"
 type_list: type_expr ("," type_expr)* ","?
 
 block: "{" stmt* expr? "}"
-stmt: let_stmt | assign_stmt | while_stmt | return_stmt | expr_stmt
+stmt: let_stmt | assign_stmt | while_stmt | for_stmt | return_stmt | expr_stmt
 let_stmt: "let" IDENT (":" type_expr)? "=" expr
 assign_stmt: IDENT ("." IDENT)* ASSIGN_OP expr
 ASSIGN_OP: "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 while_stmt: "while" expr block
+for_stmt: "for" IDENT "in" expr ".." expr block
 return_stmt: "return" expr?
 expr_stmt: expr
 
@@ -135,7 +136,7 @@ field_init: IDENT ":" expr
 
 BOOL: "true" | "false"
 IDENT: /[A-Za-z_][A-Za-z0-9_]*/
-INT: /[0-9]+/
+INT: /0[xX][0-9A-Fa-f_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*/
 FLOAT: /[0-9]+\.[0-9]+/
 STRING: /"([^"\\]|\\.)*"/
 COMMENT: /\/\/[^\n]*/
@@ -308,6 +309,9 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         "\"if\"",
         "\"else\"",
         "\"while\"",
+        "\"for\"",
+        "\"in\"",
+        "\"..\"",
         "\"match\"",
         "\"return\"",
         "\"requires\"",

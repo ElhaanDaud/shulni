@@ -157,10 +157,51 @@ static int lex_buffer(const uint8_t *bytes, size_t len, const char *path, LexSta
         if (sn_lex_is_digit(b0)) {
             size_t start = i;
             uint64_t poly = 0u;
-            while (i < len && sn_lex_is_digit(bytes[i])) {
+            if (b0 == (uint8_t)'0' && i + 1u < len && sn_lex_is_radix_prefix(bytes[i + 1u])) {
+                uint8_t p = bytes[i + 1u];
+                uint8_t radix = (p == (uint8_t)'x' || p == (uint8_t)'X')
+                    ? 16u
+                    : ((p == (uint8_t)'b' || p == (uint8_t)'B') ? 2u : 8u);
+                uint32_t digits = 0u;
                 poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), bytes[i]);
-                i += 1u;
-                col += 1u;
+                poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), bytes[i + 1u]);
+                i += 2u;
+                col += 2u;
+                while (i < len && sn_lex_is_ident_cont(bytes[i])) {
+                    uint8_t c = bytes[i];
+                    if (c != (uint8_t)'_') {
+                        if (!sn_lex_is_radix_digit(c, radix)) {
+                            fprintf(
+                                stderr,
+                                "%s:%u:%u: [LEX_INT_LITERAL] Invalid radix integer literal.\n",
+                                path,
+                                line,
+                                col
+                            );
+                            return 1;
+                        }
+                        digits += 1u;
+                    }
+                    poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), c);
+                    i += 1u;
+                    col += 1u;
+                }
+                if (digits == 0u) {
+                    fprintf(
+                        stderr,
+                        "%s:%u:%u: [LEX_INT_LITERAL] Invalid radix integer literal.\n",
+                        path,
+                        line,
+                        col
+                    );
+                    return 1;
+                }
+            } else {
+                while (i < len && (sn_lex_is_digit(bytes[i]) || bytes[i] == (uint8_t)'_')) {
+                    poly = sn_lex_poly131_step(poly % (SRX_MERSENNE_61 / 131u), bytes[i]);
+                    i += 1u;
+                    col += 1u;
+                }
             }
             stats->token_count += 1u;
             stats->stream_digest = sn_lex_stream_mix(
@@ -240,7 +281,7 @@ static int run_self_test(void) {
     const char *three_ops[] = {"<<=", ">>="};
     const char *two_ops[] = {
         "->", "=>", "==", "!=", "<=", ">=", "&&", "||",
-        "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+        "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ".."
     };
     const char one_ops[] = "{}()[],:;,.!?=<>+-*/%@&|^~";
     size_t i = 0u;
@@ -294,7 +335,28 @@ static int run_self_test(void) {
             return 1;
         }
     }
-    printf("stage2 lexer self-test ok: forbidden=8 effects=8 ops=45\n");
+    if (!sn_lex_is_radix_prefix((uint8_t)'x')
+        || !sn_lex_is_radix_prefix((uint8_t)'X')
+        || !sn_lex_is_radix_prefix((uint8_t)'b')
+        || !sn_lex_is_radix_prefix((uint8_t)'B')
+        || !sn_lex_is_radix_prefix((uint8_t)'o')
+        || !sn_lex_is_radix_prefix((uint8_t)'O')
+        || sn_lex_is_radix_prefix((uint8_t)'a')
+        || sn_lex_is_radix_prefix((uint8_t)'0')) {
+        fprintf(stderr, "self-test failed: radix prefix classification\n");
+        return 1;
+    }
+    if (!sn_lex_is_radix_digit((uint8_t)'f', 16u)
+        || !sn_lex_is_radix_digit((uint8_t)'F', 16u)
+        || sn_lex_is_radix_digit((uint8_t)'g', 16u)
+        || !sn_lex_is_radix_digit((uint8_t)'7', 8u)
+        || sn_lex_is_radix_digit((uint8_t)'8', 8u)
+        || !sn_lex_is_radix_digit((uint8_t)'1', 2u)
+        || sn_lex_is_radix_digit((uint8_t)'2', 2u)) {
+        fprintf(stderr, "self-test failed: radix digit classification\n");
+        return 1;
+    }
+    printf("stage2 lexer self-test ok: forbidden=8 effects=8 ops=46\n");
     return 0;
 }
 

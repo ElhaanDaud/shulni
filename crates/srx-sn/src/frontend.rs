@@ -330,6 +330,13 @@ pub enum Stmt {
         body: Vec<Stmt>,
         span: Span,
     },
+    ForRange {
+        var: String,
+        start: Expr,
+        end: Expr,
+        body: Vec<Stmt>,
+        span: Span,
+    },
     Return {
         value: Option<Expr>,
         span: Span,
@@ -502,6 +509,7 @@ enum TokKind {
     Comma,
     Colon,
     Semi,
+    DotDot,
     Dot,
     Bang,
     Question,
@@ -621,6 +629,7 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             ('>', '>') => Some(TokKind::Shr),
             ('&', '&') => Some(TokKind::AndAnd),
             ('|', '|') => Some(TokKind::OrOr),
+            ('.', '.') => Some(TokKind::DotDot),
             _ => None,
         };
         if let Some(kind) = two {
@@ -718,13 +727,67 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             continue;
         }
         if ch.is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && (bytes[i] as char).is_ascii_digit() {
+            if ch == '0'
+                && i + 1 < bytes.len()
+                && matches!(bytes[i + 1], b'x' | b'X' | b'b' | b'B' | b'o' | b'O')
+            {
+                let radix = match bytes[i + 1] {
+                    b'x' | b'X' => 16u32,
+                    b'b' | b'B' => 2u32,
+                    _ => 8u32,
+                };
+                i += 2;
+                col += 2;
+                let mut digits = String::new();
+                let mut invalid_digit = false;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    let c = bytes[i] as char;
+                    if c != '_' {
+                        if !c.is_digit(radix) {
+                            invalid_digit = true;
+                        }
+                        digits.push(c);
+                    }
+                    i += 1;
+                    col += 1;
+                }
+                if digits.is_empty() || invalid_digit {
+                    errs.push(diag(
+                        "LEX_INT_LITERAL",
+                        file,
+                        span,
+                        "",
+                        "Invalid radix integer literal.",
+                        FixKind::Mechanical,
+                    ));
+                } else {
+                    match i64::from_str_radix(&digits, radix) {
+                        Ok(n) => out.push(Tok {
+                            kind: TokKind::Int(n),
+                            span,
+                        }),
+                        Err(_) => errs.push(diag(
+                            "LEX_INT_RANGE",
+                            file,
+                            span,
+                            "",
+                            "Integer literal exceeds i64 range.",
+                            FixKind::Mechanical,
+                        )),
+                    }
+                }
+                continue;
+            }
+            let mut digits = String::new();
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                let c = bytes[i] as char;
+                if c != '_' {
+                    digits.push(c);
+                }
                 i += 1;
                 col += 1;
             }
-            let text = &src[start..i];
-            match text.parse::<i64>() {
+            match digits.parse::<i64>() {
                 Ok(n) => out.push(Tok {
                     kind: TokKind::Int(n),
                     span,
@@ -872,6 +935,7 @@ impl<'a> Parser<'a> {
             name.as_str(),
             "let"
                 | "while"
+                | "for"
                 | "return"
                 | "if"
                 | "match"
@@ -1327,6 +1391,36 @@ impl<'a> Parser<'a> {
                 let cond = cond_res?;
                 let (body, _) = self.parse_block()?;
                 stmts.push(Stmt::While { cond, body, span });
+            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "for") {
+                let span = self.peek().span;
+                self.bump();
+                let (var, _) = self.expect_ident()?;
+                if !self.eat_kw("in") {
+                    let tok = self.peek().clone();
+                    return Err(diag(
+                        "SYN_EXPECTED",
+                        self.file,
+                        tok.span,
+                        "",
+                        &format!("Expected 'in', found {:?}.", tok.kind),
+                        FixKind::Mechanical,
+                    ));
+                }
+                let prev_allow = self.allow_struct_lit;
+                self.allow_struct_lit = false;
+                let start_res = self.parse_expr(0);
+                let dot_res = start_res.and_then(|s| self.expect_tok(&TokKind::DotDot).map(|_| s));
+                let range_res = dot_res.and_then(|s| self.parse_expr(0).map(|e| (s, e)));
+                self.allow_struct_lit = prev_allow;
+                let (start, end) = range_res?;
+                let (body, _) = self.parse_block()?;
+                stmts.push(Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                    span,
+                });
             } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "return") {
                 let span = self.peek().span;
                 self.bump();
@@ -1828,6 +1922,26 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
             Stmt::While { cond, body, .. } => {
                 out.push_str("while ");
                 fmt_expr(cond, out, indent);
+                out.push_str(" {\n");
+                fmt_stmts(body, out, indent + 1);
+                for _ in 0..indent {
+                    out.push_str("    ");
+                }
+                out.push_str("}\n");
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                out.push_str("for ");
+                out.push_str(var);
+                out.push_str(" in ");
+                fmt_expr(start, out, indent);
+                out.push_str("..");
+                fmt_expr(end, out, indent);
                 out.push_str(" {\n");
                 fmt_stmts(body, out, indent + 1);
                 for _ in 0..indent {

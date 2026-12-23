@@ -65,7 +65,8 @@ enum srx_TokKindCode {
     SRX_TOKKINDCODE_TOKPIPEEQ = 46u,
     SRX_TOKKINDCODE_TOKCARETEQ = 47u,
     SRX_TOKKINDCODE_TOKSHLEQ = 48u,
-    SRX_TOKKINDCODE_TOKSHREQ = 49u
+    SRX_TOKKINDCODE_TOKSHREQ = 49u,
+    SRX_TOKKINDCODE_TOKDOTDOT = 50u
 };
 
 typedef struct srx_LexTokenPod {
@@ -103,6 +104,9 @@ _Static_assert(offsetof(srx_LexStepPod_t, pad0) == 10u, "srx_LexStepPod_t.pad0")
 uint8_t sn_lex_is_ws_inline(uint8_t sn_v_b);
 uint8_t sn_lex_is_newline(uint8_t sn_v_b);
 uint8_t sn_lex_is_digit(uint8_t sn_v_b);
+uint8_t sn_lex_is_hex_digit(uint8_t sn_v_b);
+uint8_t sn_lex_is_radix_prefix(uint8_t sn_v_b);
+uint8_t sn_lex_is_radix_digit(uint8_t sn_v_b, uint8_t sn_v_radix);
 uint8_t sn_lex_is_ident_start(uint8_t sn_v_b);
 uint8_t sn_lex_is_ident_cont(uint8_t sn_v_b);
 uint64_t sn_lex_poly131_step(uint64_t sn_v_acc, uint8_t sn_v_byte);
