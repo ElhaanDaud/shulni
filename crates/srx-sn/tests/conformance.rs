@@ -1417,6 +1417,10 @@ fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
         "wave1/proto/proto.sn",
         "wave3/runtime/runtime.sn",
         "wave4/stage2/lexer.sn",
+        "wave4/stage2/parser.sn",
+        "wave4/stage2/checker.sn",
+        "wave4/stage2/emitter.sn",
+        "wave4/stage2/cas.sn",
     ];
     for rel in corpus {
         let full = manifest_dir.join(rel);
@@ -1441,6 +1445,49 @@ fn wave4_stage2_bootstrap_fixed_point_and_lex_parity() -> Result<(), String> {
             .ok_or_else(|| format!("missing token_count for {rel}: {stdout}"))?;
         assert_eq!(s2_count, rust_count, "token_count mismatch on {rel}");
     }
+
+    // Verify all 16 bitwise and compound assignment operators match Stage 1 token counts.
+    let ops_fixture = dir.join("all_ops.sn");
+    let ops_src = "\
+pub fn all_ops(a: U64, b: U64) -> U64 ! {} {
+    let x = (a & b) | (a ^ (~b))
+    x = (x << 1) >> 1
+    x += 1
+    x -= 1
+    x *= 2
+    x /= 2
+    x %= 7
+    x &= 15
+    x |= 3
+    x ^= 5
+    x <<= 2
+    x >>= 1
+    x
+}
+";
+    fs::write(&ops_fixture, ops_src).map_err(|e| format!("write all_ops.sn: {e}"))?;
+    let rust_ops_count = srx_sn::frontend::lex_token_count("all_ops.sn", ops_src)
+        .map_err(|e| format!("rust lex all_ops.sn: {e:?}"))?;
+    let ops_out = Command::new(&s2a_bin)
+        .arg("--lex")
+        .arg(&ops_fixture)
+        .output()
+        .map_err(|e| format!("stage2a --lex all_ops.sn: {e}"))?;
+    assert!(
+        ops_out.status.success(),
+        "stage2a --lex all_ops.sn failed: {}",
+        String::from_utf8_lossy(&ops_out.stderr)
+    );
+    let ops_stdout = String::from_utf8_lossy(&ops_out.stdout);
+    let s2_ops_count = ops_stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("token_count: "))
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .ok_or_else(|| format!("missing token_count for all_ops.sn: {ops_stdout}"))?;
+    assert_eq!(
+        s2_ops_count, rust_ops_count,
+        "token_count mismatch on all_ops.sn"
+    );
 
     // Bootstrap Stage 2a -> 2b -> 2c and assert bit-identical C, H, and object outputs.
     let emit_b = Command::new(&s2a_bin)

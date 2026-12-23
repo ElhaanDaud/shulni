@@ -146,6 +146,7 @@ extern uint64_t sn_lex_poly131_step(uint64_t sn_v_acc, uint8_t sn_v_byte);
 extern uint8_t sn_lex_is_forbidden_kw(uint32_t sn_v_len, uint64_t sn_v_poly);
 extern uint8_t sn_lex_is_effect_ident(uint32_t sn_v_len, uint64_t sn_v_poly);
 extern srx_LexStepPod_t sn_lex_punct_step(uint8_t sn_v_b0, uint8_t sn_v_b1);
+extern srx_LexStepPod_t sn_lex_punct_step3(uint8_t sn_v_b0, uint8_t sn_v_b1, uint8_t sn_v_b2);
 extern uint64_t sn_lex_stream_mix(uint64_t sn_v_acc, uint32_t sn_v_kind, uint32_t sn_v_len, uint64_t sn_v_tok_poly);
 
 extern srx_ParseStatePod_t sn_parse_state_init(void);
@@ -605,6 +606,7 @@ static int lex_buffer(const uint8_t *bytes, size_t len, const char *path, LexSta
     while (i < len) {
         uint8_t b0 = bytes[i];
         uint8_t b1 = (i + 1u < len) ? bytes[i + 1u] : 0u;
+        uint8_t b2 = (i + 2u < len) ? bytes[i + 2u] : 0u;
         srx_LexStepPod_t step;
 
         if (sn_lex_is_ws_inline(b0)) {
@@ -625,7 +627,7 @@ static int lex_buffer(const uint8_t *bytes, size_t len, const char *path, LexSta
             continue;
         }
 
-        step = sn_lex_punct_step(b0, b1);
+        step = sn_lex_punct_step3(b0, b1, b2);
         if (step.advance > 0u) {
             stats->token_count += 1u;
             stats->stream_digest = sn_lex_stream_mix(stats->stream_digest, step.kind, step.advance, b0);
@@ -1449,8 +1451,12 @@ static int run_self_tests(void) {
     const char *forbidden[8] = {"async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp"};
     const char *effects[8] = {"Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer"};
     const char *allowed[6] = {"fn", "pub", "let", "srx_sn", "async_x", "Iox"};
-    const char *two_ops[8] = {"->", "=>", "==", "!=", "<=", ">=", "&&", "||"};
-    const char one_ops[] = "{}()[],:;,.!?=<>+-*/%@";
+    const char *three_ops[2] = {"<<=", ">>="};
+    const char *two_ops[18] = {
+        "->", "=>", "==", "!=", "<=", ">=", "&&", "||",
+        "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+    };
+    const char one_ops[] = "{}()[],:;,.!?=<>+-*/%@&|^~";
     const char *valid_kws[5] = {"fn", "pub", "let", "match", "loop"};
     const char *secret_ops[7] = {"clone", "debug", "display", "serialize", "eq", "as_bytes", "as_slice"};
     const char *banned_crypto[4] = {"subtle", "zeroize", "HostOsSlab", "McuStaticVault"};
@@ -1497,7 +1503,18 @@ static int run_self_tests(void) {
             return 1;
         }
     }
-    for (i = 0u; i < 8u; ++i) {
+    for (i = 0u; i < 2u; ++i) {
+        srx_LexStepPod_t s = sn_lex_punct_step3(
+            (uint8_t)three_ops[i][0],
+            (uint8_t)three_ops[i][1],
+            (uint8_t)three_ops[i][2]
+        );
+        if (s.advance != 3u || s.kind == SRX_TOKKINDCODE_TOKINVALID) {
+            fprintf(stderr, "lexer 3-char op failed: %s\n", three_ops[i]);
+            return 1;
+        }
+    }
+    for (i = 0u; i < 18u; ++i) {
         srx_LexStepPod_t s = sn_lex_punct_step((uint8_t)two_ops[i][0], (uint8_t)two_ops[i][1]);
         if (s.advance != 2u || s.kind == SRX_TOKKINDCODE_TOKINVALID) {
             fprintf(stderr, "lexer 2-char op failed: %s\n", two_ops[i]);

@@ -30,7 +30,7 @@ pub fn chk_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
 }
 
 pub fn chk_u64_hi_lo(hi: U64, lo: U64) -> U64 ! {} {
-    hi * 4294967296 + lo
+    hi << 32 | lo
 }
 
 pub fn chk_effect_bit(len: U32, poly: U64) -> U32 ! {} {
@@ -158,11 +158,7 @@ pub fn chk_is_c11_banned_crypto_ident(len: U32, poly: U64) -> Bool ! {} {
 }
 
 pub fn chk_mask_has_bit(mask: U32, bit: U32) -> Bool ! {} {
-    if bit == 0 {
-        false
-    } else {
-        mask / bit % 2 == 1
-    }
+    bit != 0 && mask & bit != 0
 }
 
 pub fn chk_bit_subset(callee_mask: U32, caller_mask: U32, bit: U32) -> Bool ! {} {
@@ -170,15 +166,7 @@ pub fn chk_bit_subset(callee_mask: U32, caller_mask: U32, bit: U32) -> Bool ! {}
 }
 
 pub fn chk_effect_subset(callee_mask: U32, caller_mask: U32) -> Bool ! {} {
-    let b0 = chk_bit_subset(callee_mask, caller_mask, 1)
-    let b1 = chk_bit_subset(callee_mask, caller_mask, 2)
-    let b2 = chk_bit_subset(callee_mask, caller_mask, 4)
-    let b3 = chk_bit_subset(callee_mask, caller_mask, 8)
-    let b4 = chk_bit_subset(callee_mask, caller_mask, 16)
-    let b5 = chk_bit_subset(callee_mask, caller_mask, 32)
-    let b6 = chk_bit_subset(callee_mask, caller_mask, 64)
-    let b7 = chk_bit_subset(callee_mask, caller_mask, 128)
-    b0 && b1 && b2 && b3 && b4 && b5 && b6 && b7
+    callee_mask & ~caller_mask == 0
 }
 
 pub fn chk_validate_pub_fn(is_pub: Bool, has_ret: Bool, has_effect_row: Bool, has_unknown_effect: Bool) -> U32 ! {} {

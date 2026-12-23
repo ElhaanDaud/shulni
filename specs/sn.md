@@ -277,3 +277,4 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `srx-sn` supports `while`, `return`, `continue`, and local assignment statements, and rejects `Secret<T>` reassignment under `SN-INV-01`.
 * `crates/srx-sn/wave4/stage2/srx_sn_stage2.c` provides one unified CLI with `--self-test`, `--lex`, `--parse`, `--check`, `--verify-header`, `--cas-check`, and `--all` flags over all five linked Stage 2 objects.
 * `srx-sn` splits `>>` in nested generic types, supports compound assignments (`+=` through `>>=`), and supports mutable struct field paths with `SN-INV-01` checks.
+* Stage 2 `lexer.sn` adds `lex_punct_step3` for full bitwise and compound operator parity (`45` tokens), and `checker.sn` uses native bitwise operations with zero ABI drift.

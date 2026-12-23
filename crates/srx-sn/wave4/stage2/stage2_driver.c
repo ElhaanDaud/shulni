@@ -81,6 +81,7 @@ static int lex_buffer(const uint8_t *bytes, size_t len, const char *path, LexSta
     while (i < len) {
         uint8_t b0 = bytes[i];
         uint8_t b1 = (i + 1u < len) ? bytes[i + 1u] : 0u;
+        uint8_t b2 = (i + 2u < len) ? bytes[i + 2u] : 0u;
         srx_LexStepPod_t step;
 
         if (sn_lex_is_ws_inline(b0)) {
@@ -101,7 +102,7 @@ static int lex_buffer(const uint8_t *bytes, size_t len, const char *path, LexSta
             continue;
         }
 
-        step = sn_lex_punct_step(b0, b1);
+        step = sn_lex_punct_step3(b0, b1, b2);
         if (step.advance > 0u) {
             stats->token_count += 1u;
             stats->stream_digest = sn_lex_stream_mix(stats->stream_digest, step.kind, step.advance, b0);
@@ -236,8 +237,12 @@ static int run_self_test(void) {
     const char *forbidden[] = {"async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp"};
     const char *effects[] = {"Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer"};
     const char *allowed[] = {"fn", "pub", "let", "srx_sn", "async_x", "Iox"};
-    const char *two_ops[] = {"->", "=>", "==", "!=", "<=", ">=", "&&", "||"};
-    const char one_ops[] = "{}()[],:;,.!?=<>+-*/%@";
+    const char *three_ops[] = {"<<=", ">>="};
+    const char *two_ops[] = {
+        "->", "=>", "==", "!=", "<=", ">=", "&&", "||",
+        "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
+    };
+    const char one_ops[] = "{}()[],:;,.!?=<>+-*/%@&|^~";
     size_t i = 0u;
 
     for (i = 0u; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
@@ -264,6 +269,17 @@ static int run_self_test(void) {
             return 1;
         }
     }
+    for (i = 0u; i < sizeof(three_ops) / sizeof(three_ops[0]); ++i) {
+        srx_LexStepPod_t s = sn_lex_punct_step3(
+            (uint8_t)three_ops[i][0],
+            (uint8_t)three_ops[i][1],
+            (uint8_t)three_ops[i][2]
+        );
+        if (s.advance != 3u || s.kind == SRX_TOKKINDCODE_TOKINVALID) {
+            fprintf(stderr, "self-test failed: 3-char op '%s'\n", three_ops[i]);
+            return 1;
+        }
+    }
     for (i = 0u; i < sizeof(two_ops) / sizeof(two_ops[0]); ++i) {
         srx_LexStepPod_t s = sn_lex_punct_step((uint8_t)two_ops[i][0], (uint8_t)two_ops[i][1]);
         if (s.advance != 2u || s.kind == SRX_TOKKINDCODE_TOKINVALID) {
@@ -278,7 +294,7 @@ static int run_self_test(void) {
             return 1;
         }
     }
-    printf("stage2 lexer self-test ok: forbidden=8 effects=8 ops=30\n");
+    printf("stage2 lexer self-test ok: forbidden=8 effects=8 ops=45\n");
     return 0;
 }
 

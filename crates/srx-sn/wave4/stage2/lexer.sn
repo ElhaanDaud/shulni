@@ -51,6 +51,22 @@ pub enum TokKindCode {
     TokAt,
     TokEof,
     TokInvalid,
+    TokAmp,
+    TokPipe,
+    TokCaret,
+    TokTilde,
+    TokShl,
+    TokShr,
+    TokPlusEq,
+    TokMinusEq,
+    TokStarEq,
+    TokSlashEq,
+    TokPercentEq,
+    TokAmpEq,
+    TokPipeEq,
+    TokCaretEq,
+    TokShlEq,
+    TokShrEq,
 }
 
 pub fn lex_is_ws_inline(b: U8) -> Bool ! {} {
@@ -141,6 +157,18 @@ pub fn lex_is_effect_ident(len: U32, poly: U64) -> Bool ! {} {
     }
 }
 
+pub fn lex_punct_step3(b0: U8, b1: U8, b2: U8) -> LexStepPod ! {} {
+    if b0 == 60 && b1 == 60 && b2 == 61 {
+        LexStepPod { kind: TokShlEq, advance: 3, is_forbidden: false, is_effect: false, pad0: 0 }
+    } else {
+        if b0 == 62 && b1 == 62 && b2 == 61 {
+            LexStepPod { kind: TokShrEq, advance: 3, is_forbidden: false, is_effect: false, pad0: 0 }
+        } else {
+            lex_punct_step(b0, b1)
+        }
+    }
+}
+
 pub fn lex_punct_step(b0: U8, b1: U8) -> LexStepPod ! {} {
     if b0 == 45 && b1 == 62 {
         LexStepPod { kind: TokArrow, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
@@ -166,7 +194,47 @@ pub fn lex_punct_step(b0: U8, b1: U8) -> LexStepPod ! {} {
                                 if b0 == 124 && b1 == 124 {
                                     LexStepPod { kind: TokOrOr, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
                                 } else {
-                                    lex_punct_one(b0)
+                                    if b0 == 60 && b1 == 60 {
+                                        LexStepPod { kind: TokShl, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                    } else {
+                                        if b0 == 62 && b1 == 62 {
+                                            LexStepPod { kind: TokShr, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                        } else {
+                                            if b0 == 43 && b1 == 61 {
+                                                LexStepPod { kind: TokPlusEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                            } else {
+                                                if b0 == 45 && b1 == 61 {
+                                                    LexStepPod { kind: TokMinusEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                } else {
+                                                    if b0 == 42 && b1 == 61 {
+                                                        LexStepPod { kind: TokStarEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                    } else {
+                                                        if b0 == 47 && b1 == 61 {
+                                                            LexStepPod { kind: TokSlashEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                        } else {
+                                                            if b0 == 37 && b1 == 61 {
+                                                                LexStepPod { kind: TokPercentEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                            } else {
+                                                                if b0 == 38 && b1 == 61 {
+                                                                    LexStepPod { kind: TokAmpEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                                } else {
+                                                                    if b0 == 124 && b1 == 61 {
+                                                                        LexStepPod { kind: TokPipeEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                                    } else {
+                                                                        if b0 == 94 && b1 == 61 {
+                                                                            LexStepPod { kind: TokCaretEq, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
+                                                                        } else {
+                                                                            lex_punct_one(b0)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -199,6 +267,10 @@ fn lex_punct_one(b0: U8) -> LexStepPod ! {} {
         42 => TokStar,
         47 => TokSlash,
         37 => TokPercent,
+        38 => TokAmp,
+        124 => TokPipe,
+        94 => TokCaret,
+        126 => TokTilde,
         64 => TokAt,
         _ => TokInvalid,
     }

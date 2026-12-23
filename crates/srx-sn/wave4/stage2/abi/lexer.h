@@ -49,7 +49,23 @@ enum srx_TokKindCode {
     SRX_TOKKINDCODE_TOKOROR = 30u,
     SRX_TOKKINDCODE_TOKAT = 31u,
     SRX_TOKKINDCODE_TOKEOF = 32u,
-    SRX_TOKKINDCODE_TOKINVALID = 33u
+    SRX_TOKKINDCODE_TOKINVALID = 33u,
+    SRX_TOKKINDCODE_TOKAMP = 34u,
+    SRX_TOKKINDCODE_TOKPIPE = 35u,
+    SRX_TOKKINDCODE_TOKCARET = 36u,
+    SRX_TOKKINDCODE_TOKTILDE = 37u,
+    SRX_TOKKINDCODE_TOKSHL = 38u,
+    SRX_TOKKINDCODE_TOKSHR = 39u,
+    SRX_TOKKINDCODE_TOKPLUSEQ = 40u,
+    SRX_TOKKINDCODE_TOKMINUSEQ = 41u,
+    SRX_TOKKINDCODE_TOKSTAREQ = 42u,
+    SRX_TOKKINDCODE_TOKSLASHEQ = 43u,
+    SRX_TOKKINDCODE_TOKPERCENTEQ = 44u,
+    SRX_TOKKINDCODE_TOKAMPEQ = 45u,
+    SRX_TOKKINDCODE_TOKPIPEEQ = 46u,
+    SRX_TOKKINDCODE_TOKCARETEQ = 47u,
+    SRX_TOKKINDCODE_TOKSHLEQ = 48u,
+    SRX_TOKKINDCODE_TOKSHREQ = 49u
 };
 
 typedef struct srx_LexTokenPod {
@@ -92,6 +108,7 @@ uint8_t sn_lex_is_ident_cont(uint8_t sn_v_b);
 uint64_t sn_lex_poly131_step(uint64_t sn_v_acc, uint8_t sn_v_byte);
 uint8_t sn_lex_is_forbidden_kw(uint32_t sn_v_len, uint64_t sn_v_poly);
 uint8_t sn_lex_is_effect_ident(uint32_t sn_v_len, uint64_t sn_v_poly);
+srx_LexStepPod_t sn_lex_punct_step3(uint8_t sn_v_b0, uint8_t sn_v_b1, uint8_t sn_v_b2);
 srx_LexStepPod_t sn_lex_punct_step(uint8_t sn_v_b0, uint8_t sn_v_b1);
 uint64_t sn_lex_stream_mix(uint64_t sn_v_acc, uint32_t sn_v_kind, uint32_t sn_v_len, uint64_t sn_v_tok_poly);
 
