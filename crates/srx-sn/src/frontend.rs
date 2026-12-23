@@ -503,10 +503,20 @@ pub struct ExternDecl {
     pub span: Span,
 }
 
+/// Top-level module import (`use path::to::item [as alias]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseDecl {
+    pub is_pub: bool,
+    pub path: Vec<String>,
+    pub alias: Option<String>,
+    pub span: Span,
+}
+
 /// Parsed `.sn` module.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Module {
     pub file: String,
+    pub uses: Vec<UseDecl>,
     pub structs: Vec<StructDecl>,
     pub enums: Vec<EnumDecl>,
     pub consts: Vec<ConstDecl>,
@@ -1072,6 +1082,73 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn eat_colon_colon(&mut self) -> bool {
+        let (Some(t0), Some(t1)) = (self.toks.get(self.pos), self.toks.get(self.pos + 1)) else {
+            return false;
+        };
+        if matches!(t0.kind, TokKind::Colon)
+            && matches!(t1.kind, TokKind::Colon)
+            && t0.span.line == t1.span.line
+            && t0.span.col.saturating_add(1) == t1.span.col
+        {
+            self.bump();
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_path_tail(
+        &mut self,
+        first: String,
+        first_span: Span,
+    ) -> Result<(String, Span), Diagnostic> {
+        let mut out = first;
+        let mut last_span = first_span;
+        while self.eat_colon_colon() {
+            let (seg, span) = self.expect_ident()?;
+            out.push_str("::");
+            out.push_str(&seg);
+            last_span = span;
+        }
+        Ok((out, last_span))
+    }
+
+    fn parse_use(&mut self, is_pub: bool) -> Result<UseDecl, Diagnostic> {
+        let (first, start) = self.expect_ident()?;
+        let mut path = vec![first];
+        while self.eat_colon_colon() {
+            let (seg, _) = self.expect_ident()?;
+            path.push(seg);
+        }
+        if path.len() < 2 {
+            return Err(diag(
+                "SYN_USE_PATH",
+                self.file,
+                start,
+                "",
+                "Use declaration requires at least one '::' segment.",
+                FixKind::Mechanical,
+            ));
+        }
+        let alias = if self.eat_kw("as") {
+            let (a, _) = self.expect_ident()?;
+            Some(a)
+        } else {
+            None
+        };
+        if matches!(self.peek().kind, TokKind::Semi) {
+            self.bump();
+        }
+        Ok(UseDecl {
+            is_pub,
+            path,
+            alias,
+            span: start,
+        })
+    }
+
     fn parse_module(&mut self) -> Result<Module, Vec<Diagnostic>> {
         let mut m = Module {
             file: self.file.to_owned(),
@@ -1096,7 +1173,15 @@ impl<'a> Parser<'a> {
                 }
             }
             let is_pub = self.eat_kw("pub");
-            if self.eat_kw("fn") {
+            if self.eat_kw("use") {
+                match self.parse_use(is_pub) {
+                    Ok(u) => m.uses.push(u),
+                    Err(e) => {
+                        errs.push(e);
+                        self.sync_item();
+                    }
+                }
+            } else if self.eat_kw("fn") {
                 match self.parse_fn(is_pub, is_crypto_leaf) {
                     Ok(f) => m.functions.push(f),
                     Err(e) => {
@@ -1156,7 +1241,7 @@ impl<'a> Parser<'a> {
             if let TokKind::Ident(ref s) = self.peek().kind
                 && matches!(
                     s.as_str(),
-                    "pub" | "fn" | "struct" | "enum" | "const" | "extern"
+                    "pub" | "use" | "fn" | "struct" | "enum" | "const" | "extern"
                 )
             {
                 break;
@@ -1204,7 +1289,8 @@ impl<'a> Parser<'a> {
             self.expect_tok(&TokKind::RBracket)?;
             return Ok(Ty::Array(Box::new(inner), len));
         }
-        let (name, _) = self.expect_ident()?;
+        let (first, first_span) = self.expect_ident()?;
+        let (name, _) = self.parse_path_tail(first, first_span)?;
         if matches!(self.peek().kind, TokKind::Lt) {
             self.bump();
             let mut args = Vec::new();
@@ -1816,6 +1902,7 @@ impl<'a> Parser<'a> {
                     let pat_tok = self.bump();
                     let (pat, binding) = match pat_tok.kind {
                         TokKind::Ident(s) => {
+                            let (full_pat, _) = self.parse_path_tail(s, pat_tok.span)?;
                             let bind = if matches!(self.peek().kind, TokKind::LParen) {
                                 self.bump();
                                 let (b, _) = self.expect_ident()?;
@@ -1824,7 +1911,7 @@ impl<'a> Parser<'a> {
                             } else {
                                 None
                             };
-                            (s, bind)
+                            (full_pat, bind)
                         }
                         TokKind::Int(n) => (n.to_string(), None),
                         other => {
@@ -1860,18 +1947,23 @@ impl<'a> Parser<'a> {
                 })
             }
             TokKind::Ident(name) => {
+                let (full_name, last_span) = self.parse_path_tail(name, tok.span)?;
                 if matches!(self.peek().kind, TokKind::LParen)
-                    && self.peek().span.line == tok.span.line
+                    && self.peek().span.line == last_span.line
                 {
                     let args = self.parse_args()?;
                     Ok(Expr::Call {
-                        callee: name,
+                        callee: full_name,
                         args,
                         span: tok.span,
                     })
                 } else if self.allow_struct_lit
                     && matches!(self.peek().kind, TokKind::LBrace)
-                    && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && full_name
+                        .rsplit("::")
+                        .next()
+                        .and_then(|s| s.chars().next())
+                        .is_some_and(|c| c.is_ascii_uppercase())
                 {
                     self.bump();
                     let mut fields = Vec::new();
@@ -1887,12 +1979,12 @@ impl<'a> Parser<'a> {
                     }
                     self.expect_tok(&TokKind::RBrace)?;
                     Ok(Expr::StructLit {
-                        name,
+                        name: full_name,
                         fields,
                         span: tok.span,
                     })
                 } else {
-                    Ok(Expr::Ident(name, tok.span))
+                    Ok(Expr::Ident(full_name, tok.span))
                 }
             }
             other => Err(diag(
@@ -1922,6 +2014,28 @@ pub fn parse_module(file: &str, src: &str) -> Result<Module, Vec<Diagnostic>> {
 /// Formats a parsed module into canonical `.sn` text (4-space indent, LF, sorted effects).
 pub fn format_module(m: &Module) -> String {
     let mut out = String::new();
+    if !m.uses.is_empty() {
+        let mut uses = m.uses.clone();
+        uses.sort_by(|a, b| {
+            a.path
+                .cmp(&b.path)
+                .then_with(|| a.alias.cmp(&b.alias))
+                .then_with(|| a.is_pub.cmp(&b.is_pub))
+        });
+        for u in &uses {
+            if u.is_pub {
+                out.push_str("pub ");
+            }
+            out.push_str("use ");
+            out.push_str(&u.path.join("::"));
+            if let Some(ref alias) = u.alias {
+                out.push_str(" as ");
+                out.push_str(alias);
+            }
+            out.push('\n');
+        }
+        out.push('\n');
+    }
     for s in &m.structs {
         if s.is_pub {
             out.push_str("pub ");

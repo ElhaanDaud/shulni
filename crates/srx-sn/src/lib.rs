@@ -9,6 +9,7 @@ pub mod frontend;
 pub mod guide;
 pub mod inspect;
 pub mod ir;
+pub mod pkg;
 pub mod sha256;
 
 /// Compiles one `.sn` source buffer through `frontend` and `ir` validation.

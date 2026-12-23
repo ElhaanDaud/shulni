@@ -57,12 +57,16 @@ sn-base-crypto:
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
-// Synced 1:1 with crates/srx-sn/src/frontend.rs (:: paths land in t-v02-modules).
+// Synced 1:1 with crates/srx-sn/src/frontend.rs (includes use and :: paths from t-v02-modules).
 start: item*
 
-item: const_def | struct_def | enum_def | extern_fn_def | fn_def
+item: use_def | const_def | struct_def | enum_def | extern_fn_def | fn_def
 crypto_attr: "@" "crypto_leaf"
 vis: "pub"
+
+use_def: vis? "use" mod_path ("as" IDENT)? ";"?
+mod_path: IDENT ("::" IDENT)+
+path_ident: IDENT ("::" IDENT)*
 
 const_def: vis? "const" IDENT ":" type_expr "=" expr ";"?
 
@@ -87,7 +91,7 @@ EFFECT: "Alloc" | "BlockFfi" | "Entropy" | "Io" | "PqcKem" | "PqcSign" | "Task" 
 contract: ("requires" | "ensures") expr
 
 type_expr: "[" type_expr ";" INT "]"
-         | IDENT ("<" type_list ">")?
+         | path_ident ("<" type_list ">")?
 type_list: type_expr ("," type_expr)* ","?
 
 block: "{" stmt* "}"
@@ -131,10 +135,10 @@ primary: if_expr
        | INT
        | STRING
        | BOOL
-       | IDENT
+       | path_ident
        | "(" expr ")"
 
-call_expr: IDENT "(" arg_list? ")"
+call_expr: path_ident "(" arg_list? ")"
 array_lit: "[" (expr ";" INT | arg_list?) "]"
 arg_list: expr ("," expr)* ","?
 
@@ -143,8 +147,8 @@ loop_expr: "loop" block
 match_expr: "match" expr "{" match_arm_list? "}"
 match_arm_list: match_arm ("," match_arm)* ","?
 match_arm: pattern "=>" expr
-pattern: "_" | BOOL | INT | IDENT ("(" IDENT ")")?
-struct_lit: IDENT "{" field_init_list? "}"
+pattern: "_" | BOOL | INT | path_ident ("(" IDENT ")")?
+struct_lit: path_ident "{" field_init_list? "}"
 field_init_list: field_init ("," field_init)* ","?
 field_init: IDENT ":" expr
 
@@ -346,6 +350,9 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
 
     for required in [
         "\"pub\"",
+        "\"use\"",
+        "\"as\"",
+        "\"::\"",
         "\"const\"",
         "\"struct\"",
         "\"enum\"",

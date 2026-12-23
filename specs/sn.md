@@ -54,7 +54,9 @@ Wave 0 implements a minimal expression-oriented grammar with zero macros, zero i
 
 ```text
 module        := item*
-item          := const_decl | struct_decl | enum_decl | extern_decl | fn_decl
+item          := use_decl | const_decl | struct_decl | enum_decl | extern_decl | fn_decl
+use_decl      := "pub"? "use" IDENT ("::" IDENT)+ ("as" IDENT)? ";"?
+path_ident    := IDENT ("::" IDENT)*
 const_decl    := "pub"? "const" IDENT ":" type "=" expr ";"?
 struct_decl   := "pub"? "struct" IDENT "{" (IDENT ":" type ("," IDENT ":" type)* ","?)? "}"
 enum_decl     := "pub"? "enum" IDENT "{" (IDENT ("(" type ")")? ("," ...)* ","?)? "}"
@@ -62,7 +64,7 @@ extern_decl   := "extern" "fn" IDENT "(" params? ")" ("->" type)? effect_row? ";
 fn_decl       := ("@" "crypto_leaf")? "pub"? "fn" IDENT "(" params? ")" ("->" type)? effect_row? contract* block
 effect_row    := "!" "{" (EFFECT ("," EFFECT)* ","?)? "}"
 contract      := ("requires" | "ensures") expr
-type          := "[" type ";" INT "]" | IDENT ("<" type ("," type)* ","? ">")?
+type          := "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
 block         := "{" stmt* "}"
 stmt          := "let" IDENT (":" type)? "=" expr ";"?
                | IDENT "[" expr "]" ASSIGN_OP expr ";"?
@@ -76,15 +78,15 @@ stmt          := "let" IDENT (":" type)? "=" expr ";"?
 expr          := binop | unop | postfix | primary
 postfix       := primary ("?" | "." IDENT ("(" args? ")")? | "[" expr "]")*
 primary       := if_expr | loop_expr | match_expr | call_expr | array_lit | struct_lit
-               | INT | STRING | BOOL | IDENT | "(" expr ")"
+               | INT | STRING | BOOL | path_ident | "(" expr ")"
 array_lit     := "[" (expr ";" INT | (expr ("," expr)* ","?)?) "]"
 if_expr       := "if" expr block ("else" (if_expr | block))?
 loop_expr     := "loop" block
 match_expr    := "match" expr "{" (pattern "=>" expr ("," pattern "=>" expr)* ","?)? "}"
-pattern       := "_" | BOOL | INT | IDENT ("(" IDENT ")")?
+pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 ```
 
-Module-qualified `::` paths are staged for `t-v02-modules`. `guide.rs` `LLGUIDANCE_EBNF` mirrors this exact `frontend.rs` grammar (`SN-DEF-004` closed by `t-v01-ebnf-sync`; `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` lowering implemented in `t-v01-real-types`).
+`sn.toml` manifests, deterministic multi-file module graphs, visibility checks, `::` paths, and `SHA-256` `sn.lock` lockfiles are implemented by `t-v02-modules` (`pkg-check`, `pkg-lock`, `pkg-emit-c11`). `guide.rs` `LLGUIDANCE_EBNF` mirrors this exact `frontend.rs` grammar (`SN-DEF-004` closed by `t-v01-ebnf-sync`; `Option<T>`, `Result<T, E>`, tagged enums, and `[T; N]` lowering implemented in `t-v01-real-types`).
 
 * **Primitive types:** `Unit`, `Bool`, `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`, `F32`, `F64`, `Str`, `Bytes`.
 * **Effect identifiers:** `Io`, `Timer`, `Task`, `Alloc`, `BlockFfi`, `PqcKem`, `PqcSign`, `Entropy`.

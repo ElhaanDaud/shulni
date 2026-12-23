@@ -1709,8 +1709,12 @@ fn v01_ebnf_matches_frontend_constructs_and_rejects_drift() -> Result<(), String
         "EBNF must not advertise unlexable FLOAT literals"
     );
     assert!(
-        !ebnf.contains("\"::\""),
-        "EBNF must not advertise :: paths before t-v01-real-types / t-v02-modules"
+        ebnf.contains("\"::\""),
+        "EBNF must advertise :: paths after t-v02-modules"
+    );
+    assert!(
+        ebnf.contains("\"use\""),
+        "EBNF must advertise use declarations after t-v02-modules"
     );
 
     // Negative validator checks: missing required token, undefined RHS rule, FLOAT re-entry.
@@ -1818,14 +1822,18 @@ pub fn exercise(a: U64, b: U64, arr: [U64; 4], s: Pair) -> U64 ! {Alloc, Io} req
         parse_module("ebnf_showcase.sn", &fmt1).map_err(|e| format!("showcase reparse: {e:?}"))?;
     assert_eq!(fmt1, format_module(&ast2), "showcase formatter drift");
 
-    // Confirm frontend.rs still rejects FLOAT and :: paths so EBNF stays sound.
+    // Confirm frontend.rs still rejects FLOAT and invalid single-segment use, and accepts :: paths.
     assert!(
         parse_module("bad_float.sn", "pub fn f() -> U64 ! {} { 3.14 }").is_err(),
         "expected frontend.rs to reject float literal"
     );
     assert!(
-        parse_module("bad_path.sn", "pub fn f() -> U64 ! {} { Foo::Bar }").is_err(),
-        "expected frontend.rs to reject :: path"
+        parse_module("bad_use.sn", "use Foo\npub fn f() -> U64 ! {} { 0 }").is_err(),
+        "expected frontend.rs to reject single-segment use declaration"
+    );
+    assert!(
+        parse_module("good_path.sn", "pub fn f() -> U64 ! {} { Foo::Bar }").is_ok(),
+        "expected frontend.rs to accept :: path after t-v02-modules"
     );
     Ok(())
 }
@@ -3835,5 +3843,245 @@ pub fn bad_rec(n: U64) -> U64 ! {Io} {
         .ok_or("expected SN_IR_02 for effectful recursion")?;
     assert!(rec_errs.iter().any(|d| d.code == "SN_IR_02"));
 
+    Ok(())
+}
+
+#[test]
+fn v02_modules_manifest_visibility_lockfile_and_c11_under_ubsan() -> Result<(), String> {
+    let dir = temp_dir("v02-modules");
+    let math_src_dir = dir.join("mathlib/src");
+    let app_src_dir = dir.join("app/src");
+    fs::create_dir_all(&math_src_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&app_src_dir).map_err(|e| e.to_string())?;
+
+    fs::write(
+        dir.join("mathlib/sn.toml"),
+        "[package]\nname = \"mathlib\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        math_src_dir.join("lib.sn"),
+        "pub fn scale(x: U64) -> U64 ! {} {\n    x * 2 + secret_helper()\n}\n\nfn secret_helper() -> U64 ! {} {\n    1\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        math_src_dir.join("vec.sn"),
+        "pub struct Vec2 {\n    x: U64,\n    y: U64,\n}\n\npub const BIAS: U64 = 5\n\npub fn dot(a: Vec2, b: Vec2) -> U64 ! {} {\n    a.x * b.x + a.y * b.y\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    fs::write(
+        dir.join("app/sn.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nmathlib = { path = \"../mathlib\" }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let geom_path = app_src_dir.join("geometry.sn");
+    let geom_src = "\
+struct Hidden {
+    v: U64,
+}
+
+pub enum Shape {
+    Circle(U64),
+    Square(U64),
+}
+
+pub fn area(s: Shape) -> U64 ! {} {
+    match s {
+        Shape::Circle(r) => r * r * 3,
+        Shape::Square(w) => w * w,
+    }
+}
+";
+    fs::write(&geom_path, geom_src).map_err(|e| e.to_string())?;
+    fs::write(
+        app_src_dir.join("io_helper.sn"),
+        "extern fn ext_tick(v: U64) -> U64 ! {Timer}\n\npub fn timed_bump(v: U64) -> U64 ! {Timer} {\n    let t = ext_tick(v)\n    t + 4\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let app_lib_src = "\
+pub use geometry::Shape
+use mathlib::vec::Vec2
+use mathlib::vec::dot as vec_dot
+
+pub fn run_app(r: U64) -> U64 ! {Timer} {
+    let v1 = Vec2 { x: r, y: 2 }
+    let v2 = Vec2 { x: 3, y: mathlib::vec::BIAS }
+    let d = vec_dot(v1, v2)
+    let a = geometry::area(Shape::Circle(r))
+    let s = mathlib::scale(d + a)
+    let out = io_helper::timed_bump(s)
+    out
+}
+";
+    let app_lib_path = app_src_dir.join("lib.sn");
+    let parsed = parse_module("lib.sn", app_lib_src).map_err(|e| format!("parse: {e:?}"))?;
+    let formatted = format_module(&parsed);
+    let reparsed = parse_module("lib.sn", &formatted).map_err(|e| format!("reparse: {e:?}"))?;
+    assert_eq!(
+        formatted,
+        format_module(&reparsed),
+        "use/:: fmt not idempotent"
+    );
+    fs::write(&app_lib_path, &formatted).map_err(|e| e.to_string())?;
+
+    let manifest_path = dir.join("app/sn.toml");
+    let (loaded, ir) =
+        srx_sn::pkg::check_package(&manifest_path).map_err(|e| format!("pkg check: {e:?}"))?;
+    let app_pos = loaded
+        .module_order
+        .iter()
+        .position(|m| m == "app")
+        .ok_or("missing app in module_order")?;
+    assert_eq!(app_pos, loaded.module_order.len() - 1);
+
+    let run_fn = ir
+        .functions
+        .iter()
+        .find(|f| f.name == "run_app")
+        .ok_or("missing run_app")?;
+    assert!(
+        run_fn
+            .frame_layout
+            .subframe_unions
+            .iter()
+            .any(|(callee, _)| callee == "io_helper__timed_bump"),
+        "expected cross-module io_helper__timed_bump subframe, got {:?}",
+        run_fn.frame_layout.subframe_unions
+    );
+
+    // Lockfile generation and SHA-256 tamper rejection.
+    let lock_text = srx_sn::pkg::render_lockfile(&loaded.lock);
+    srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+    fs::write(&geom_path, format!("{geom_src}\n")).map_err(|e| e.to_string())?;
+    let (reloaded, _) =
+        srx_sn::pkg::check_package(&manifest_path).map_err(|e| format!("recheck: {e:?}"))?;
+    assert!(
+        srx_sn::pkg::verify_lockfile(&lock_text, &reloaded.lock).is_err(),
+        "expected sn.lock drift after editing geometry.sn"
+    );
+    fs::write(&geom_path, geom_src).map_err(|e| e.to_string())?;
+
+    // Strict ISO C11 + UBSan execution across multi-file + cross-package graph.
+    let artifacts = emit_c11(&ir, "app").map_err(|e| format!("emit_c11: {e:?}"))?;
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&artifacts, &out_dir, &abi_dir, "app")?;
+    let driver_path = out_dir.join("driver.c");
+    fs::write(
+        &driver_path,
+        r#"
+#include "app.h"
+#include <stdint.h>
+#include <stdio.h>
+
+uint64_t ext_tick(uint64_t v) {
+    return v + 10ull;
+}
+
+int main(void) {
+    /*
+      r = 4
+      v1 = {4, 2}, v2 = {3, 5} -> dot = 12 + 10 = 22
+      area(Circle(4)) = 4 * 4 * 3 = 48
+      scale(22 + 48) = scale(70) = 70 * 2 + 1 = 141
+      timed_bump(141) = (141 + 10) + 4 = 155
+    */
+    uint64_t got = sn_run_app(4ull);
+    if (got != 155ull) {
+        fprintf(stderr, "sn_run_app mismatch: got=%llu exp=155\n",
+            (unsigned long long)got);
+        return 1;
+    }
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+    let bin_path = out_dir.join(format!("app_bin{}", std::env::consts::EXE_SUFFIX));
+    let app_c = out_dir.join("app.c");
+    let tc = C11Toolchain::detect();
+    tc.compile_and_link(
+        &out_dir,
+        &abi_dir,
+        &[&app_c, &driver_path],
+        &bin_path,
+        false,
+        false,
+        SanMode::Ubsan,
+    )?;
+    let run = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("run app_bin: {e}"))?;
+    assert!(
+        run.status.success(),
+        "app_bin failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Negative visibility, cycle, missing-module, and unresolved-symbol checks.
+    fs::write(
+        &app_lib_path,
+        "pub fn bad() -> U64 ! {} {\n    mathlib::secret_helper()\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let priv_fn_errs = srx_sn::pkg::check_package(&manifest_path)
+        .err()
+        .ok_or("expected MOD_PRIVATE for mathlib::secret_helper")?;
+    assert!(priv_fn_errs.iter().any(|d| d.code == "MOD_PRIVATE"));
+
+    fs::write(
+        &app_lib_path,
+        "use geometry::Hidden\npub fn bad() -> U64 ! {} {\n    0\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let priv_ty_errs = srx_sn::pkg::check_package(&manifest_path)
+        .err()
+        .ok_or("expected MOD_PRIVATE for geometry::Hidden")?;
+    assert!(priv_ty_errs.iter().any(|d| d.code == "MOD_PRIVATE"));
+
+    fs::write(
+        &app_lib_path,
+        "use ghost::run\npub fn bad() -> U64 ! {} {\n    0\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let not_found_errs = srx_sn::pkg::check_package(&manifest_path)
+        .err()
+        .ok_or("expected MOD_NOT_FOUND for ghost::run")?;
+    assert!(not_found_errs.iter().any(|d| d.code == "MOD_NOT_FOUND"));
+
+    fs::write(
+        &app_lib_path,
+        "use geometry::no_such_fn\npub fn bad() -> U64 ! {} {\n    0\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let unresolved_errs = srx_sn::pkg::check_package(&manifest_path)
+        .err()
+        .ok_or("expected MOD_UNRESOLVED for geometry::no_such_fn")?;
+    assert!(unresolved_errs.iter().any(|d| d.code == "MOD_UNRESOLVED"));
+
+    fs::write(
+        app_src_dir.join("cyc_a.sn"),
+        "pub fn fa() -> U64 ! {} {\n    cyc_b::fb()\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        app_src_dir.join("cyc_b.sn"),
+        "pub fn fb() -> U64 ! {} {\n    cyc_a::fa()\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &app_lib_path,
+        "pub fn bad() -> U64 ! {} {\n    cyc_a::fa()\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let cyc_errs = srx_sn::pkg::check_package(&manifest_path)
+        .err()
+        .ok_or("expected MOD_CYCLE for cyc_a <-> cyc_b")?;
+    assert!(cyc_errs.iter().any(|d| d.code == "MOD_CYCLE"));
+
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

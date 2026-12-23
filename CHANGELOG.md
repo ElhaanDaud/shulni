@@ -10,6 +10,7 @@ All notable changes to Shulni are documented in this file. This project follows 
 
 ### Added
 
+* Implemented `t-v02-modules`: `sn.toml` package manifests, `use`/`pub use`/`as` imports and `::`-qualified paths (zero lexer token changes for `G8` Stage 2 parity), deterministic topological module loading with cycle detection (`MOD_CYCLE`), visibility enforcement (`MOD_PRIVATE`, `MOD_UNRESOLVED`, `MOD_NOT_FOUND`), hygienic cross-module AST merging, `SHA-256` `sn.lock` lockfiles, `pkg-check`/`pkg-lock`/`pkg-emit-c11` CLI subcommands, and `guide.rs`/`specs/sn.md` EBNF sync.
 * Closed `SN-DEF-003` (`t-v01-yield-hoisting`): implemented multi-block `Yield` state-machine hoisting in `crates/srx-sn/src/{ir,c11}.rs` with hoisted pointer-free live slots (including offset-only `srx_slice_t`), topological subframe union sizing, ISO C11 §5.2.4.1 `<= 1023`-case dispatch chunking, `_Static_assert` frame-size verification, and UBSan conformance tests.
 * Implemented `t-v01-real-types`: real zero-erasure ISO C11 lowering for `Option<T>`, `Result<T, E>`, tagged enums with payloads (rejecting `Secret<T>` payloads under `SN-INV-01`), fixed arrays `[T; N]` (array/repeat literals, bounds-checked indexing, and element assignment), `match` payload bindings, and `?` propagation (`SN-DEF-001` narrowed to user-defined parametric generics in `t-v02-generics`).
 * Added `rust-toolchain.toml`, `rustfmt.toml`, `about.toml`, `.srx/allowed_signers`, and `.srx/ste-glossary.toml`.

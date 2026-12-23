@@ -1,6 +1,6 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
-use srx_sn::{c11, cas, check_source, frontend, guide, inspect};
+use srx_sn::{c11, cas, check_source, frontend, guide, inspect, pkg};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|check|emit-c11|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf|graph|budget|fix-plan> [args...]"
+        "Usage: srx-sn <fmt|check|emit-c11|pkg-check|pkg-lock|pkg-emit-c11|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf|graph|budget|fix-plan> [args...]"
     );
 }
 
@@ -28,6 +28,9 @@ fn run() -> Result<(), (u8, String)> {
         "fmt" => cmd_fmt(rest),
         "check" => cmd_check(rest),
         "emit-c11" => cmd_emit_c11(rest),
+        "pkg-check" => cmd_pkg_check(rest),
+        "pkg-lock" => cmd_pkg_lock(rest),
+        "pkg-emit-c11" => cmd_pkg_emit_c11(rest),
         "cas-index" => cmd_cas_index(rest),
         "cas-patch" => cmd_cas_patch(rest),
         "map-trap" => cmd_map_trap(rest),
@@ -154,6 +157,138 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
             c11::emit_c11(&module, stem).map_err(|_| (1, "C11 emission rejected.".to_owned()))?;
         c11::write_artifacts(&artifacts, &out_dir, &abi_dir, stem).map_err(|e| (3, e))?;
     }
+    Ok(())
+}
+
+fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
+    let mut json = false;
+    let mut locked = false;
+    let mut manifest: Option<PathBuf> = None;
+    for a in args {
+        match a.as_str() {
+            "--json" => json = true,
+            "--locked" => locked = true,
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown pkg-check argument '{other}'.")));
+            }
+            p => manifest = Some(PathBuf::from(p)),
+        }
+    }
+    let Some(manifest_path) = manifest else {
+        return Err((3, "pkg-check requires a sn.toml path.".to_owned()));
+    };
+    let start = Instant::now();
+    let (loaded, _ir) = pkg::check_package(&manifest_path).map_err(|errs| {
+        let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+        for (i, d) in errs.iter().enumerate() {
+            if json {
+                println!(
+                    "{}",
+                    cas::format_diagnostic_jsonl(d, 0, &format!("@fn:{i}"), ms)
+                );
+            } else {
+                eprintln!(
+                    "{}:{}:{}: [{}] {}",
+                    d.file, d.span.line, d.span.col, d.code, d.message
+                );
+            }
+        }
+        (
+            1,
+            format!("Package check failed with {} error(s).", errs.len()),
+        )
+    })?;
+    if locked {
+        let lock_path = loaded.root_dir.join("sn.lock");
+        let lock_raw = fs::read_to_string(&lock_path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
+        pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
+    }
+    Ok(())
+}
+
+fn cmd_pkg_lock(args: &[String]) -> Result<(), (u8, String)> {
+    let mut check_only = false;
+    let mut manifest: Option<PathBuf> = None;
+    for a in args {
+        match a.as_str() {
+            "--check" => check_only = true,
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown pkg-lock argument '{other}'.")));
+            }
+            p => manifest = Some(PathBuf::from(p)),
+        }
+    }
+    let Some(manifest_path) = manifest else {
+        return Err((3, "pkg-lock requires a sn.toml path.".to_owned()));
+    };
+    let loaded = pkg::load_package(&manifest_path).map_err(|errs| {
+        for d in &errs {
+            eprintln!(
+                "{}:{}:{}: [{}] {}",
+                d.file, d.span.line, d.span.col, d.code, d.message
+            );
+        }
+        (1, "Package load failed before lock generation.".to_owned())
+    })?;
+    let lock_path = loaded.root_dir.join("sn.lock");
+    if check_only {
+        let existing = fs::read_to_string(&lock_path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
+        pkg::verify_lockfile(&existing, &loaded.lock).map_err(|e| (1, e))?;
+    } else {
+        let rendered = pkg::render_lockfile(&loaded.lock);
+        fs::write(&lock_path, rendered)
+            .map_err(|e| (3, format!("Failed writing '{}': {e}", lock_path.display())))?;
+    }
+    Ok(())
+}
+
+fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut abi_dir: Option<PathBuf> = None;
+    let mut locked = false;
+    let mut manifest: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out-dir" => {
+                i += 1;
+                out_dir = args.get(i).map(PathBuf::from);
+            }
+            "--abi-dir" => {
+                i += 1;
+                abi_dir = args.get(i).map(PathBuf::from);
+            }
+            "--locked" => locked = true,
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown pkg-emit-c11 argument '{other}'.")));
+            }
+            p => manifest = Some(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    let Some(manifest_path) = manifest else {
+        return Err((3, "pkg-emit-c11 requires a sn.toml path.".to_owned()));
+    };
+    let Some(out_dir) = out_dir else {
+        return Err((3, "pkg-emit-c11 requires --out-dir <dir>.".to_owned()));
+    };
+    let Some(abi_dir) = abi_dir else {
+        return Err((3, "pkg-emit-c11 requires --abi-dir <dir>.".to_owned()));
+    };
+    let (loaded, ir) = pkg::check_package(&manifest_path)
+        .map_err(|_| (1, "Package check failed before C11 emit.".to_owned()))?;
+    if locked {
+        let lock_path = loaded.root_dir.join("sn.lock");
+        let lock_raw = fs::read_to_string(&lock_path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
+        pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
+    }
+    let stem = loaded.manifest.name.replace('-', "_");
+    let artifacts =
+        c11::emit_c11(&ir, &stem).map_err(|_| (1, "C11 emission rejected.".to_owned()))?;
+    c11::write_artifacts(&artifacts, &out_dir, &abi_dir, &stem).map_err(|e| (3, e))?;
     Ok(())
 }
 
