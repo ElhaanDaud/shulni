@@ -136,6 +136,7 @@ fn page_shell(
     mobile_links.push_str(
         "<a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a>\
 <a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a>\
+<a href=\"https://app.shulni.dev/\" rel=\"noopener noreferrer\">Shulni App</a>\
 <a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
 <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (GUI)</a>",
     );
@@ -234,6 +235,7 @@ fn page_shell(
 <li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (pn)</a></li>\
 <li><a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a></li>\
 <li><a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a></li>\
+<li><a href=\"https://app.shulni.dev/\" rel=\"noopener noreferrer\">Shulni App</a></li>\
 <li><a href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Investors</a></li>\
 <li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
@@ -1833,7 +1835,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/docs/"),
     );
     s.push_str(&format!(
-        "\n## Sharbh Trinity\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.dev)](https://prangri.dev/): {}\n- [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/): Static signed Sharbh catalog\n- [Sharbh Marketplace (market.sharbh.dev)](https://market.sharbh.dev/): Zero-JS Sharbh catalog discovery\n- [Shulni Hub (hub.shulni.dev)](https://hub.shulni.dev/): Static signed Shulni catalog\n- [Shulni Marketplace (market.shulni.dev)](https://market.shulni.dev/): Zero-JS Shulni catalog discovery\n- [Prangri Hub (hub.prangri.dev)](https://hub.prangri.dev/): Static signed Prangri catalog\n- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/): Zero-JS Prangri catalog discovery\n",
+        "\n## Sharbh Trinity\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.dev)](https://prangri.dev/): {}\n- [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/): Static signed Sharbh catalog\n- [Sharbh Marketplace (market.sharbh.dev)](https://market.sharbh.dev/): Zero-JS Sharbh catalog discovery\n- [Sharbh App (app.sharbh.dev)](https://app.sharbh.dev/): Sharbh zero-trust web workspace\n- [Shulni Hub (hub.shulni.dev)](https://hub.shulni.dev/): Static signed Shulni catalog\n- [Shulni Marketplace (market.shulni.dev)](https://market.shulni.dev/): Zero-JS Shulni catalog discovery\n- [Shulni App (app.shulni.dev)](https://app.shulni.dev/): Shulni compiler companion portal\n- [Prangri Hub (hub.prangri.dev)](https://hub.prangri.dev/): Static signed Prangri catalog\n- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/): Zero-JS Prangri catalog discovery\n- [Prangri App (app.prangri.dev)](https://app.prangri.dev/): Prangri UI workbench portal\n",
         m.trinity_sharbh, m.trinity_shulni, m.trinity_prangri
     ));
     s.push_str("\n## Documentation\n");
