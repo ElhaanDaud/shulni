@@ -29,7 +29,7 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Run release soak loop on sn-base, sn-sys, and srx-sn
+      - name: Run release soak loop across all 6 workspace crates
         shell: bash
         run: |
           set -euo pipefail
@@ -42,11 +42,12 @@ jobs:
           START_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           for i in $(seq 1 "${ITERS}"); do
             echo "Soak iteration ${i}/${ITERS} (${MODE})"
-            cargo test --release -p sn-base -p sn-sys --lib
+            cargo test --release -p sn-base -p sn-sys -p sn-reg -p sn-bridge -p sn-lsp --tests
+            cargo test --release -p srx-sn --test fuzz_smoke --test dwarf_v5_sourcemap --test selfhost_stage2
           done
           cargo test --release -p srx-sn
           END_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          printf '{"mode":"%s","iterations":%d,"started_at":"%s","finished_at":"%s","status":"pass"}\n' \
+          printf '{"mode":"%s","iterations":%d,"crates":6,"started_at":"%s","finished_at":"%s","status":"pass"}\n' \
             "${MODE}" "${ITERS}" "${START_TS}" "${END_TS}" > soak-report.json
 
       - name: Upload soak report artifact

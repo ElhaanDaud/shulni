@@ -6,14 +6,17 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
-description = "Out-of-workspace cargo-fuzz harnesses for srx-sn lexer, parser, IR, edit-CAS, and C11 emitter."
+description = "Out-of-workspace cargo-fuzz harnesses for srx-sn, sn-lsp, sn-reg, and sn-bridge."
 
 [package.metadata]
 cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-srx-sn = { path = "../crates/srx-sn" }
+srx-sn = { path = "../crates/srx-sn", version = "0.0.1" }
+sn-lsp = { path = "../crates/sn-lsp", version = "0.0.1" }
+sn-reg = { path = "../crates/sn-reg", version = "0.0.1" }
+sn-bridge = { path = "../crates/sn-bridge", version = "0.0.1" }
 
 [[bin]]
 name = "lexer"
@@ -46,6 +49,34 @@ bench = false
 [[bin]]
 name = "c11_emit"
 path = "fuzz_targets/c11_emit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wasm_emit"
+path = "fuzz_targets/wasm_emit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lsp_json"
+path = "fuzz_targets/lsp_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reg_bundle"
+path = "fuzz_targets/reg_bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bridge_abi"
+path = "fuzz_targets/bridge_abi.rs"
 test = false
 doc = false
 bench = false
