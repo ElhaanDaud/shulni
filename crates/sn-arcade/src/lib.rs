@@ -340,4 +340,37 @@ mod tests {
             assert!(!e.game.game_over);
         }
     }
+
+    #[test]
+    fn rewind_mechanic_and_reduced_motion_shake_suppression_hold() {
+        use crate::effects::Payload;
+        let mut cas = EffectsGame::new_for(GameKind::Cas, 20_809, 0);
+        cas.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 0,
+            z: -12.0,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+        });
+        cas.apply_action(Action::Deny, &mut Vec::new());
+        assert!((cas.payloads[1].z - (-14.4)).abs() < 1e-4);
+
+        let mut eff = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
+        eff.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 0,
+            z: -12.0,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+        });
+        eff.apply_action(Action::Deny, &mut Vec::new());
+        assert!((eff.payloads[1].z - (-12.0)).abs() < 1e-4);
+
+        let mut rm = EffectsGame::new_for(GameKind::Effects, 20_809, OPT_REDUCED_MOTION);
+        rm.apply_action(Action::Allow, &mut Vec::new());
+        assert_eq!(rm.shake_timer, 0.0);
+        assert!(VS_SRC.len() + FS_SRC.len() <= GLSL_MAX_BYTES);
+    }
 }

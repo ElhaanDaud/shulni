@@ -1,9 +1,9 @@
 # Shulni Procedural 3D Developer Arcade (`sn-arcade`)
 
 * **Author:** Sarvex ☠ Jatasra
-* **Date:** 2026-12-22
+* **Date:** 2026-12-23
 * **Version:** `0.0.1`
-* **Status:** Proposed
+* **Status:** Implemented
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Shulni Architecture](./shulni.md) | [Stage 1 C11 ADR](../adr/0001-stage1-c11.md) | [Workspace Rules](../AGENTS.md) | [Sharbh Arcade](https://github.com/SharbhDev/sharbh/blob/main/design/arcade.md)
 
@@ -11,14 +11,14 @@
 
 ## Overview
 
-`sn-arcade` adds a standalone procedural 3D WebGL2 developer arcade to `shulni.sharbh.dev/learn/effects/`. Each run lasts 2 to 4 minutes inside pure-Rust WebAssembly crates (`crates/sn-arcade` and `crates/sn-arcade-sys`). Both crates stay outside the root `[workspace].members` runtime partition alongside `crates/sn-site` and hold zero cross-repository `../../` dependencies on `sharbh`.
+`sn-arcade` adds a four-title procedural 3D WebGL2 developer arcade (`effects`, `arena`, `secrets`, `cas`) to `shulni.sharbh.dev/learn/{effects,arena,secrets,cas}/` using a declarative `TitleSpec` table and one `boot.js` (`data-game-id="1|2|3|4"`). Each run lasts 2 to 4 minutes inside pure-Rust WebAssembly crates (`crates/sn-arcade` and `crates/sn-arcade-sys`). Both crates stay outside the root `[workspace].members` runtime partition alongside `crates/sn-site` and hold zero cross-repository `../../` dependencies on `sharbh`.
 
 The arcade targets two outcomes:
 
 1. **Tactile language pedagogy:** Teach Shulni effect rows, lexical arenas, affine `Secret<T>` opacity, and `edit-CAS` `@fn:k` handles under time pressure.
 2. **Organic developer growth:** Turn systems engineers and Rust builders into visitors and contributors of [SharbhDev/shulni](https://github.com/SharbhDev/shulni), [SharbhDev/sharbh](https://github.com/SharbhDev/sharbh), and [SharbhDev/prangri](https://github.com/SharbhDev/prangri).
 
-JavaScript and WebAssembly ship only on `shulni.sharbh.dev/learn/effects/` when `--arcade-dir` is active. Every other route on `shulni.sharbh.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`.
+JavaScript and WebAssembly ship only on `shulni.sharbh.dev/learn/{effects,arena,secrets,cas}/` when `--arcade-dir` is active (`301` redirects from `/play/*`). Every other route on `shulni.sharbh.dev` and all of `sharbhdev.github.io/shulni` remain `0 B` JS and `0 B` WASM with `script-src 'none'`. Sibling hubs run at `sharbh.dev/learn/play/` (`srx-arcade`) and `prangri.sharbh.dev/play/` (`pn-arcade`). The M3 upgrade adds dual-light GGX shading, a procedural emerald floor grid, gate-centered shockwaves, ACES filmic tone mapping, damped camera banking, micro-shake (`reduced_motion` safe), combo beacons, and per-title mechanics (`speed_mul`, `drift_amp`, `burst_chance`, `rewind_on_hit`, `gate_pulse_hz`).
 
 ### Key Terms
 
