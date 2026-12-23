@@ -876,3 +876,212 @@ pub fn use_helper(x: U64) -> U64 ! {Timer} {
     );
     Ok(())
 }
+
+#[test]
+fn lsp_document_highlight_folding_ranges_and_workspace_rename() -> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([])),
+    ]));
+    let init_resp = json::parse_json(&server.handle_message(&init_req)[0])?;
+    let caps = init_resp
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .ok_or("missing capabilities")?;
+    assert_eq!(
+        caps.get("documentHighlightProvider")
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("foldingRangeProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("renameProvider")
+            .and_then(|r| r.get("prepareProvider"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+
+    let lib_uri = "file:///tmp/sn-lsp-rename-lib.sn";
+    let main_uri = "file:///tmp/sn-lsp-rename-main.sn";
+    let lib_src = "\
+// Header line one
+// Header line two
+pub fn compute_sum(x: U64) -> U64 ! {} {
+    let mut acc = x;
+    acc = acc + 1;
+    acc
+}
+";
+    let main_src = "\
+pub fn run() -> U64 ! {} {
+    compute_sum(4)
+}
+";
+    for (uri, src) in [(lib_uri, lib_src), (main_uri, main_src)] {
+        server.handle_message(&json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("languageId", Json::s("shulni")),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(src)),
+                    ]),
+                )]),
+            ),
+        ])));
+    }
+
+    // 1. documentHighlight distinguishes write (3) vs read (2) and ignores keywords.
+    let hl_req = |id: i64, line: i64, col: i64| {
+        json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/documentHighlight")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(lib_uri))])),
+                    (
+                        "position",
+                        Json::obj([
+                            ("line", Json::Number(line)),
+                            ("character", Json::Number(col)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]))
+    };
+    let hl_acc = json::parse_json(&server.handle_message(&hl_req(2, 3, 12))[0])?;
+    let acc_items = hl_acc
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing highlights array")?;
+    assert_eq!(acc_items.len(), 4);
+    let kinds: Vec<i64> = acc_items
+        .iter()
+        .filter_map(|item| item.get("kind").and_then(Json::as_i64))
+        .collect();
+    assert_eq!(kinds, vec![3, 3, 2, 2]);
+
+    let hl_kw = json::parse_json(&server.handle_message(&hl_req(3, 2, 1))[0])?;
+    assert_eq!(
+        hl_kw.get("result").and_then(Json::as_array).map(<[_]>::len),
+        Some(0)
+    );
+
+    // 2. foldingRange emits both comment and region folds.
+    let fold_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(4)),
+        ("method", Json::s("textDocument/foldingRange")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(lib_uri))]))]),
+        ),
+    ]));
+    let fold_resp = json::parse_json(&server.handle_message(&fold_req)[0])?;
+    let folds = fold_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing folding ranges")?;
+    assert!(folds.iter().any(|f| {
+        f.get("kind").and_then(Json::as_str) == Some("comment")
+            && f.get("startLine").and_then(Json::as_i64) == Some(0)
+            && f.get("endLine").and_then(Json::as_i64) == Some(1)
+    }));
+    assert!(folds.iter().any(|f| {
+        f.get("kind").and_then(Json::as_str) == Some("region")
+            && f.get("startLine").and_then(Json::as_i64) == Some(2)
+            && f.get("endLine").and_then(Json::as_i64) == Some(6)
+    }));
+
+    // 3. prepareRename accepts identifiers and rejects keywords / primitive types.
+    let prep_req = |id: i64, line: i64, col: i64| {
+        json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/prepareRename")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(lib_uri))])),
+                    (
+                        "position",
+                        Json::obj([
+                            ("line", Json::Number(line)),
+                            ("character", Json::Number(col)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]))
+    };
+    let prep_ok = json::parse_json(&server.handle_message(&prep_req(5, 2, 8))[0])?;
+    assert_eq!(
+        prep_ok
+            .get("result")
+            .and_then(|r| r.get("placeholder"))
+            .and_then(Json::as_str),
+        Some("compute_sum")
+    );
+    let prep_kw = json::parse_json(&server.handle_message(&prep_req(6, 2, 1))[0])?;
+    assert_eq!(prep_kw.get("result"), Some(&Json::Null));
+    let prep_ty = json::parse_json(&server.handle_message(&prep_req(7, 2, 22))[0])?;
+    assert_eq!(prep_ty.get("result"), Some(&Json::Null));
+
+    // 4. Multi-file rename edits both lib.sn and main.sn.
+    let rename_req = |id: i64, new_name: &str| {
+        json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/rename")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(lib_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(2)), ("character", Json::Number(8))]),
+                    ),
+                    ("newName", Json::s(new_name)),
+                ]),
+            ),
+        ]))
+    };
+    let ren_ok = json::parse_json(&server.handle_message(&rename_req(8, "total_sum"))[0])?;
+    let changes = ren_ok
+        .get("result")
+        .and_then(|r| r.get("changes"))
+        .and_then(Json::as_object)
+        .ok_or("missing rename changes map")?;
+    assert_eq!(changes.len(), 2);
+    assert!(changes.contains_key(lib_uri));
+    assert!(changes.contains_key(main_uri));
+
+    // 5. Invalid rename targets fail closed with JSON-RPC -32602.
+    for (idx, bad) in ["fn", "async", "123bad"].iter().enumerate() {
+        let err_resp =
+            json::parse_json(&server.handle_message(&rename_req(10 + idx as i64, bad))[0])?;
+        assert_eq!(
+            err_resp
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Json::as_i64),
+            Some(-32602),
+            "expected -32602 for `{bad}`, got {err_resp:?}"
+        );
+    }
+    Ok(())
+}

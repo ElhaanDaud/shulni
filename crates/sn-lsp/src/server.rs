@@ -113,6 +113,12 @@ impl LspServer {
                         Json::obj([
                             ("textDocumentSync", Json::Number(1)),
                             ("hoverProvider", Json::Bool(true)),
+                            ("documentHighlightProvider", Json::Bool(true)),
+                            ("foldingRangeProvider", Json::Bool(true)),
+                            (
+                                "renameProvider",
+                                Json::obj([("prepareProvider", Json::Bool(true))]),
+                            ),
                             ("documentSymbolProvider", Json::Bool(true)),
                             ("workspaceSymbolProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
@@ -417,6 +423,71 @@ impl LspServer {
                     .map(|d| analysis::inlay_hints_json(d, sl, el))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
+            }
+            "textDocument/documentHighlight" => {
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::document_highlights_json(d, line, col))
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/foldingRange" => {
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(analysis::folding_ranges_json)
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/prepareRename" => {
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| analysis::prepare_rename_json(d, line, col))
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/rename" => {
+                let new_name = params.and_then(|p| p.get("newName")).and_then(Json::as_str);
+                match (extract_uri(params), extract_pos(params), new_name) {
+                    (Some(u), Some((line, col)), Some(name)) => {
+                        let Some(doc) = self.docs.get(u) else {
+                            return id
+                                .map(|req_id| {
+                                    vec![error_response(req_id, -32602, "document not open")]
+                                })
+                                .unwrap_or_default();
+                        };
+                        match analysis::rename_json(
+                            doc,
+                            &self.docs,
+                            self.workspace_root.as_deref(),
+                            line,
+                            col,
+                            name,
+                        ) {
+                            Ok(edit) => reply_ok(id, edit),
+                            Err(msg) => id
+                                .map(|req_id| vec![error_response(req_id, -32602, &msg)])
+                                .unwrap_or_default(),
+                        }
+                    }
+                    _ => id
+                        .map(|req_id| {
+                            vec![error_response(
+                                req_id,
+                                -32602,
+                                "missing textDocument, position, or newName",
+                            )]
+                        })
+                        .unwrap_or_default(),
+                }
             }
             other => match id {
                 Some(req_id) => vec![error_response(

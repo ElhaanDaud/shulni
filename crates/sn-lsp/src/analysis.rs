@@ -1567,3 +1567,254 @@ pub fn signature_help_json(
         ("activeParameter", Json::Number(i64::from(active_param))),
     ])
 }
+
+/// Returns `true` when `name` is a valid, non-reserved Shulni identifier suitable for rename.
+#[must_use]
+pub fn is_valid_rename_ident(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return false;
+    }
+    !KEYWORDS.contains(&name)
+        && !guide::FORBIDDEN_KEYWORDS.contains(&name)
+        && !PRIMITIVE_TYPES.contains(&name)
+}
+
+fn word_span_at_position(text: &str, line0: usize, col0: usize) -> Option<(String, u32, u32)> {
+    let line = text.lines().nth(line0)?;
+    let chars: Vec<char> = line.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let idx = if col0 < chars.len() && is_ident_char(chars[col0]) {
+        col0
+    } else if col0 > 0 && col0 <= chars.len() && is_ident_char(chars[col0 - 1]) {
+        col0 - 1
+    } else {
+        return None;
+    };
+    let mut start = idx;
+    while start > 0 && is_ident_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < chars.len() && is_ident_char(chars[end]) {
+        end += 1;
+    }
+    let word: String = chars[start..end].iter().collect();
+    Some((word, u32::try_from(start).ok()?, u32::try_from(end).ok()?))
+}
+
+fn is_write_occurrence(line: &str, sc: u32, ec: u32) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let start = sc as usize;
+    let end = ec as usize;
+    if start <= chars.len() {
+        let prefix: String = chars[..start].iter().collect();
+        let trimmed = prefix.trim_end();
+        for kw in [
+            "fn",
+            "struct",
+            "enum",
+            "interface",
+            "const",
+            "let mut",
+            "let",
+        ] {
+            if let Some(before) = trimmed.strip_suffix(kw)
+                && before.chars().last().is_none_or(|ch| !is_ident_char(ch))
+            {
+                return true;
+            }
+        }
+    }
+    if end <= chars.len() {
+        let mut idx = end;
+        while idx < chars.len() && chars[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+        if chars.get(idx) == Some(&'=') && chars.get(idx + 1) != Some(&'=') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Renders LSP `DocumentHighlight[]` for all in-document occurrences of the symbol at `(line0, col0)`.
+pub fn document_highlights_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
+    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+        return Json::Array(Vec::new());
+    };
+    if !is_valid_rename_ident(&word) {
+        return Json::Array(Vec::new());
+    }
+    let lines: Vec<&str> = doc.text.split('\n').collect();
+    let mut out = Vec::new();
+    for (sl, sc, el, ec) in find_ident_occurrences(&doc.text, &word) {
+        let kind = if lines
+            .get(sl as usize)
+            .is_some_and(|line| is_write_occurrence(line, sc, ec))
+        {
+            3i64 // Write
+        } else {
+            2i64 // Read
+        };
+        out.push(Json::obj([
+            ("range", lsp_range_json(sl, sc, el, ec)),
+            ("kind", Json::Number(kind)),
+        ]));
+    }
+    Json::Array(out)
+}
+
+/// Renders LSP `FoldingRange[]` for multi-line comment blocks and brace regions.
+pub fn folding_ranges_json(doc: &DocumentState) -> Json {
+    let mut ranges: Vec<(u32, u32, &'static str)> = Vec::new();
+
+    // Contiguous comment blocks.
+    let mut comment_start: Option<u32> = None;
+    let mut comment_end: u32 = 0;
+    for (idx, line) in doc.text.lines().enumerate() {
+        let line_no = u32::try_from(idx).unwrap_or(u32::MAX);
+        if line.trim_start().starts_with("//") {
+            if comment_start.is_none() {
+                comment_start = Some(line_no);
+            }
+            comment_end = line_no;
+        } else if let Some(start) = comment_start.take()
+            && comment_end > start
+        {
+            ranges.push((start, comment_end, "comment"));
+        }
+    }
+    if let Some(start) = comment_start
+        && comment_end > start
+    {
+        ranges.push((start, comment_end, "comment"));
+    }
+
+    // Multi-line brace regions, skipping comments and string literals.
+    let bytes = doc.text.as_bytes();
+    let mut stack: Vec<u32> = Vec::new();
+    let mut i = 0usize;
+    let mut line = 0u32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    if bytes[i + 1] == b'\n' {
+                        line = line.saturating_add(1);
+                    }
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\n' {
+                    line = line.saturating_add(1);
+                }
+                let done = bytes[i] == b'"';
+                i += 1;
+                if done {
+                    break;
+                }
+            }
+            continue;
+        }
+        if b == b'\n' {
+            line = line.saturating_add(1);
+        } else if b == b'{' {
+            stack.push(line);
+        } else if b == b'}'
+            && let Some(start_line) = stack.pop()
+            && line > start_line
+        {
+            ranges.push((start_line, line, "region"));
+        }
+        i += 1;
+    }
+
+    ranges.sort_unstable();
+    ranges.dedup();
+    Json::Array(
+        ranges
+            .into_iter()
+            .map(|(sl, el, kind)| {
+                Json::obj([
+                    ("startLine", Json::Number(i64::from(sl))),
+                    ("endLine", Json::Number(i64::from(el))),
+                    ("kind", Json::s(kind)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Validates and returns `{ range, placeholder }` for `textDocument/prepareRename`.
+pub fn prepare_rename_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
+    let Some((word, sc, ec)) = word_span_at_position(&doc.text, line0, col0) else {
+        return Json::Null;
+    };
+    if !is_valid_rename_ident(&word) {
+        return Json::Null;
+    }
+    let Ok(line_u32) = u32::try_from(line0) else {
+        return Json::Null;
+    };
+    Json::obj([
+        ("range", lsp_range_json(line_u32, sc, line_u32, ec)),
+        ("placeholder", Json::s(word)),
+    ])
+}
+
+/// Builds a multi-file LSP `WorkspaceEdit` renaming the symbol at `(line0, col0)` to `new_name`.
+pub fn rename_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    line0: usize,
+    col0: usize,
+    new_name: &str,
+) -> Result<Json, String> {
+    if !is_valid_rename_ident(new_name) {
+        return Err(format!("invalid Shulni identifier: {new_name}"));
+    }
+    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+        return Err("symbol at cursor cannot be renamed".to_owned());
+    };
+    if !is_valid_rename_ident(&word) {
+        return Err("symbol at cursor cannot be renamed".to_owned());
+    }
+    let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+    let mut changes: BTreeMap<String, Json> = BTreeMap::new();
+    for (path, text) in &sources {
+        let edits: Vec<Json> = find_ident_occurrences(text, &word)
+            .into_iter()
+            .map(|(sl, sc, el, ec)| {
+                Json::obj([
+                    ("range", lsp_range_json(sl, sc, el, ec)),
+                    ("newText", Json::s(new_name)),
+                ])
+            })
+            .collect();
+        if !edits.is_empty() {
+            changes.insert(workspace::path_to_file_uri(path), Json::Array(edits));
+        }
+    }
+    Ok(Json::obj([("changes", Json::Object(changes))]))
+}
