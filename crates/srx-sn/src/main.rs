@@ -12,7 +12,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|grammar-ebnf|graph|budget|fix-plan> [args...]"
+        "Usage: srx-sn <fmt|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan> [args...]"
     );
 }
 
@@ -40,6 +40,7 @@ fn run() -> Result<(), (u8, String)> {
         "cas-patch" => cmd_cas_patch(rest),
         "map-trap" => cmd_map_trap(rest),
         "stdlib-index" => cmd_stdlib_index(rest),
+        "guide" => cmd_guide(rest),
         "grammar-ebnf" => cmd_grammar_ebnf(rest),
         "graph" => cmd_graph(rest),
         "budget" => cmd_budget(rest),
@@ -511,10 +512,22 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn parse_wasm_preset(raw: &str) -> Result<wasm::HostPreset, (u8, String)> {
+    match raw {
+        "sbc-tight" => Ok(wasm::HostPreset::SbcTight),
+        "desktop-cli" => Ok(wasm::HostPreset::DesktopCli),
+        other => Err((
+            3,
+            format!("Unknown preset '{other}'. Expected 'sbc-tight' or 'desktop-cli'."),
+        )),
+    }
+}
+
 fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_dir: Option<PathBuf> = None;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
+    let mut host_preset = wasm::HostPreset::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -547,6 +560,20 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--contracts=");
                 contract_mode = parse_contract_mode(val)?;
             }
+            "--preset" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-wasm --preset requires 'sbc-tight' or 'desktop-cli'.".to_owned(),
+                    ));
+                };
+                host_preset = parse_wasm_preset(val)?;
+            }
+            other if other.starts_with("--preset=") => {
+                let val = other.trim_start_matches("--preset=");
+                host_preset = parse_wasm_preset(val)?;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown emit-wasm argument '{other}'.")));
             }
@@ -560,7 +587,10 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     if paths.is_empty() {
         return Err((3, "emit-wasm requires at least one .sn path.".to_owned()));
     }
-    let opts = wasm::WasmOptions { contract_mode };
+    let opts = wasm::WasmOptions {
+        contract_mode,
+        host_preset,
+    };
     for path in paths {
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
@@ -593,6 +623,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut locked = false;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
+    let mut host_preset = wasm::HostPreset::default();
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -626,6 +657,20 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--contracts=");
                 contract_mode = parse_contract_mode(val)?;
             }
+            "--preset" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --preset requires 'sbc-tight' or 'desktop-cli'.".to_owned(),
+                    ));
+                };
+                host_preset = parse_wasm_preset(val)?;
+            }
+            other if other.starts_with("--preset=") => {
+                let val = other.trim_start_matches("--preset=");
+                host_preset = parse_wasm_preset(val)?;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-wasm argument '{other}'.")));
             }
@@ -648,7 +693,10 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
     }
     let stem = loaded.manifest.name.replace('-', "_");
-    let opts = wasm::WasmOptions { contract_mode };
+    let opts = wasm::WasmOptions {
+        contract_mode,
+        host_preset,
+    };
     let artifacts = wasm::emit_wasm_with_options(&ir, &stem, opts).map_err(|errs| {
         for d in &errs {
             eprintln!(
@@ -1123,6 +1171,32 @@ fn cmd_stdlib_index(args: &[String]) -> Result<(), (u8, String)> {
     let index = guide::render_stdlib_index();
     let _tokens = guide::validate_stdlib_index(&index, max_tokens).map_err(|e| (1, e))?;
     print!("{index}");
+    Ok(())
+}
+
+fn cmd_guide(args: &[String]) -> Result<(), (u8, String)> {
+    let Some(topic) = args.first() else {
+        return Err((
+            3,
+            format!(
+                "guide requires one topic. Valid topics: {}.",
+                guide::GUIDE_TOPICS.join(", ")
+            ),
+        ));
+    };
+    if args.len() != 1 || topic.starts_with('-') {
+        return Err((
+            3,
+            format!(
+                "guide accepts exactly one topic argument. Valid topics: {}.",
+                guide::GUIDE_TOPICS.join(", ")
+            ),
+        ));
+    }
+    let card = guide::render_guide_card(topic).map_err(|e| (3, e))?;
+    let _tokens =
+        guide::validate_guide_card(&card, guide::MAX_GUIDE_CARD_TOKENS).map_err(|e| (1, e))?;
+    print!("{card}");
     Ok(())
 }
 

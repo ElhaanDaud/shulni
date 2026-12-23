@@ -344,6 +344,7 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
         "traps",
         WasmOptions {
             contract_mode: ContractMode::Trap,
+            ..WasmOptions::default()
         },
     )
     .map_err(|e| format!("{e:?}"))?;

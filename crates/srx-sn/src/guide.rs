@@ -6,6 +6,14 @@ pub const MAX_STDLIB_INDEX_TOKENS: usize = 2000;
 /// Hard token budget for the `sn-base::crypto` summary (`design/shulni.md` §4).
 pub const MAX_CRYPTO_INDEX_TOKENS: usize = 260;
 
+/// Hard token budget for each pull-only `srx-sn guide <topic>` card (`G15`).
+pub const MAX_GUIDE_CARD_TOKENS: usize = 400;
+
+/// Supported pull-only `srx-sn guide <topic>` topics.
+pub const GUIDE_TOPICS: [&str; 9] = [
+    "base", "slice", "lease", "math", "crypto", "sys", "entropy", "reactor", "spsc",
+];
+
 /// Wave 0 effects declared by `frontend::Effect`.
 pub const REQUIRED_EFFECTS: [&str; 8] = [
     "Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer",
@@ -451,4 +459,231 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
     }
 
     Ok(rule_count)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.is_empty() {
+        return bc.len();
+    }
+    if bc.is_empty() {
+        return ac.len();
+    }
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr: Vec<usize> = vec![0; bc.len() + 1];
+    for (i, &ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let del = prev[j + 1] + 1;
+            let ins = curr[j] + 1;
+            let sub = prev[j] + cost;
+            curr[j + 1] = del.min(ins).min(sub);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bc.len()]
+}
+
+/// Suggests the closest supported guide topic for a misspelled or prefixed query.
+pub fn suggest_guide_topic(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let stripped = lower
+        .strip_prefix("sn-base::")
+        .or_else(|| lower.strip_prefix("sn_base::"))
+        .or_else(|| lower.strip_prefix("sn-sys::"))
+        .or_else(|| lower.strip_prefix("sn_sys::"))
+        .or_else(|| lower.strip_prefix("sn-"))
+        .or_else(|| lower.strip_prefix("sn_"))
+        .unwrap_or(&lower);
+    if stripped.is_empty() {
+        return None;
+    }
+    if let Some(&pref) = GUIDE_TOPICS.iter().find(|t| t.starts_with(stripped)) {
+        return Some(pref);
+    }
+    let mut best: Option<(&'static str, usize)> = None;
+    for &topic in &GUIDE_TOPICS {
+        let d = levenshtein(stripped, topic);
+        if d <= 3 {
+            match best {
+                Some((_, prev_d)) if d >= prev_d => {}
+                _ => best = Some((topic, d)),
+            }
+        }
+    }
+    best.map(|(t, _)| t)
+}
+
+/// Validates a pull-only guide card's required fields and token budget.
+pub fn validate_guide_card(card: &str, max_tokens: usize) -> Result<usize, String> {
+    if !card.contains("schema_version: 1") {
+        return Err("Guide card missing 'schema_version: 1'.".to_owned());
+    }
+    if !card.contains("topic:") {
+        return Err("Guide card missing 'topic:' field.".to_owned());
+    }
+    if !card.contains("example:") {
+        return Err("Guide card missing 'example:' field.".to_owned());
+    }
+    let tokens = estimate_token_count(card);
+    if tokens > max_tokens {
+        return Err(format!(
+            "Guide card exceeds token budget: estimated {tokens} > max {max_tokens}."
+        ));
+    }
+    Ok(tokens)
+}
+
+/// Renders a pull-only YAML guide card (`<= 400` tokens) for `topic`.
+pub fn render_guide_card(topic: &str) -> Result<String, String> {
+    let key = topic.trim();
+    let card = match key {
+        "base" => {
+            "\
+schema_version: 1
+topic: base
+crate: sn-base
+summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
+apis: [math, slice, lease, crypto]
+invariants: \"No heap allocation, no exceptions, no hidden GC.\"
+example: |
+  use sn_base::math::trap_add_u64
+  pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
+"
+            .to_owned()
+        }
+        "slice" => {
+            "\
+schema_version: 1
+topic: slice
+crate: sn-base
+summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
+apis: [arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_remaining, arena_reset, arena_validate_slice]
+invariants: \"Bounds-checked against arena_id and offset+len; reset reclaims in O(1).\"
+example: |
+  use sn_base::slice::{arena_new, arena_alloc_zeroed, arena_reset}
+  pub fn demo() -> U32 ! {} { let a = arena_new(1); arena_reset(&mut a); 0 }
+"
+            .to_owned()
+        }
+        "lease" => {
+            "\
+schema_version: 1
+topic: lease
+crate: sn-base
+summary: \"Generational Stratum-3 slab pool (SlabPool16, Handle<U64>, LeaseState, LeaseError).\"
+apis: [slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live, slab_state_of]
+invariants: \"Stale or double-released generations return Err(LeaseError).\"
+example: |
+  use sn_base::lease::{slab_new, slab_acquire, slab_release_live}
+  pub fn demo() -> Result<Handle<U64>, LeaseError> ! {} { let p = slab_new(1); slab_acquire(&mut p) }
+"
+            .to_owned()
+        }
+        "math" => {
+            "\
+schema_version: 1
+topic: math
+crate: sn-base
+summary: \"Checked trapping and wrapping arithmetic plus TrapKind and SRX_ABI_VERSION.\"
+apis: [SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64]
+invariants: \"TrapKind covers AddOverflow, SubUnderflow, MulOverflow, DivByZero, DivOverflow, ShiftRange, Bounds.\"
+example: |
+  use sn_base::math::{trap_div_u64, wrap_add_u64}
+  pub fn demo(x: U64) -> U64 ! {} { wrap_add_u64(x, 1) }
+"
+            .to_owned()
+        }
+        "crypto" => {
+            let mut out = String::from(
+                "\
+schema_version: 1
+topic: crypto
+crate: sn-base
+summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails.\"
+",
+            );
+            for line in CRYPTO_INDEX_LINES {
+                out.push_str(line);
+                out.push('\n');
+            }
+            out.push_str(
+                "\
+example: |
+  @allow_secret
+  extern fn kem_op(h: Secret<Bytes>) -> U64 ! {PqcKem}
+  pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
+",
+            );
+            out
+        }
+        "sys" => {
+            "\
+schema_version: 1
+topic: sys
+crate: sn-sys
+summary: \"Zero-Alloc OS and hardware primitives (stdlib/sn-sys, depends on sn-base).\"
+apis: [spsc, entropy, reactor]
+invariants: \"spsc and reactor pass McuStaticVault; crypto leaves stay outside Tier 1 C11.\"
+example: |
+  use sn_sys::spsc::{spsc_new, spsc_is_empty}
+  pub fn demo() -> Bool ! {} { let r = spsc_new(); spsc_is_empty(&r) }
+"
+            .to_owned()
+        }
+        "entropy" => {
+            "\
+schema_version: 1
+topic: entropy
+crate: sn-sys
+summary: \"SP 800-90B-aligned RCT/APT monitor and RP2350 PCN 28 warm-up (EntropyHealth).\"
+apis: [entropy_new, entropy_with_cutoffs, entropy_feed_raw_sample, entropy_is_ready, entropy_consume_budget, entropy_notify_power_loss, entropy_reset_and_reseed]
+invariants: \"Faults latch until entropy_reset_and_reseed; power loss clears readiness.\"
+example: |
+  use sn_sys::entropy::{entropy_new, entropy_is_ready, SiliconStepping}
+  pub fn demo() -> Bool ! {} { let e = entropy_new(SiliconStepping::HostOs); entropy_is_ready(&e) }
+"
+            .to_owned()
+        }
+        "reactor" => {
+            "\
+schema_version: 1
+topic: reactor
+crate: sn-sys
+summary: \"Tickless CoreReactor16 and partitioned Net/Fs/Db BlockFfiPools (G12).\"
+apis: [PERIODIC_IDLE_TIMERS, SQPOLL_ENABLED, block_pools_new, block_pools_acquire, block_pools_release, reactor_new, reactor_submit_io, reactor_cancel_io, reactor_sweep_stuck_drains]
+invariants: \"PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false; hold zero LockGuard across yield.\"
+example: |
+  use sn_sys::reactor::{reactor_new, IdleWaitMode}
+  pub fn demo() -> U32 ! {} { let _r = reactor_new(1, IdleWaitMode::WfiWfeTickless); 0 }
+"
+            .to_owned()
+        }
+        "spsc" => {
+            "\
+schema_version: 1
+topic: spsc
+crate: sn-sys
+summary: \"Wait-free bounded FIFO SpscRing16 for RP2350 dual-core messaging (G11).\"
+apis: [SPSC_RING_16_CAP, SpscRing16, RingError, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full]
+invariants: \"Single producer, single consumer; full push returns Err(RingError).\"
+example: |
+  use sn_sys::spsc::{spsc_new, spsc_push, spsc_pop}
+  pub fn demo() -> Option<U64> ! {} { let r = spsc_new(); let _ = spsc_push(&mut r, 7); spsc_pop(&mut r) }
+"
+            .to_owned()
+        }
+        _ => {
+            let valid = GUIDE_TOPICS.join(", ");
+            return match suggest_guide_topic(key) {
+                Some(hint) => Err(format!(
+                    "Unknown guide topic '{key}'. Did you mean '{hint}'? Valid topics: {valid}."
+                )),
+                None => Err(format!("Unknown guide topic '{key}'. Valid topics: {valid}.")),
+            };
+        }
+    };
+    Ok(card)
 }

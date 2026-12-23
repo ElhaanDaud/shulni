@@ -21,14 +21,14 @@ This specification defines `sn-emit-wasm` (`Backend Tier 2`, `crates/srx-sn/src/
   * `PqcSign` -> `srx:pqc-sign/ops@0.3.0`
   * `BlockFfi` -> `srx:block-ffi/host@0.3.0`
 * **Timing boundary:** Guest `fuel` does **not** hide host wall-clock timing; `@crypto_leaf` functions fail with `WASM_NO_CRYPTO`, and `PqcKem`/`PqcSign` run in external constant-time archives.
-* **CLI:** Run `srx-sn emit-wasm --out-dir <dir> [--contracts erase|trap] <path...>` or `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] <sn.toml>`.
+* **CLI:** Run `srx-sn emit-wasm --out-dir <dir> [--contracts erase|trap] [--preset sbc-tight|desktop-cli] <path...>` or `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] [--preset sbc-tight|desktop-cli] <sn.toml>`.
 
 ## 2. Host-Tier DoS Presets and Guest Isolation (`Q3`)
 
 Hosts isolate Shulni and untrusted `anomalyco/blood` `wasm32` guests behind named presets:
 
-* **`sbc-tight`:** Targets `512 MiB` single-board computers (`SBCs`, `<= 32 MiB` idle `VmRSS`). Enforces strict linear-memory, table, fuel, epoch-deadline, and `cabi_realloc` caps.
-* **`desktop-cli`:** Targets desktop and CLI guests (such as `bgrep` and `bjq`). Raises memory and allocation ceilings while keeping bounded deadlines.
+* **`sbc-tight`:** Targets `512 MiB` single-board computers (`SBCs`, `<= 32 MiB` idle `VmRSS`). `HostPreset::SbcTight` sets `128` max pages (`8 MiB`), `64 KiB` `cabi_realloc` cap, `64 KiB` stream chunks, `1,000,000` fuel, and `64` PQC calls/s.
+* **`desktop-cli`:** Targets desktop and CLI guests (`bgrep`, `bjq`, `pn-web`). `HostPreset::DesktopCli` sets `256` max pages (`16 MiB`), `1 MiB` `cabi_realloc` cap, `256 KiB` stream chunks, `20,000,000` fuel, and `512` PQC calls/s.
 * **Required `wasmtime` controls:** Configure `fuel`, cooperative `epoch_interruption` (`N × quantum`), `StoreLimits` (linear memory and tables), per-call and cumulative `cabi_realloc` limits with store reset policy, and chunked streaming (`64–256 KiB` frames) for oversized payloads.
 * **Memory and secret isolation:** Enforce zero shared linear memory between guests. Marshal `srx_slice_t` and Blood inline strings through canonical `WIT` `(ptr, len)` copies. Keep zero plaintext `Secret<T>` bytes inside guest memory. Use per-instance opaque `u64` handle tables with Cedar authorization checks and PQC call rate limits.
 
@@ -38,4 +38,5 @@ Finalize exact numeric defaults during `v0.3.0` profiling on real `pn-web` and B
 
 * `crates/srx-sn/tests/wasm_g10.rs` runs `10,000` differential programs across `Backend Tier 1` (ISO C11) and `Backend Tier 2` (`wasm32` in V8).
 * Return values are bit-identical (`0` disagreements) with deterministic traps aligned with `crates/sn-base/src/math.rs`: `TrapKind::AddOverflow`, `TrapKind::SubUnderflow`, `TrapKind::MulOverflow`, `TrapKind::DivByZero`, `TrapKind::DivOverflow`, `TrapKind::ShiftRange` (`>= 64`), and `TrapKind::Bounds`.
+* `crates/srx-sn/tests/wasm_blood_wit.rs` validates `HostPreset` memory caps and host-mediated `WIT` isolation between Shulni and untrusted Blood-model guests.
 * Test `anomalyco/blood` interoperability via host-mediated `WIT` fixtures only.

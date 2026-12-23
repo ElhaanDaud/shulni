@@ -19,10 +19,71 @@ pub struct WasmArtifacts {
     pub source_map_yaml: String,
 }
 
+/// Host-tier DoS and isolation preset (`specs/wasm.md` §2, `Q3`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostPreset {
+    /// Targets `512 MiB` SBCs (`<= 32 MiB` idle `VmRSS`).
+    SbcTight,
+    /// Targets desktop and CLI guests (`bgrep`, `bjq`, `pn-web`).
+    #[default]
+    DesktopCli,
+}
+
+impl HostPreset {
+    /// Returns the canonical CLI name for this preset.
+    pub const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::SbcTight => "sbc-tight",
+            Self::DesktopCli => "desktop-cli",
+        }
+    }
+
+    /// Maximum linear memory size in `64 KiB` pages.
+    pub const fn max_mem_pages(self) -> u32 {
+        match self {
+            Self::SbcTight => 128,
+            Self::DesktopCli => MAX_MEM_PAGES,
+        }
+    }
+
+    /// Cumulative per-invocation `cabi_realloc` cap in bytes.
+    pub const fn max_realloc_bytes(self) -> u32 {
+        match self {
+            Self::SbcTight => 65_536,
+            Self::DesktopCli => 1_048_576,
+        }
+    }
+
+    /// Chunked host-mediated stream frame size in bytes.
+    pub const fn chunk_stream_bytes(self) -> u32 {
+        match self {
+            Self::SbcTight => 65_536,
+            Self::DesktopCli => 262_144,
+        }
+    }
+
+    /// Default execution fuel budget per guest invocation.
+    pub const fn fuel_budget(self) -> u64 {
+        match self {
+            Self::SbcTight => 1_000_000,
+            Self::DesktopCli => 20_000_000,
+        }
+    }
+
+    /// Maximum host PQC calls allowed per second per instance.
+    pub const fn pqc_rate_limit_per_sec(self) -> u32 {
+        match self {
+            Self::SbcTight => 64,
+            Self::DesktopCli => 512,
+        }
+    }
+}
+
 /// Options controlling `Backend Tier 2` code emission.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WasmOptions {
     pub contract_mode: ContractMode,
+    pub host_preset: HostPreset,
 }
 
 /// Secondary `G17.3` crypto-exclusion token scan shared with `Backend Tier 1`.
@@ -513,13 +574,13 @@ pub fn emit_wasm_with_options(
         write_section(&mut wasm, 3, &sec);
     }
 
-    // Section 5: Memory (1 linear memory, min 16 pages = 1 MiB, max 256 pages = 16 MiB)
+    // Section 5: Memory (1 linear memory, min 16 pages = 1 MiB, max per host preset)
     {
         let mut sec = Vec::new();
         write_uleb128(&mut sec, 1);
         sec.push(0x01); // has max
         write_uleb128(&mut sec, u64::from(MIN_MEM_PAGES));
-        write_uleb128(&mut sec, u64::from(MAX_MEM_PAGES));
+        write_uleb128(&mut sec, u64::from(options.host_preset.max_mem_pages()));
         write_section(&mut wasm, 5, &sec);
     }
 
@@ -585,6 +646,16 @@ pub fn emit_wasm_with_options(
     let mut map = String::new();
     let _ = writeln!(map, "schema_version: 1");
     let _ = writeln!(map, "target: \"wasm32-wasi-0.3\"");
+    let _ = writeln!(
+        map,
+        "host_preset: \"{}\"",
+        options.host_preset.canonical_name()
+    );
+    let _ = writeln!(
+        map,
+        "max_mem_pages: {}",
+        options.host_preset.max_mem_pages()
+    );
     let _ = writeln!(map, "file: \"{}\"", module.module_path);
     let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
     let _ = writeln!(map, "entries:");

@@ -6415,3 +6415,63 @@ pub fn trap_const(a: U64) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn cp5_guide_pull_cards_budget_and_fuzzy_errors() -> Result<(), String> {
+    let idx = srx_sn::guide::render_stdlib_index();
+    let idx_tokens =
+        srx_sn::guide::validate_stdlib_index(&idx, srx_sn::guide::MAX_STDLIB_INDEX_TOKENS)?;
+    assert!(idx_tokens <= srx_sn::guide::MAX_STDLIB_INDEX_TOKENS);
+
+    let crypto_idx = srx_sn::guide::render_crypto_index();
+    for topic in srx_sn::guide::GUIDE_TOPICS {
+        let card = srx_sn::guide::render_guide_card(topic)?;
+        let tok = srx_sn::guide::validate_guide_card(&card, srx_sn::guide::MAX_GUIDE_CARD_TOKENS)?;
+        assert!(tok <= srx_sn::guide::MAX_GUIDE_CARD_TOKENS);
+        assert!(card.contains(&format!("topic: {topic}\n")));
+        if topic == "crypto" {
+            for line in crypto_idx.lines() {
+                assert!(card.contains(line), "crypto card missing line: {line}");
+            }
+        }
+    }
+
+    assert_eq!(srx_sn::guide::suggest_guide_topic("cripto"), Some("crypto"));
+    assert_eq!(
+        srx_sn::guide::suggest_guide_topic("sn-base::slc"),
+        Some("slice")
+    );
+    assert_eq!(
+        srx_sn::guide::suggest_guide_topic("sn_sys::react"),
+        Some("reactor")
+    );
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let ok = Command::new(bin)
+        .args(["guide", "crypto"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains("topic: crypto"));
+    assert!(out.contains("SN-INV-01"));
+
+    let bad = Command::new(bin)
+        .args(["guide", "cripto"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(bad.status.code(), Some(3));
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(bad_err.contains("crypto"), "expected fuzzy hint: {bad_err}");
+
+    let missing = Command::new(bin)
+        .arg("guide")
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(missing.status.code(), Some(3));
+    Ok(())
+}
