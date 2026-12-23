@@ -220,7 +220,8 @@ pub fn verify_site_with_arcade(
             )));
         }
 
-        check_external_assets(path, &html)?;
+        let allow_sharbh_pitch_media = target == SiteTarget::Website && rel_out == "index.html";
+        check_external_assets(path, &html, allow_sharbh_pitch_media)?;
         check_img_dimensions(path, &html)?;
         check_ids_and_labels(path, &html)?;
         check_internal_links(out_dir, path, &html, base_path, &mut broken)?;
@@ -505,7 +506,11 @@ fn walk_out(root: &Path, dir: &Path, acc: &mut WalkAcc) -> Result<(), SiteError>
     Ok(())
 }
 
-fn check_external_assets(path: &Path, html: &str) -> Result<(), SiteError> {
+fn check_external_assets(
+    path: &Path,
+    html: &str,
+    allow_sharbh_pitch_media: bool,
+) -> Result<(), SiteError> {
     for attr in ["src=\"", "srcset=\""] {
         let mut rest = html;
         while let Some(pos) = rest.find(attr) {
@@ -513,7 +518,10 @@ fn check_external_assets(path: &Path, html: &str) -> Result<(), SiteError> {
             let Some(end) = after.find('"') else { break };
             let val = &after[..end];
             let lower = val.to_ascii_lowercase();
-            if lower.starts_with("http://") || lower.starts_with("https://") {
+            if (lower.starts_with("http://") || lower.starts_with("https://"))
+                && !(allow_sharbh_pitch_media
+                    && val.starts_with("https://sharbh.dev/assets/pitch/media/"))
+            {
                 return Err(SiteError::SecurityViolation(format!(
                     "{}: external asset reference '{val}'.",
                     path.display()

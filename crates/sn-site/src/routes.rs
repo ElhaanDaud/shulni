@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
 
@@ -400,7 +400,7 @@ pub fn emit_site(
 
     // Home page
     let arcade_enabled = arcade.is_some();
-    let home = render_home(data, bundle, drills.len(), arcade_enabled, resolver);
+    let home = render_home(data, bundle, drills.len(), arcade_enabled, target, resolver);
     insert(
         "/",
         &data.messaging.title,
@@ -744,6 +744,7 @@ fn render_home(
     bundle: &WaveBundle,
     drill_count: usize,
     arcade_enabled: bool,
+    target: SiteTarget,
     resolver: &UrlResolver,
 ) -> String {
     let blood = bundle.modules.first();
@@ -778,6 +779,32 @@ fn render_home(
     } else {
         "This build ships 0 B JS and 0 B WASM on every route under <code>script-src 'none'</code>."
             .to_owned()
+    };
+    let pitch_section = if target == SiteTarget::Website {
+        "<section id=\"pitch\" class=\"pitch-embed\" aria-label=\"Sharbh Trinity Presentation Walkthrough\">\n\
+<div class=\"card\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY &middot; INFORMATIONAL THESIS</div><h2>Narrated Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.</p></div><a class=\"btn\" href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Open 10-Slide Deck</a></div>\n\
+<figure class=\"pitch-media\">\n\
+<video class=\"pitch-video\" controls preload=\"none\" crossorigin=\"anonymous\" poster=\"https://sharbh.dev/assets/pitch/media/9585270893b658d200f96589eef7e68da00bf9e1dea66c649ce8125b852230fe-poster.png\">\n\
+<source src=\"https://sharbh.dev/assets/pitch/media/887646df4b0c810798527423b490ee2f5bc9025e5e0f5f0c753756fa6e272a2b-sharbh-pitch.mp4\" type=\"video/mp4\">\n\
+<track kind=\"captions\" src=\"https://sharbh.dev/assets/pitch/media/14cfa280f164cdef16f067077a51ccfcdba7910a39f2dcb7705c64d4730454ba-captions.vtt\" srclang=\"en\" label=\"English\" default>\n\
+</video>\n\
+</figure>\n\
+<div class=\"pitch-media\">\n\
+<audio class=\"pitch-audio\" controls preload=\"none\">\n\
+<source src=\"https://sharbh.dev/assets/pitch/media/a99713adf463fcf1f144b6e6d61953cc2f0b44ddea22a9ba09101af28a3b8896-sharbh-pitch.m4a\" type=\"audio/mp4\">\n\
+<source src=\"https://sharbh.dev/assets/pitch/media/50e989f38ad5284e7b22a6a6a88e550b62300b4793bae90147dd9743de907081-sharbh-pitch.opus\" type=\"audio/ogg; codecs=opus\">\n\
+</audio>\n\
+</div>\n\
+<p class=\"pitch-links\">Signed release <code>pitch-v0.0.1-r3</code> (<code>8094f4563f2f</code>): \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
+</div>\n\
+</section>\n"
+    } else {
+        ""
     };
 
     format!(
@@ -855,6 +882,7 @@ fn render_home(
 <div class=\"card card--active\"><div><div class=\"eyebrow\">LANGUAGE &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">shulni.dev</span></div>\
 </div>\n\
 </section>\n\
+{pitch_section}\
 <section id=\"quick-start\" class=\"repro-section\"><div class=\"card\"><h2>Quick Start</h2>\
 <p class=\"muted\">Build the compiler workspace and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
