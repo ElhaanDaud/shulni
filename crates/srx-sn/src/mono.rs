@@ -4,8 +4,8 @@
 //! concrete, zero-vtable ISO C11-ready AST items before `ir::lower_and_check`.
 
 use crate::frontend::{
-    BinOp, Diagnostic, Effect, EnumDecl, Expr, Field, FixKind, FnDecl, InterfaceDecl, MatchArm,
-    Module, Param, Span, Stmt, Ty, UnOp, Variant,
+    BinOp, Diagnostic, Effect, EnumDecl, Expr, Field, FixKind, FnDecl, InterfaceDecl, ItemAttrs,
+    MatchArm, Module, Param, Span, Stmt, Ty, UnOp, Variant,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -210,7 +210,9 @@ fn needs_monomorphization(m: &Module) -> bool {
         !f.type_params.is_empty()
             || ty_has_user_generic(&f.ret_ty)
             || f.params.iter().any(|p| ty_has_user_generic(&p.ty))
-            || f.contracts.iter().any(|c| expr_has_generics(&c.expr))
+            || f.contracts.iter().any(|c| {
+                expr_has_generics(&c.expr) || c.fallback.as_ref().is_some_and(expr_has_generics)
+            })
             || stmts_have_generics(&f.body)
     })
 }
@@ -1473,7 +1475,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
     };
 
     // 1. Validate and lower `impl Interface for Type` blocks into concrete impl functions.
-    let mut impl_fn_decls: Vec<FnDecl> = Vec::new();
+    let mut impl_fn_decls: Vec<(FnDecl, BTreeMap<String, Ty>)> = Vec::new();
     for imp in &module.impls {
         let Some(iface) = ctx.interfaces.get(&imp.interface_name).copied() else {
             ctx.errs.push(mono_diag(
@@ -1576,7 +1578,7 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
             ctx.concrete_fn_sigs
                 .insert(concrete_fn_name.clone(), (got_params, got_ret));
             method_names.insert(im.name.clone(), concrete_fn_name);
-            impl_fn_decls.push(fn_decl);
+            impl_fn_decls.push((fn_decl, self_subst.clone()));
         }
         ctx.impls_by_iface
             .entry(iface.name.clone())
@@ -1668,7 +1670,8 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
                 .insert(disp_name.clone(), (ptys, ret_ty.clone()));
             dispatch_fn_decls.push(FnDecl {
                 is_pub: iface.is_pub,
-                is_crypto_leaf: false,
+                attrs: ItemAttrs::default(),
+                origin_module: module.file.clone(),
                 name: disp_name,
                 type_params: Vec::new(),
                 params,
@@ -1756,8 +1759,8 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
             .insert(f2.name.clone(), (ptys, f2.ret_ty.clone()));
         ctx.fn_queue.push((f2, BTreeMap::new(), 0));
     }
-    for f in impl_fn_decls {
-        ctx.fn_queue.push((f, BTreeMap::new(), 0));
+    for (f, subst) in impl_fn_decls {
+        ctx.fn_queue.push((f, subst, 0));
     }
     for f in dispatch_fn_decls {
         ctx.fn_queue.push((f, BTreeMap::new(), 0));
@@ -1778,18 +1781,21 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
             param_scope.insert(p.name.clone(), p.ty.clone());
         }
         let mut scopes = vec![param_scope];
+        let ret_ty = f.ret_ty.clone();
         for ct in &mut f.contracts {
             if ct.is_ensures {
                 let mut c_scope = BTreeMap::new();
-                c_scope.insert("result".to_owned(), f.ret_ty.clone());
+                c_scope.insert("result".to_owned(), ret_ty.clone());
                 scopes.push(c_scope);
                 let _ = ctx.rewrite_expr(&mut ct.expr, &subst, &mut scopes, None, depth);
                 scopes.pop();
             } else {
                 let _ = ctx.rewrite_expr(&mut ct.expr, &subst, &mut scopes, None, depth);
+                if let Some(ref mut fb) = ct.fallback {
+                    let _ = ctx.rewrite_expr(fb, &subst, &mut scopes, Some(&ret_ty), depth);
+                }
             }
         }
-        let ret_ty = f.ret_ty.clone();
         ctx.rewrite_stmts(&mut f.body, &subst, &mut scopes, &ret_ty, depth);
         ctx.out_fns.push(f);
     }

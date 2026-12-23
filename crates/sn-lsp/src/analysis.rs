@@ -1029,7 +1029,7 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
         let col_u16 = lines
             .get(sig_line0)
             .map_or(0, |l| l.encode_utf16().count() as i64);
-        let eff_text = if f.is_crypto_leaf {
+        let eff_text = if f.attrs.is_crypto_leaf {
             "@crypto_leaf · C11 excluded".to_owned()
         } else {
             match &f.effects {

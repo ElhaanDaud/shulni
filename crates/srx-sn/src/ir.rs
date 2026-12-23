@@ -979,7 +979,7 @@ pub fn lower_and_check_with_config(
                 FixKind::Mechanical,
             ));
         }
-        if !ex.allow_secret
+        if !ex.attrs.is_allow_secret
             && (ex.params.iter().any(|p| p.ty.contains_secret()) || ex.ret_ty.contains_secret())
         {
             errs.push(make_diag(
@@ -1043,7 +1043,7 @@ pub fn lower_and_check_with_config(
                 .collect(),
             ret_ty: IrTy::from_surface(&ex.ret_ty),
             effects: eff,
-            allow_secret: ex.allow_secret,
+            allow_secret: ex.attrs.is_allow_secret,
         });
     }
 
@@ -1550,7 +1550,7 @@ pub fn lower_and_check_with_config(
 
         // Check contracts (Phase 0: pure, non-secret, Bool predicates; `result` reserved for ensures).
         let mut checked_contracts = Vec::with_capacity(f.contracts.len());
-        if f.is_crypto_leaf && !f.contracts.is_empty() {
+        if f.attrs.is_crypto_leaf && !f.contracts.is_empty() {
             errs.push(make_diag(
                 "SN_INV_01",
                 &module.file,
@@ -2100,7 +2100,7 @@ pub fn lower_and_check_with_config(
         let sig_text = format!(
             "pub={}|leaf={}|name={}|params=[{}]|ret={}|eff={}|contract={}",
             f.is_pub,
-            f.is_crypto_leaf,
+            f.attrs.is_crypto_leaf,
             f.name,
             params
                 .iter()
@@ -2153,7 +2153,7 @@ pub fn lower_and_check_with_config(
         functions.push(FnIr {
             id: u32::try_from(idx).unwrap_or(0),
             is_pub: f.is_pub,
-            is_crypto_leaf: f.is_crypto_leaf,
+            is_crypto_leaf: f.attrs.is_crypto_leaf,
             name: f.name.clone(),
             params,
             ret_ty: IrTy::from_surface(&f.ret_ty),

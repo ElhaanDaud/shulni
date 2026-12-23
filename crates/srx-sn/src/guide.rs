@@ -41,14 +41,14 @@ effects:
   non_yielding: [Alloc, Entropy, PqcKem, PqcSign]
   yielding: [BlockFfi, Io, Task, Timer]
 rules:
-  syntax: \"pub fn name(arg: Ty) -> Ret ! {SortedEffects} requires expr ensures expr (result) { body }\"
+  syntax: \"@no_trap pub fn name(arg: Ty) -> Ret ! {SortedEffects} requires expr [else fallback] ensures expr (result) { body }\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
   secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
   cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"
 helpers:
   sn-base:
     - \"stdlib/sn-base (sn_base::{math,slice,lease,crypto}, zero-Alloc, sn.lock)\"
-    - \"slice: ArenaSlice, FrameArena<N>, SliceError\"
+    - \"slice: ArenaSlice, FrameArena<N>, SliceError, arr_get, slice_get\"
     - \"lease: BufLease(u64), SlabPool<SLOTS>, LeaseError, LeaseState\"
     - \"math: SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, trap_*_i64, wrap_*_u64\"
     - \"crypto: Secret<T>, DomainTag, Aad, KeyHandle, PqcEngine, TargetProfile, validate_suite_for_profile, ct_eq_bytes\"
@@ -67,8 +67,8 @@ const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for 
 start: item*
 
 item: use_def | const_def | struct_def | enum_def | interface_def | impl_def | extern_fn_def | fn_def
-crypto_attr: "@" "crypto_leaf"
-allow_secret_attr: "@" "allow_secret"
+fn_attr: "@" ("crypto_leaf" | "no_trap")
+extern_attr: "@" ("allow_secret" | "trusted_extern" | "no_trap")
 vis: "pub"
 
 use_def: vis? "use" mod_path ("as" IDENT)? ";"?
@@ -93,8 +93,8 @@ interface_def: vis? "interface" IDENT "{" interface_method* "}"
 interface_method: "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
 impl_def: "impl" path_ident "for" type_expr "{" fn_def* "}"
 
-extern_fn_def: allow_secret_attr? "extern" "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
-fn_def: crypto_attr? vis? "fn" IDENT type_params? "(" param_list? ")" ("->" type_expr)? effect_clause? contract* block
+extern_fn_def: extern_attr* "extern" "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
+fn_def: fn_attr* vis? "fn" IDENT type_params? "(" param_list? ")" ("->" type_expr)? effect_clause? contract* block
 
 param_list: param ("," param)* ","?
 param: IDENT ":" type_expr
@@ -103,7 +103,8 @@ effect_clause: "!" "{" effect_list? "}"
 effect_list: EFFECT ("," EFFECT)* ","?
 EFFECT: "Alloc" | "BlockFfi" | "Entropy" | "Io" | "PqcKem" | "PqcSign" | "Task" | "Timer"
 
-contract: ("requires" | "ensures") contract_expr
+contract: "requires" contract_expr ("else" contract_fallback_expr)?
+        | "ensures" contract_expr
 contract_expr: c_logic_or
 c_logic_or: c_logic_and ("||" c_logic_and)*
 c_logic_and: c_equality ("&&" c_equality)*
@@ -119,6 +120,22 @@ c_unary: ("-" | "!" | "~") c_unary | c_postfix
 c_postfix: c_primary (field_suffix | c_index_suffix)*
 c_index_suffix: "[" contract_expr "]"
 c_primary: INT | STRING | "true" | "false" | path_ident | "(" contract_expr ")"
+
+contract_fallback_expr: cf_logic_or
+cf_logic_or: cf_logic_and ("||" cf_logic_and)*
+cf_logic_and: cf_equality ("&&" cf_equality)*
+cf_equality: cf_comparison (("==" | "!=") cf_comparison)*
+cf_comparison: cf_bit_or (("<" | "<=" | ">" | ">=") cf_bit_or)*
+cf_bit_or: cf_bit_xor ("|" cf_bit_xor)*
+cf_bit_xor: cf_bit_and ("^" cf_bit_and)*
+cf_bit_and: cf_shift ("&" cf_shift)*
+cf_shift: cf_additive (("<<" | ">>") cf_additive)*
+cf_additive: cf_multiplicative (("+" | "-") cf_multiplicative)*
+cf_multiplicative: cf_unary (("*" | "/" | "%") cf_unary)*
+cf_unary: ("-" | "!" | "~") cf_unary | cf_postfix
+cf_postfix: cf_primary (field_suffix | cf_index_suffix)*
+cf_index_suffix: "[" contract_fallback_expr "]"
+cf_primary: INT | STRING | "true" | "false" | call_expr | array_lit | path_ident | "(" expr ")"
 
 type_expr: "&" "mut"? type_expr
          | "[" type_expr ";" (INT | IDENT) "]"
@@ -375,6 +392,9 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
     if defined_rules.contains("FLOAT") {
         return Err("EBNF grammar defines unsupported 'FLOAT' terminal.".to_owned());
     }
+    if !defined_rules.contains("contract_fallback_expr") {
+        return Err("EBNF grammar missing 'contract_fallback_expr' rule.".to_owned());
+    }
 
     for r in &referenced_rules {
         if !defined_rules.contains(r) {
@@ -412,7 +432,10 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         "\"requires\"",
         "\"ensures\"",
         "\"@\"",
+        "\"allow_secret\"",
         "\"crypto_leaf\"",
+        "\"no_trap\"",
+        "\"trusted_extern\"",
         "\"?\"",
         "\";\"",
         "\"->\"",

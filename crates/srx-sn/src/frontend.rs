@@ -220,11 +220,45 @@ pub struct Variant {
     pub payload: Option<Ty>,
 }
 
+/// Unified item attributes (`@allow_secret`, `@crypto_leaf`, `@no_trap`, `@trusted_extern`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemAttrs {
+    pub is_allow_secret: bool,
+    pub is_crypto_leaf: bool,
+    pub is_no_trap: bool,
+    pub is_trusted_extern: bool,
+}
+
+impl ItemAttrs {
+    pub fn is_empty(self) -> bool {
+        !self.is_allow_secret && !self.is_crypto_leaf && !self.is_no_trap && !self.is_trusted_extern
+    }
+
+    /// Returns enabled attribute names in canonical alphabetical order.
+    pub fn canonical_names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.is_allow_secret {
+            names.push("allow_secret");
+        }
+        if self.is_crypto_leaf {
+            names.push("crypto_leaf");
+        }
+        if self.is_no_trap {
+            names.push("no_trap");
+        }
+        if self.is_trusted_extern {
+            names.push("trusted_extern");
+        }
+        names
+    }
+}
+
 /// Contract clause (`requires` or `ensures`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contract {
     pub is_ensures: bool,
     pub expr: Expr,
+    pub fallback: Option<Expr>,
     pub span: Span,
 }
 
@@ -553,7 +587,8 @@ pub struct ImplDecl {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FnDecl {
     pub is_pub: bool,
-    pub is_crypto_leaf: bool,
+    pub attrs: ItemAttrs,
+    pub origin_module: String,
     pub name: String,
     pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
@@ -601,7 +636,7 @@ pub struct ExternDecl {
     pub params: Vec<Param>,
     pub ret_ty: Ty,
     pub effects: Vec<Effect>,
-    pub allow_secret: bool,
+    pub attrs: ItemAttrs,
     pub span: Span,
 }
 
@@ -1399,6 +1434,20 @@ impl<'a> Parser<'a> {
         let mut methods = Vec::new();
         while !matches!(self.peek().kind, TokKind::RBrace | TokKind::Eof) {
             let method_start = self.peek().span;
+            let mut attr_errs = Vec::new();
+            let (attrs, first_attr_span) = self.parse_item_attrs(&mut attr_errs);
+            if !attr_errs.is_empty() {
+                return Err(attr_errs.remove(0));
+            }
+            validate_fn_attrs(
+                attrs,
+                first_attr_span.unwrap_or(method_start),
+                self.file,
+                &mut attr_errs,
+            );
+            if !attr_errs.is_empty() {
+                return Err(attr_errs.remove(0));
+            }
             let is_pub = self.eat_kw("pub");
             if !self.eat_kw("fn") {
                 let tok = self.peek().clone();
@@ -1411,7 +1460,7 @@ impl<'a> Parser<'a> {
                     FixKind::Mechanical,
                 ));
             }
-            methods.push(self.parse_fn(is_pub, false, method_start)?);
+            methods.push(self.parse_fn(is_pub, attrs, method_start)?);
         }
         let end = self.expect_tok(&TokKind::RBrace)?;
         Ok(ImplDecl {
@@ -1462,6 +1511,85 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_item_attrs(&mut self, errs: &mut Vec<Diagnostic>) -> (ItemAttrs, Option<Span>) {
+        let mut attrs = ItemAttrs::default();
+        let mut first_span = None;
+        while matches!(self.peek().kind, TokKind::At) {
+            let at_span = self.bump().span;
+            if first_span.is_none() {
+                first_span = Some(at_span);
+            }
+            match self.expect_ident() {
+                Ok((attr, _)) if attr == "allow_secret" => {
+                    if attrs.is_allow_secret {
+                        errs.push(diag(
+                            "SYN_ATTR",
+                            self.file,
+                            at_span,
+                            "",
+                            "Duplicate attribute '@allow_secret'.",
+                            FixKind::Mechanical,
+                        ));
+                    } else {
+                        attrs.is_allow_secret = true;
+                    }
+                }
+                Ok((attr, _)) if attr == "crypto_leaf" => {
+                    if attrs.is_crypto_leaf {
+                        errs.push(diag(
+                            "SYN_ATTR",
+                            self.file,
+                            at_span,
+                            "",
+                            "Duplicate attribute '@crypto_leaf'.",
+                            FixKind::Mechanical,
+                        ));
+                    } else {
+                        attrs.is_crypto_leaf = true;
+                    }
+                }
+                Ok((attr, _)) if attr == "no_trap" => {
+                    if attrs.is_no_trap {
+                        errs.push(diag(
+                            "SYN_ATTR",
+                            self.file,
+                            at_span,
+                            "",
+                            "Duplicate attribute '@no_trap'.",
+                            FixKind::Mechanical,
+                        ));
+                    } else {
+                        attrs.is_no_trap = true;
+                    }
+                }
+                Ok((attr, _)) if attr == "trusted_extern" => {
+                    if attrs.is_trusted_extern {
+                        errs.push(diag(
+                            "SYN_ATTR",
+                            self.file,
+                            at_span,
+                            "",
+                            "Duplicate attribute '@trusted_extern'.",
+                            FixKind::Mechanical,
+                        ));
+                    } else {
+                        attrs.is_trusted_extern = true;
+                    }
+                }
+                Ok((attr, _)) => errs.push(diag(
+                    "SYN_ATTR",
+                    self.file,
+                    at_span,
+                    "",
+                    &format!("Unknown attribute '@{attr}'."),
+                    FixKind::Mechanical,
+                )),
+                Err(e) => errs.push(e),
+            }
+        }
+        (attrs, first_span)
+    }
+
     fn parse_module(&mut self) -> Result<Module, Vec<Diagnostic>> {
         let mut m = Module {
             file: self.file.to_owned(),
@@ -1470,38 +1598,11 @@ impl<'a> Parser<'a> {
         let mut errs = Vec::new();
         while !matches!(self.peek().kind, TokKind::Eof) {
             let item_start = self.peek().span;
-            let mut is_crypto_leaf = false;
-            let mut allow_secret = false;
-            let mut attr_span = item_start;
-            if matches!(self.peek().kind, TokKind::At) {
-                let at_span = self.bump().span;
-                attr_span = at_span;
-                match self.expect_ident() {
-                    Ok((attr, _)) if attr == "crypto_leaf" => is_crypto_leaf = true,
-                    Ok((attr, _)) if attr == "allow_secret" => allow_secret = true,
-                    Ok((attr, _)) => errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        at_span,
-                        "",
-                        &format!("Unknown attribute '@{attr}'."),
-                        FixKind::Mechanical,
-                    )),
-                    Err(e) => errs.push(e),
-                }
-            }
+            let (attrs, first_attr_span) = self.parse_item_attrs(&mut errs);
+            let attr_span = first_attr_span.unwrap_or(item_start);
             let is_pub = self.eat_kw("pub");
             if self.eat_kw("use") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
+                reject_any_attrs(attrs, attr_span, self.file, &mut errs);
                 match self.parse_use(is_pub) {
                     Ok(u) => m.uses.push(u),
                     Err(e) => {
@@ -1510,17 +1611,8 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("fn") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
-                match self.parse_fn(is_pub, is_crypto_leaf, item_start) {
+                validate_fn_attrs(attrs, attr_span, self.file, &mut errs);
+                match self.parse_fn(is_pub, attrs, item_start) {
                     Ok(f) => m.functions.push(f),
                     Err(e) => {
                         errs.push(e);
@@ -1528,16 +1620,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("struct") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
+                reject_any_attrs(attrs, attr_span, self.file, &mut errs);
                 match self.parse_struct(is_pub) {
                     Ok(s) => m.structs.push(s),
                     Err(e) => {
@@ -1546,16 +1629,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("enum") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
+                reject_any_attrs(attrs, attr_span, self.file, &mut errs);
                 match self.parse_enum(is_pub) {
                     Ok(en) => m.enums.push(en),
                     Err(e) => {
@@ -1564,16 +1638,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("interface") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
+                reject_any_attrs(attrs, attr_span, self.file, &mut errs);
                 match self.parse_interface(is_pub) {
                     Ok(iface) => m.interfaces.push(iface),
                     Err(e) => {
@@ -1582,16 +1647,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if !is_pub && self.eat_kw("impl") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
+                reject_any_attrs(attrs, attr_span, self.file, &mut errs);
                 match self.parse_impl() {
                     Ok(imp) => m.impls.push(imp),
                     Err(e) => {
@@ -1600,16 +1656,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("const") {
-                if allow_secret {
-                    errs.push(diag(
-                        "SYN_ATTR",
-                        self.file,
-                        attr_span,
-                        "",
-                        "'@allow_secret' is only valid on 'extern fn'.",
-                        FixKind::Mechanical,
-                    ));
-                }
+                reject_any_attrs(attrs, attr_span, self.file, &mut errs);
                 match self.parse_const(is_pub) {
                     Ok(c) => m.consts.push(c),
                     Err(e) => {
@@ -1618,7 +1665,8 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("extern") {
-                match self.parse_extern(allow_secret) {
+                validate_extern_attrs(attrs, attr_span, self.file, &mut errs);
+                match self.parse_extern(attrs) {
                     Ok(ex) => m.externs.push(ex),
                     Err(e) => {
                         errs.push(e);
@@ -1642,6 +1690,9 @@ impl<'a> Parser<'a> {
 
     fn sync_item(&mut self) {
         while !matches!(self.peek().kind, TokKind::Eof) {
+            if matches!(self.peek().kind, TokKind::At) {
+                break;
+            }
             if let TokKind::Ident(ref s) = self.peek().kind
                 && matches!(
                     s.as_str(),
@@ -1762,7 +1813,7 @@ impl<'a> Parser<'a> {
     fn parse_fn(
         &mut self,
         is_pub: bool,
-        is_crypto_leaf: bool,
+        attrs: ItemAttrs,
         item_start: Span,
     ) -> Result<FnDecl, Diagnostic> {
         let (name, _name_span) = self.expect_ident()?;
@@ -1784,10 +1835,16 @@ impl<'a> Parser<'a> {
             let kw_span = self.peek().span;
             if self.eat_kw("requires") {
                 let expr = self.parse_contract_expr(&name)?;
-                let end_span = expr.span();
+                let fallback = if self.eat_kw("else") {
+                    Some(self.parse_contract_fallback_expr(&name)?)
+                } else {
+                    None
+                };
+                let end_span = fallback.as_ref().map_or_else(|| expr.span(), Expr::span);
                 contracts.push(Contract {
                     is_ensures: false,
                     expr,
+                    fallback,
                     span: Span::with_bytes(
                         kw_span.line,
                         kw_span.col,
@@ -1798,10 +1855,22 @@ impl<'a> Parser<'a> {
                 });
             } else if self.eat_kw("ensures") {
                 let expr = self.parse_contract_expr(&name)?;
+                let maybe_else_span = self.peek().span;
+                if self.eat_kw("else") {
+                    return Err(diag(
+                        "SYN_CONTRACT_FALLBACK",
+                        self.file,
+                        maybe_else_span,
+                        &name,
+                        "'ensures' clauses cannot specify an 'else' fallback expression.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 let end_span = expr.span();
                 contracts.push(Contract {
                     is_ensures: true,
                     expr,
+                    fallback: None,
                     span: Span::with_bytes(
                         kw_span.line,
                         kw_span.col,
@@ -1817,7 +1886,8 @@ impl<'a> Parser<'a> {
         let (body, end_span) = self.parse_block()?;
         Ok(FnDecl {
             is_pub,
-            is_crypto_leaf,
+            attrs,
+            origin_module: self.file.to_owned(),
             name,
             type_params,
             params,
@@ -1845,7 +1915,29 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
-    fn parse_extern(&mut self, allow_secret: bool) -> Result<ExternDecl, Diagnostic> {
+    fn parse_contract_fallback_expr(&mut self, fn_name: &str) -> Result<Expr, Diagnostic> {
+        if matches!(&self.peek().kind, TokKind::Ident(k) if k == "if" || k == "match" || k == "loop")
+        {
+            let span = self.peek().span;
+            return Err(diag(
+                "SYN_CONTRACT_FALLBACK",
+                self.file,
+                span,
+                fn_name,
+                "Control-flow expressions in 'requires ... else' fallbacks must be parenthesized.",
+                FixKind::Mechanical,
+            ));
+        }
+        let prev_allow = self.allow_struct_lit;
+        self.allow_struct_lit = false;
+        let expr_res = self.parse_expr(0);
+        self.allow_struct_lit = prev_allow;
+        let expr = expr_res?;
+        validate_contract_fallback_ast(&expr, self.file, fn_name)?;
+        Ok(expr)
+    }
+
+    fn parse_extern(&mut self, attrs: ItemAttrs) -> Result<ExternDecl, Diagnostic> {
         if !self.eat_kw("fn") {
             let tok = self.peek().clone();
             return Err(diag(
@@ -1870,6 +1962,17 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
+        if matches!(&self.peek().kind, TokKind::Ident(k) if k == "requires" || k == "ensures") {
+            let bad_span = self.peek().span;
+            return Err(diag(
+                "SYN_CONTRACT_FALLBACK",
+                self.file,
+                bad_span,
+                &name,
+                "Contracts ('requires'/'ensures') are not supported on 'extern fn' in v0.3.0.",
+                FixKind::Mechanical,
+            ));
+        }
         if matches!(self.peek().kind, TokKind::Semi) {
             self.bump();
         }
@@ -1878,7 +1981,7 @@ impl<'a> Parser<'a> {
             params,
             ret_ty,
             effects,
-            allow_secret,
+            attrs,
             span,
         })
     }
@@ -2518,6 +2621,185 @@ pub fn parse_module(file: &str, src: &str) -> Result<Module, Vec<Diagnostic>> {
     parser.parse_module()
 }
 
+fn validate_fn_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Diagnostic>) {
+    if attrs.is_allow_secret {
+        errs.push(diag(
+            "SYN_ATTR",
+            file,
+            span,
+            "",
+            "'@allow_secret' is only valid on 'extern fn'.",
+            FixKind::Mechanical,
+        ));
+    }
+    if attrs.is_trusted_extern {
+        errs.push(diag(
+            "SYN_ATTR",
+            file,
+            span,
+            "",
+            "'@trusted_extern' is only valid on 'extern fn'.",
+            FixKind::Mechanical,
+        ));
+    }
+}
+
+fn validate_extern_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Diagnostic>) {
+    if attrs.is_crypto_leaf {
+        errs.push(diag(
+            "SYN_ATTR",
+            file,
+            span,
+            "",
+            "'@crypto_leaf' is only valid on 'fn' declarations.",
+            FixKind::Mechanical,
+        ));
+    }
+}
+
+fn reject_any_attrs(attrs: ItemAttrs, span: Span, file: &str, errs: &mut Vec<Diagnostic>) {
+    if !attrs.is_empty() {
+        errs.push(diag(
+            "SYN_ATTR",
+            file,
+            span,
+            "",
+            "Attributes are only valid on 'fn', 'impl' methods, and 'extern fn'.",
+            FixKind::Mechanical,
+        ));
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_contract_fallback_stmts(
+    stmts: &[Stmt],
+    file: &str,
+    fn_name: &str,
+) -> Result<(), Diagnostic> {
+    for st in stmts {
+        match st {
+            Stmt::Let { value, .. } => validate_contract_fallback_ast(value, file, fn_name)?,
+            Stmt::Expr(e) => validate_contract_fallback_ast(e, file, fn_name)?,
+            Stmt::Assign { span, .. }
+            | Stmt::IndexAssign { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::ForRange { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::Break(span)
+            | Stmt::Continue(span) => {
+                return Err(diag(
+                    "CONTRACT_UNSUPPORTED_EXPR",
+                    file,
+                    *span,
+                    fn_name,
+                    "Unsupported statement inside 'requires ... else' fallback.",
+                    FixKind::Mechanical,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_contract_fallback_ast(
+    expr: &Expr,
+    file: &str,
+    fn_name: &str,
+) -> Result<(), Diagnostic> {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => Ok(()),
+        Expr::Field { target, .. } => validate_contract_fallback_ast(target, file, fn_name),
+        Expr::Index { target, index, .. } => {
+            validate_contract_fallback_ast(target, file, fn_name)?;
+            validate_contract_fallback_ast(index, file, fn_name)
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            validate_contract_fallback_ast(lhs, file, fn_name)?;
+            validate_contract_fallback_ast(rhs, file, fn_name)
+        }
+        Expr::Unary { expr: inner, .. } => validate_contract_fallback_ast(inner, file, fn_name),
+        Expr::Borrow { target, .. } => validate_contract_fallback_ast(target, file, fn_name),
+        Expr::ArrayLit(elems, _) => {
+            for e in elems {
+                validate_contract_fallback_ast(e, file, fn_name)?;
+            }
+            Ok(())
+        }
+        Expr::ArrayRepeat { value, .. } => validate_contract_fallback_ast(value, file, fn_name),
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                validate_contract_fallback_ast(v, file, fn_name)?;
+            }
+            Ok(())
+        }
+        Expr::Call {
+            callee, args, span, ..
+        } => {
+            if callee == "ct_eq" {
+                return Err(diag(
+                    "SN_INV_01",
+                    file,
+                    *span,
+                    fn_name,
+                    "Contract fallback cannot call ct_eq or inspect Secret<T> (SN-INV-01).",
+                    FixKind::PqcUnsafe,
+                ));
+            }
+            for a in args {
+                validate_contract_fallback_ast(a, file, fn_name)?;
+            }
+            Ok(())
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            validate_contract_fallback_ast(receiver, file, fn_name)?;
+            for a in args {
+                validate_contract_fallback_ast(a, file, fn_name)?;
+            }
+            Ok(())
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            validate_contract_fallback_ast(cond, file, fn_name)?;
+            validate_contract_fallback_stmts(then_body, file, fn_name)?;
+            validate_contract_fallback_stmts(else_body, file, fn_name)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            validate_contract_fallback_ast(scrutinee, file, fn_name)?;
+            for arm in arms {
+                validate_contract_fallback_ast(&arm.expr, file, fn_name)?;
+            }
+            Ok(())
+        }
+        Expr::Loop { span, .. } | Expr::Try(_, span) => Err(diag(
+            "CONTRACT_UNSUPPORTED_EXPR",
+            file,
+            *span,
+            fn_name,
+            "Unsupported expression form in 'requires ... else' fallback.",
+            FixKind::Mechanical,
+        )),
+    }
+}
+
+fn fallback_needs_parens(expr: &Expr) -> bool {
+    match expr {
+        Expr::StructLit { .. } | Expr::If { .. } | Expr::Match { .. } => true,
+        Expr::Field { target, .. }
+        | Expr::Index { target, .. }
+        | Expr::MethodCall {
+            receiver: target, ..
+        } => fallback_needs_parens(target),
+        _ => false,
+    }
+}
+
 #[allow(clippy::result_large_err)]
 fn validate_contract_expr_ast(expr: &Expr, file: &str, fn_name: &str) -> Result<(), Diagnostic> {
     match expr {
@@ -2661,8 +2943,10 @@ pub fn format_module(m: &Module) -> String {
         out.push_str("\n\n");
     }
     for ex in &m.externs {
-        if ex.allow_secret {
-            out.push_str("@allow_secret\n");
+        for name in ex.attrs.canonical_names() {
+            out.push('@');
+            out.push_str(name);
+            out.push('\n');
         }
         out.push_str("extern fn ");
         out.push_str(&ex.name);
@@ -2739,9 +3023,11 @@ fn fmt_type_args(args: &[Ty], out: &mut String) {
 
 fn fmt_fn_decl(f: &FnDecl, out: &mut String, indent: usize) {
     let pad = "    ".repeat(indent);
-    if f.is_crypto_leaf {
+    for name in f.attrs.canonical_names() {
         out.push_str(&pad);
-        out.push_str("@crypto_leaf\n");
+        out.push('@');
+        out.push_str(name);
+        out.push('\n');
     }
     out.push_str(&pad);
     if f.is_pub {
@@ -2763,6 +3049,16 @@ fn fmt_fn_decl(f: &FnDecl, out: &mut String, indent: usize) {
             " requires "
         });
         fmt_expr(&c.expr, out, indent);
+        if let Some(ref fb) = c.fallback {
+            out.push_str(" else ");
+            if fallback_needs_parens(fb) {
+                out.push('(');
+                fmt_expr(fb, out, indent);
+                out.push(')');
+            } else {
+                fmt_expr(fb, out, indent);
+            }
+        }
     }
     out.push_str(" {\n");
     fmt_stmts(&f.body, out, indent + 1);

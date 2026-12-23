@@ -6960,3 +6960,266 @@ pub fn shl_const_u32_ok(x: U32) -> U32 ! {} { x << 31 }
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn phase_a_attrs_and_requires_else_parse_format_roundtrip() -> Result<(), String> {
+    let src = "\
+struct ErrPod {
+    code: U32,
+}
+
+@trusted_extern
+@no_trap
+@allow_secret
+extern fn ext_leaf(x: U64) -> U64 ! {}
+
+interface Guarded {
+    fn check(x: U64) -> Result<U64, U32> ! {}
+}
+
+impl Guarded for ErrPod {
+    @no_trap
+    fn check(self: ErrPod, x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(self.code) {
+        Ok(x)
+    }
+}
+
+@no_trap
+@crypto_leaf
+pub fn leaf_fn(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) ensures x > 0 {
+    Ok(x)
+}
+
+pub fn pod_fn(x: U64) -> ErrPod ! {} requires x > 0 else (ErrPod { code: 7 }) requires x < 10 else (if x == 10 { ErrPod { code: 10 } } else { ErrPod { code: 11 } }) {
+    ErrPod { code: 0 }
+}
+";
+    let parsed = srx_sn::frontend::parse_module("seam.sn", src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(parsed.functions[0].origin_module, "seam.sn");
+    assert!(parsed.functions[0].attrs.is_crypto_leaf);
+    assert!(parsed.functions[0].attrs.is_no_trap);
+    assert!(parsed.externs[0].attrs.is_allow_secret);
+    assert!(parsed.externs[0].attrs.is_no_trap);
+    assert!(parsed.externs[0].attrs.is_trusted_extern);
+    assert!(parsed.impls[0].methods[0].attrs.is_no_trap);
+    assert!(parsed.impls[0].methods[0].contracts[0].fallback.is_some());
+
+    let formatted = srx_sn::frontend::format_module(&parsed);
+    assert!(
+        formatted.contains("@allow_secret\n@no_trap\n@trusted_extern\nextern fn ext_leaf"),
+        "expected alphabetical extern attrs:\n{formatted}"
+    );
+    assert!(
+        formatted.contains("@crypto_leaf\n@no_trap\npub fn leaf_fn"),
+        "expected alphabetical fn attrs:\n{formatted}"
+    );
+    assert!(formatted.contains("else (ErrPod { code: 7 })"));
+    assert!(formatted.contains("else (if x == 10"));
+
+    // Idempotent parse -> format -> parse roundtrip (ignoring byte/line spans).
+    let reparsed =
+        srx_sn::frontend::parse_module("seam.sn", &formatted).map_err(|e| format!("{e:?}"))?;
+    let reformatted = srx_sn::frontend::format_module(&reparsed);
+    assert_eq!(formatted, reformatted);
+
+    // Invalid attributes fail with SYN_ATTR.
+    for (name, bad) in [
+        (
+            "dup.sn",
+            "@no_trap\n@no_trap\npub fn f() -> U64 ! {} { 0 }\n",
+        ),
+        ("unk.sn", "@bogus\npub fn f() -> U64 ! {} { 0 }\n"),
+        (
+            "allow_fn.sn",
+            "@allow_secret\npub fn f() -> U64 ! {} { 0 }\n",
+        ),
+        (
+            "trust_fn.sn",
+            "@trusted_extern\npub fn f() -> U64 ! {} { 0 }\n",
+        ),
+        ("leaf_ext.sn", "@crypto_leaf\nextern fn e() -> U64 ! {}\n"),
+        ("attr_struct.sn", "@no_trap\nstruct S { x: U64 }\n"),
+        ("attr_const.sn", "@no_trap\nconst C: U64 = 1\n"),
+        ("attr_use.sn", "@no_trap\nuse foo::bar\n"),
+    ] {
+        let err = match srx_sn::frontend::parse_module(name, bad) {
+            Ok(_) => return Err(format!("expected SYN_ATTR for {name}")),
+            Err(e) => e,
+        };
+        assert!(
+            err.iter().any(|d| d.code == "SYN_ATTR"),
+            "expected SYN_ATTR for {name}, got {err:?}"
+        );
+    }
+
+    // Invalid contract fallbacks / extern contracts fail with SYN_CONTRACT_FALLBACK.
+    for (name, bad) in [
+        (
+            "ens_else.sn",
+            "pub fn f(x: U64) -> U64 ! {} ensures result > 0 else 0 { x }\n",
+        ),
+        (
+            "ext_req.sn",
+            "extern fn e(x: U64) -> U64 ! {} requires x > 0\n",
+        ),
+        (
+            "bare_if.sn",
+            "pub fn f(x: U64) -> U64 ! {} requires x > 0 else if x == 0 { 1 } else { 2 } { x }\n",
+        ),
+    ] {
+        let err = match srx_sn::frontend::parse_module(name, bad) {
+            Ok(_) => return Err(format!("expected SYN_CONTRACT_FALLBACK for {name}")),
+            Err(e) => e,
+        };
+        assert!(
+            err.iter().any(|d| d.code == "SYN_CONTRACT_FALLBACK"),
+            "expected SYN_CONTRACT_FALLBACK for {name}, got {err:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn phase_a_mono_and_pkg_preserve_attrs_fallbacks_and_extern_conflicts() -> Result<(), String> {
+    let mono_src = "\
+struct Wrap {
+    val: U64,
+}
+
+interface Measurable {
+    fn get_val(self: Self) -> Result<Self, U32> ! {}
+}
+
+impl Measurable for Wrap {
+    @no_trap
+    fn get_val(self: Self) -> Result<Self, U32> ! {} requires self.val > 0 else Ok(self) {
+        Ok(self)
+    }
+}
+
+@no_trap
+pub fn wrap_nonzero<T>(x: T, ok: Bool) -> Result<T, U32> ! {} requires ok else Ok(x) {
+    Ok(x)
+}
+
+pub fn entry(w: Wrap) -> Result<U64, U32> ! {} {
+    let _r: Result<Wrap, U32> = Measurable::get_val(w)
+    wrap_nonzero::<U64>(5, true)
+}
+";
+    let ast = srx_sn::frontend::parse_module("mono.sn", mono_src).map_err(|e| format!("{e:?}"))?;
+    let mono = srx_sn::mono::monomorphize_module(&ast).map_err(|e| format!("{e:?}"))?;
+    let wrap_fn = mono
+        .functions
+        .iter()
+        .find(|f| f.name.starts_with("wrap_nonzero__"))
+        .ok_or("missing monomorphized wrap_nonzero")?;
+    assert!(wrap_fn.attrs.is_no_trap);
+    assert_eq!(wrap_fn.origin_module, "mono.sn");
+    assert!(wrap_fn.contracts[0].fallback.is_some());
+    let impl_fn = mono
+        .functions
+        .iter()
+        .find(|f| f.name.starts_with("impl__Measurable__Wrap__get_val"))
+        .ok_or("missing lowered impl method")?;
+    assert!(impl_fn.attrs.is_no_trap);
+    assert!(impl_fn.contracts[0].fallback.is_some());
+
+    // Multi-module package: path rewriting in fallback, origin_module, and extern attr conflict.
+    let dir = temp_dir("phase_a_pkg");
+    let src_dir = dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        dir.join("sn.toml"),
+        "[package]\nname = \"seampkg\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        src_dir.join("errs.sn"),
+        "pub const ERR_ZERO: U32 = 42\n@trusted_extern\nextern fn shared_ext(x: U64) -> U64 ! {}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        src_dir.join("main.sn"),
+        "\
+use errs::ERR_ZERO
+@trusted_extern
+extern fn shared_ext(x: U64) -> U64 ! {}
+@no_trap
+pub fn checked(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(errs::ERR_ZERO) {
+    Ok(shared_ext(x))
+}
+",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let pkg = srx_sn::pkg::load_package(&dir.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    let checked_fn = pkg
+        .merged_module
+        .functions
+        .iter()
+        .find(|f| f.name == "checked")
+        .ok_or("missing checked fn in merged_module")?;
+    assert_eq!(checked_fn.origin_module, "seampkg");
+    let fb = checked_fn.contracts[0]
+        .fallback
+        .as_ref()
+        .ok_or("missing fallback in merged_module")?;
+    let fb_str = format!("{fb:?}");
+    assert!(
+        fb_str.contains("errs__ERR_ZERO"),
+        "expected rewritten qualified fallback path, got {fb_str}"
+    );
+
+    // Conflicting extern attributes across modules fail with SYN_ATTR.
+    fs::write(
+        src_dir.join("main.sn"),
+        "\
+use errs::ERR_ZERO
+@no_trap
+@trusted_extern
+extern fn shared_ext(x: U64) -> U64 ! {}
+pub fn checked(x: U64) -> U64 ! {} { x + ERR_ZERO }
+",
+    )
+    .map_err(|e| e.to_string())?;
+    let conflict = match srx_sn::pkg::load_package(&dir.join("sn.toml")) {
+        Ok(_) => return Err("expected extern attribute conflict".to_owned()),
+        Err(e) => e,
+    };
+    assert!(
+        conflict.iter().any(|d| d.code == "SYN_ATTR"),
+        "expected SYN_ATTR on extern conflict, got {conflict:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_a_guide_ebnf_and_stdlib_index() -> Result<(), String> {
+    let ebnf = srx_sn::guide::render_llguidance_ebnf();
+    srx_sn::guide::validate_ebnf_grammar(ebnf)?;
+    for needle in [
+        "fn_attr:",
+        "extern_attr:",
+        "contract_fallback_expr:",
+        "\"allow_secret\"",
+        "\"no_trap\"",
+        "\"trusted_extern\"",
+    ] {
+        assert!(ebnf.contains(needle), "EBNF missing {needle}");
+    }
+    let no_fb = ebnf.replace("contract_fallback_expr:", "removed_rule:");
+    assert!(srx_sn::guide::validate_ebnf_grammar(&no_fb).is_err());
+    let no_nt = ebnf.replace("\"no_trap\"", "\"removed\"");
+    assert!(srx_sn::guide::validate_ebnf_grammar(&no_nt).is_err());
+
+    let idx = srx_sn::guide::render_stdlib_index();
+    let _tokens =
+        srx_sn::guide::validate_stdlib_index(&idx, srx_sn::guide::MAX_STDLIB_INDEX_TOKENS)?;
+    for needle in ["@no_trap", "arr_get", "slice_get"] {
+        assert!(idx.contains(needle), "stdlib index missing {needle}");
+    }
+    Ok(())
+}

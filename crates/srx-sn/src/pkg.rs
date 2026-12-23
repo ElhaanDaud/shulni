@@ -1,7 +1,7 @@
 //! `sn.toml` package manifest parser, deterministic multi-file module loader,
 //! visibility checker, hygienic module merger, and `SHA-256` `sn.lock` lockfile.
 
-use crate::frontend::{self, Diagnostic, Expr, FixKind, Module, Span, Stmt, Ty};
+use crate::frontend::{self, Diagnostic, Expr, FixKind, ItemAttrs, Module, Span, Stmt, Ty};
 use crate::ir::{self, ModuleIr};
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -556,6 +556,9 @@ fn collect_module_refs(ast: &Module) -> Vec<(Vec<String>, Span)> {
             collect_qualified_paths_in_ty(&m.ret_ty, &mut out, m.span);
             for c in &m.contracts {
                 collect_qualified_paths_in_expr(&c.expr, &mut out);
+                if let Some(ref fb) = c.fallback {
+                    collect_qualified_paths_in_expr(fb, &mut out);
+                }
             }
             collect_qualified_paths_in_stmts(&m.body, &mut out);
         }
@@ -577,6 +580,9 @@ fn collect_module_refs(ast: &Module) -> Vec<(Vec<String>, Span)> {
         collect_qualified_paths_in_ty(&f.ret_ty, &mut out, f.span);
         for c in &f.contracts {
             collect_qualified_paths_in_expr(&c.expr, &mut out);
+            if let Some(ref fb) = c.fallback {
+                collect_qualified_paths_in_expr(fb, &mut out);
+            }
         }
         collect_qualified_paths_in_stmts(&f.body, &mut out);
     }
@@ -814,7 +820,7 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
         file: format!("{}.sn", manifest.name),
         ..Module::default()
     };
-    let mut seen_externs = BTreeSet::new();
+    let mut seen_externs: BTreeMap<String, ItemAttrs> = BTreeMap::new();
 
     for mod_path in &module_order {
         let Some(lm) = loaded_map.get(mod_path) else {
@@ -1062,7 +1068,21 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             merged.consts.push(c2);
         }
         for ex in &lm.ast.externs {
-            if seen_externs.insert(ex.name.clone()) {
+            if let Some(prev) = seen_externs.get(&ex.name) {
+                if *prev != ex.attrs {
+                    errs.push(pkg_diag(
+                        "SYN_ATTR",
+                        &file_str,
+                        ex.span,
+                        format!(
+                            "Conflicting attributes on extern fn '{}' across modules.",
+                            ex.name
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+            } else {
+                seen_externs.insert(ex.name.clone(), ex.attrs);
                 let mut ex2 = ex.clone();
                 for p in &mut ex2.params {
                     rewriter.rewrite_ty(&mut p.ty);
@@ -1073,6 +1093,7 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
         }
         for f in &lm.ast.functions {
             let mut f2 = f.clone();
+            f2.origin_module = lm.module_path.clone();
             f2.name = format!("{prefix}{}", f.name);
             rewriter.local_scopes.push(BTreeSet::new());
             for tp in &f2.type_params {
@@ -1096,6 +1117,9 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
                     rewriter.local_scopes.pop();
                 } else {
                     rewriter.rewrite_expr(&mut ct.expr);
+                    if let Some(ref mut fb) = ct.fallback {
+                        rewriter.rewrite_expr(fb);
+                    }
                 }
             }
             rewriter.rewrite_stmts(&mut f2.body);
@@ -1109,6 +1133,7 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
             }
             rewriter.rewrite_ty(&mut imp2.target_ty);
             for m in &mut imp2.methods {
+                m.origin_module = lm.module_path.clone();
                 rewriter.local_scopes.push(BTreeSet::new());
                 for p in &mut m.params {
                     rewriter.rewrite_ty(&mut p.ty);
@@ -1126,6 +1151,9 @@ pub fn load_package(manifest_path: &Path) -> Result<LoadedPackage, Vec<Diagnosti
                         rewriter.local_scopes.pop();
                     } else {
                         rewriter.rewrite_expr(&mut ct.expr);
+                        if let Some(ref mut fb) = ct.fallback {
+                            rewriter.rewrite_expr(fb);
+                        }
                     }
                 }
                 rewriter.rewrite_stmts(&mut m.body);
