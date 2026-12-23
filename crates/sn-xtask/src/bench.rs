@@ -421,11 +421,14 @@ fn run_bpe(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 max_tokens = parse_usize_flag(&raw, "--max-tokens")?;
             }
             "--model" => model = next_flag_value(args, &mut i, "--model")?,
-            "--ollama-url" => ollama_url = next_flag_value(args, &mut i, "--ollama-url")?,
+            "--endpoint" | "--ollama-url" => {
+                let flag = args[i].clone();
+                ollama_url = next_flag_value(args, &mut i, &flag)?;
+            }
             "--srx-sn" => srx_sn = Some(next_flag_value(args, &mut i, "--srx-sn")?),
             "-h" | "--help" => {
                 println!(
-                    "Usage: cargo xtask bench bpe [--self-test] [--max-tokens <n>] [--model <name>] [--ollama-url <url>] [--srx-sn <bin>]"
+                    "Usage: cargo xtask bench bpe [--self-test] [--max-tokens <n>] [--model <name>] [--endpoint <url>] [--srx-sn <bin>]"
                 );
                 return Ok(());
             }
@@ -451,7 +454,7 @@ fn run_bpe(repo_root: &Path, args: &[String]) -> Result<(), String> {
         "--count-bpe-only".to_owned(),
         "--model".to_owned(),
         model,
-        "--ollama-url".to_owned(),
+        "--endpoint".to_owned(),
         ollama_url,
     ];
     if let Some(bin) = srx_sn {

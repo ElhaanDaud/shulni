@@ -32,7 +32,7 @@ This receipt records the live ARM64 `G0` and `G1` run from `cargo xtask bench g0
 | `G2` `7B` live eval and BPE | `cargo xtask g2 --model qwen2.5-coder:7b` | `stdlib-index = 829 / 2000`; `360` trials in [G2_RESULTS.md](./G2_RESULTS.md) | **PASS** (BPE) / **MEASURED** |
 | `anomalyco/blood` `-O3` | `blood` binary | Absent on host | `Unmeasured` |
 | `RP2350` SRAM (`G5`) | `arm-none-eabi-gcc` | Absent on host | `Unmeasured` |
-| `G2` `14B` tier | `qwen2.5-coder:14b` | Not pulled on host | `Unmeasured` |
+| `G2` `14B` tier | `cargo xtask g2 --model qwen2.5-coder:14b` | `stdlib-index = 971 / 2000`; `270` trials in [G2_RESULTS.md](./G2_RESULTS.md) | **PASS** (BPE) / **MEASURED** |
 
 ## 3. Root-Cause Diagnosis
 
@@ -43,5 +43,5 @@ This receipt records the live ARM64 `G0` and `G1` run from `cargo xtask bench g0
 
 ## 4. Follow-Up Actions
 
-* Run `qwen2.5-coder:14b`, `anomalyco/blood -O3`, and `arm-none-eabi-gcc` `cargo xtask bench sram` when those tools are installed.
+* Run `anomalyco/blood -O3` and `arm-none-eabi-gcc` `cargo xtask bench sram` when those tools are installed.
 * Evaluate non-if-converted dispatch (or unrolled 3-way loop lowering) if `G0` requires beating indirect `blr x8` on Apple Clang 21.

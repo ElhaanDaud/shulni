@@ -88,8 +88,29 @@ Replacing the single `syntax:` line in `STDLIB_INDEX_PREFIX` with explicit `pure
 * **Symmetric `pqc_opacity` result:** Both Shulni arms (`40.00%` and `33.33%` `pass@repair`) beat `constrained_rust` (`26.67%`) under real compiler checks.
 * **Run 2 top diagnostic codes:** Shulni: `36` `[SYN_EXPECTED]`, `34` `[SYN_IDENT]`, `24` `[SYN_ITEM]`, `12` `[SYN_EFFECT]`, `11` `[IR_UNKNOWN_TYPE]`, `7` `[CONTRACT_IMPURE]`. Rust (`rustc`): `8` `[E0433]`, `4` `[E0425]`, `4` `[E0277]`, `3` `[E0432]`, `3` `[E0384]`.
 
-## 7. Follow-Up Actions
+## 7. Run 3: Live `qwen2.5-coder:14b` Symmetric Evaluation
 
-* Run `qwen2.5-coder:14b` when downloaded.
+This run evaluated `qwen2.5-coder:14b` (`9ec8897f747e`, `14.8B`, `Q4_K_M`, `9.0 GB`, `Apache-2.0`) on `Apple M5 Max` (`12 GB`, `100% GPU`, `32768` context).
+
+* **Base commit:** `f532b30` (`cargo xtask g2` with symmetric `rustc` and `srx-sn` grading, `revision_trigger: null`).
+* **Exact `14B` BPE budget:** `stdlib-index = 971 / 2,000` (`48.6%`), `crypto-index-slice = 174 / 260`, guide cards `118` to `268 / 400`.
+* **Turn prompt tokens:** Zero turns exceeded `4,000` prompt tokens (`max = 1,608` on `shulni_with_guide_pull`).
+* **Wall time:** `7,209,655 ms` (`120.2 min`) across `270` trials (`30` tasks, `3` seeds, `1` repair turn).
+
+| Arm (Compiler) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `constrained_rust` (`rustc`) | `90` | `62.22%` | `67.95%` / `74.36%` | `44.44%` `[27.78%, 63.33%]` | `54.44%` `[36.67%, 72.22%]` | `20.00%` / `20.00%` |
+| `shulni_minimal` (`srx-sn`) | `90` | `84.44%` | `21.79%` / `37.18%` | `26.67%` `[13.33%, 42.22%]` | `38.89%` `[23.33%, 54.44%]` | `20.00%` / `40.00%` |
+| `shulni_with_guide_pull` (`srx-sn`) | `90` | `80.00%` | `19.23%` / `32.05%` | `23.33%` `[10.00%, 40.00%]` | `34.44%` `[18.89%, 51.11%]` | `60.00%` / `93.33%` |
+
+* **`pqc_opacity` lift (`T-21` to `T-25`):** `shulni_with_guide_pull` reached `60.00%` `pass@1` and `93.33%` `pass@repair` (`+73.33 pp` vs `constrained_rust` `20.00%`).
+* **`7B` to `14B` delta (`shulni_with_guide_pull`):** `pqc_opacity` rose from `6.67% / 33.33%` to `60.00% / 93.33%` (`+53.33 pp / +60.00 pp`).
+* **`7B` to `14B` delta (`constrained_rust`):** `compiler_pass_repair` rose from `56.41%` to `74.36%` (`+17.95 pp`), and combined `pass@repair` rose `+3.33 pp`.
+* **`7B` to `14B` delta (`shulni_minimal`):** `verifier_pass_1` rose from `80.00%` to `84.44%` (`+4.44 pp`), and combined `pass@repair` rose `+1.11 pp`.
+* **`[SYN_EFFECT]` elimination:** `[SYN_EFFECT]` fell from `64` (Run 1) to `12` (Run 2) to `0` (Run 3).
+* **Run 3 top diagnostic codes:** Shulni: `55` `[SYN_IDENT]`, `44` `[SYN_EXPECTED]`, `15` `[IR_UNKNOWN_TYPE]`, `12` `[IR_BAD_METHOD]`, `6` `[SYN_EXPR]`, `6` `[SN_INV_01]`, `4` `[IR_MATCH_EXHAUSTIVE]`. Rust (`rustc`): `6` `[E0599]`, `4` `[E0433]`, `3` `[E0277]`, `2` `[E0425]`, `1` `[E0793]`, `1` `[E0594]`, `1` `[E0384]`.
+
+## 8. Follow-Up Actions
+
 * Install pinned `anomalyco/blood` to enable symmetric `blood check` grading on `blood_with_guide`.
-* Re-run `shulni_with_guide_pull` with `llguidance` EBNF masking to eliminate remaining `[SYN_EXPECTED]`, `[SYN_IDENT]`, and `[SYN_ITEM]` errors.
+* Re-run `shulni_with_guide_pull` with `llguidance` EBNF masking to eliminate remaining `[SYN_IDENT]` and `[SYN_EXPECTED]` errors.
