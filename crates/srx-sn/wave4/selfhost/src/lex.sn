@@ -94,6 +94,10 @@ pub const TK_ANDAND: U32 = 33
 
 pub const TK_OROR: U32 = 34
 
+pub const TK_AT: U32 = 35
+
+pub const TK_KW_REQUIRES: U32 = 36
+
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
 }
@@ -179,6 +183,10 @@ fn match_bytes6(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c
     len == 6 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5
 }
 
+fn match_bytes8(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c4: U8, c5: U8, c6: U8, c7: U8) -> Bool {
+    len == 8 && s.bytes[st] == c0 && s.bytes[st + 1] == c1 && s.bytes[st + 2] == c2 && s.bytes[st + 3] == c3 && s.bytes[st + 4] == c4 && s.bytes[st + 5] == c5 && s.bytes[st + 6] == c6 && s.bytes[st + 7] == c7
+}
+
 fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes2(s, st, len, 102, 110) {
         return TK_KW_FN
@@ -207,7 +215,14 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes6(s, st, len, 114, 101, 116, 117, 114, 110) {
         return TK_KW_RETURN
     }
+    if match_bytes8(s, st, len, 114, 101, 113, 117, 105, 114, 101, 115) {
+        return TK_KW_REQUIRES
+    }
     TK_IDENT
+}
+
+pub fn is_no_trap_ident(len: U32, h: U64) -> Bool ! {} {
+    len == 7 && h == 560241009462395
 }
 
 pub fn effect_bit_for_ident(len: U32, h: U64) -> U32 ! {} {
@@ -350,6 +365,7 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                                         42 => TK_STAR,
                                         47 => TK_SLASH,
                                         37 => TK_PERCENT,
+                                        64 => TK_AT,
                                         _ => 0,
                                     }
                                 }

@@ -1,3 +1,5 @@
+use lex::TK_PERCENT
+use lex::TK_SLASH
 use parse::AstBuf
 use parse::EX_BIN
 use parse::EX_CALL
@@ -22,6 +24,10 @@ pub const ERR_ARITY: U32 = 23
 pub const ERR_EFFECT_LEAK: U32 = 24
 
 pub const ERR_EFFECT_RECURSION: U32 = 25
+
+pub const ERR_NO_TRAP_OP: U32 = 26
+
+pub const ERR_NO_TRAP_REQUIRES_ELSE: U32 = 27
 
 fn find_fn(a: &AstBuf, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
@@ -59,6 +65,9 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             }
         } else {
             if k == EX_BIN {
+                if a.fn_is_no_trap[fi] && (a.ex_op[idx] == TK_SLASH || a.ex_op[idx] == TK_PERCENT) {
+                    return ERR_NO_TRAP_OP
+                }
                 if sp + 2 <= 64 {
                     stack[sp] = a.ex_lhs[idx]
                     stack[sp + 1] = a.ex_rhs[idx]
@@ -69,6 +78,9 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                     let callee = find_fn(a, a.ex_name_ln[idx], a.ex_name_h[idx])
                     if callee == 255 {
                         return ERR_UNDEF_FN
+                    }
+                    if a.fn_is_no_trap[fi] && !a.fn_is_no_trap[callee] {
+                        return ERR_NO_TRAP_OP
                     }
                     if a.fn_p_cnt[callee] != a.ex_argc[idx] {
                         return ERR_ARITY
@@ -115,6 +127,24 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 vcnt += 1
             }
             pi += 1
+        }
+        let ri: U32 = 0
+        while ri < a.fn_req_cnt[fi] {
+            let gr = a.fn_req_st[fi] + ri
+            if a.fn_is_no_trap[fi] && !a.req_has_else[gr] {
+                return ERR_NO_TRAP_REQUIRES_ELSE
+            }
+            let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, vcnt, &mut reach)
+            if rce != 0 {
+                return rce
+            }
+            if a.req_has_else[gr] {
+                let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, vcnt, &mut reach)
+                if ree != 0 {
+                    return ree
+                }
+            }
+            ri += 1
         }
         let si: U32 = 0
         while si < a.fn_s_cnt[fi] {

@@ -1,6 +1,8 @@
 pub use check::ERR_ARITY
 pub use check::ERR_EFFECT_LEAK
 pub use check::ERR_EFFECT_RECURSION
+pub use check::ERR_NO_TRAP_OP
+pub use check::ERR_NO_TRAP_REQUIRES_ELSE
 pub use check::ERR_PUB_SEAM_INCOMPLETE
 pub use check::ERR_UNDEF_FN
 pub use check::ERR_UNDEF_VAR
@@ -26,6 +28,7 @@ pub use lex::tok_buf_new
 pub use parse::AstBuf
 pub use parse::ERR_PARSE_CAP
 pub use parse::ERR_PARSE_SYNTAX
+pub use parse::ERR_UNKNOWN_ATTR
 pub use parse::ERR_UNKNOWN_EFFECT
 pub use parse::ast_new
 pub use parse::parse_module
@@ -109,6 +112,33 @@ fn push_err_forbidden(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_safe_inc(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 83] = [64, 110, 111, 95, 116, 114, 97, 112, 32, 112, 117, 98, 32, 102, 110, 32, 115, 97, 102, 101, 95, 105, 110, 99, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 120, 32, 62, 32, 48, 32, 101, 108, 115, 101, 32, 55, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 43, 32, 49, 32, 125]
+    let i: U32 = 0
+    while i < 83 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_no_trap_div(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 68] = [64, 110, 111, 95, 116, 114, 97, 112, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 100, 105, 118, 40, 97, 58, 32, 85, 54, 52, 44, 32, 98, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 97, 32, 47, 32, 98, 32, 125]
+    let i: U32 = 0
+    while i < 68 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_no_trap_req(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 71] = [64, 110, 111, 95, 116, 114, 97, 112, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 114, 101, 113, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 120, 32, 62, 32, 48, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 71 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 1 {
@@ -131,6 +161,18 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
                         } else {
                             if id == 7 {
                                 push_err_forbidden(s)
+                            } else {
+                                if id == 8 {
+                                    push_safe_inc(s)
+                                } else {
+                                    if id == 9 {
+                                        push_err_no_trap_div(s)
+                                    } else {
+                                        if id == 10 {
+                                            push_err_no_trap_req(s)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -197,6 +239,18 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(7) != ERR_FORBIDDEN_KW {
         return 8
+    }
+    if stage2_sample_compile_code(8) != ERR_OK {
+        return 9
+    }
+    if stage2_sample_out_len(8) == 0 {
+        return 10
+    }
+    if stage2_sample_compile_code(9) != ERR_NO_TRAP_OP {
+        return 11
+    }
+    if stage2_sample_compile_code(10) != ERR_NO_TRAP_REQUIRES_ELSE {
+        return 12
     }
     0
 }

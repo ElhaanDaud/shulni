@@ -305,6 +305,38 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
         put_byte(o, 32)
         put_byte(o, 123)
         put_byte(o, 10)
+        let ri: U32 = 0
+        while ri < a.fn_req_cnt[bi] {
+            let gr = a.fn_req_st[bi] + ri
+            if a.req_has_else[gr] {
+                put_indent(o, 1)
+                put_byte(o, 105)
+                put_byte(o, 102)
+                put_byte(o, 32)
+                put_byte(o, 40)
+                put_byte(o, 33)
+                put_byte(o, 40)
+                put_expr(o, s, a, a.req_cond[gr])
+                put_byte(o, 41)
+                put_byte(o, 41)
+                put_byte(o, 32)
+                put_byte(o, 123)
+                put_byte(o, 32)
+                put_byte(o, 114)
+                put_byte(o, 101)
+                put_byte(o, 116)
+                put_byte(o, 117)
+                put_byte(o, 114)
+                put_byte(o, 110)
+                put_byte(o, 32)
+                put_expr(o, s, a, a.req_else[gr])
+                put_byte(o, 59)
+                put_byte(o, 32)
+                put_byte(o, 125)
+                put_byte(o, 10)
+            }
+            ri += 1
+        }
         let depth: U32 = 1
         let si: U32 = 0
         while si < a.fn_s_cnt[bi] {

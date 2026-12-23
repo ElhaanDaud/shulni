@@ -205,12 +205,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 4) {
+    if (argc == 5) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
+        if (dump_sample(8u, argv[4]) != 0) return 14;
     }
-    for (uint32_t id = 1u; id <= 7u; id += 1u) {
+    for (uint32_t id = 1u; id <= 10u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -234,10 +235,12 @@ int main(int argc, char **argv) {
         let s1 = out_dir.join("emitted_add2.c");
         let s2 = out_dir.join("emitted_sum_to.c");
         let s3 = out_dir.join("emitted_run.c");
+        let s8 = out_dir.join("emitted_safe_inc.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
             .arg(&s3)
+            .arg(&s8)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -266,7 +269,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 7);
+        assert_eq!(c11_digests.len(), 10);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -275,15 +278,18 @@ int main(int argc, char **argv) {
         let emitted_s1 = fs::read_to_string(&s1).map_err(|e| e.to_string())?;
         let emitted_s2 = fs::read_to_string(&s2).map_err(|e| e.to_string())?;
         let emitted_s3 = fs::read_to_string(&s3).map_err(|e| e.to_string())?;
+        let emitted_s8 = fs::read_to_string(&s8).map_err(|e| e.to_string())?;
         assert!(
             emitted_s1.contains("sn_add2")
                 && emitted_s2.contains("sn_sum_to")
-                && emitted_s3.contains("sn_dbl"),
+                && emitted_s3.contains("sn_dbl")
+                && emitted_s8.contains("sn_safe_inc"),
             "missing expected emitted C11 functions"
         );
         fs::write(check_dir.join("s1.c"), &emitted_s1).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s2.c"), &emitted_s2).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s3.c"), &emitted_s3).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s8.c"), &emitted_s8).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -291,11 +297,14 @@ int main(int argc, char **argv) {
 uint64_t sn_add2(uint64_t a, uint64_t b);
 uint64_t sn_sum_to(uint64_t n);
 uint64_t sn_run(uint64_t a);
+uint64_t sn_safe_inc(uint64_t x);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
     if (sn_run(3ULL) != 6ULL) return 3;
     if (sn_run(7ULL) != 15ULL) return 4;
+    if (sn_safe_inc(0ULL) != 7ULL) return 5;
+    if (sn_safe_inc(5ULL) != 6ULL) return 6;
     return 0;
 }
 "#,
@@ -307,7 +316,7 @@ int main(void) {
             is_msvc,
             &check_dir,
             &check_dir,
-            &["s1.c", "s2.c", "s3.c", "harness.c"],
+            &["s1.c", "s2.c", "s3.c", "s8.c", "harness.c"],
             &check_bin,
             true,
         )?;
@@ -341,7 +350,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=7;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=10;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
