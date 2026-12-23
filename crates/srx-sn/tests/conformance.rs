@@ -3550,3 +3550,290 @@ int main(void) {
     );
     Ok(())
 }
+
+#[test]
+fn v01_yield_hoisting_multi_block_subframes_and_offset_slices_under_ubsan() -> Result<(), String> {
+    let src = "\
+pub struct Metric {
+    count: U32,
+    total: U64,
+}
+
+extern fn step_u8(x: U8) -> U8 ! {Io}
+extern fn step_timer(seed: U64) -> U64 ! {Timer}
+extern fn step_emit(tag: U32, msg: Str) -> U64 ! {Io}
+
+fn pure_mix(a: U64, b: U64) -> U64 ! {} {
+    a + b + 3
+}
+
+pub fn child_small(x: U8) -> U8 ! {Io} {
+    let out = step_u8(x)
+    out
+}
+
+pub fn child_large(a: U64, b: U64, msg: Str) -> U64 ! {Io, Timer} {
+    let t0 = step_timer(a)
+    let m = Metric { count: msg.len, total: pure_mix(t0, b) }
+    let maybe: Option<U64> = Some(m.total)
+    let e0 = step_emit(m.count, msg)
+    let saved = match maybe {
+        Some(v) => v,
+        None => 0,
+    }
+    let t1 = step_timer(e0 + saved)
+    t1 + m.total + msg.len
+}
+
+pub fn parent_pipeline(seed: U64, label: Str) -> U64 ! {Io, Timer} {
+    let s: U8 = 7
+    let small = child_small(s)
+    let small_u64: U64 = small
+    let large = child_large(seed, small_u64, label)
+    large + small_u64
+}
+
+pub fn loop_yield(rounds: U32) -> U64 ! {Timer} {
+    let i: U32 = 0
+    let acc: U64 = 0
+    while i < rounds {
+        acc = step_timer(acc + i)
+        i += 1
+    }
+    acc
+}
+";
+    let ast = parse_module("yield_hoist.sn", src).map_err(|e| format!("parse: {e:?}"))?;
+    let formatted = format_module(&ast);
+    let module = check_source("yield_hoist.sn", &formatted).map_err(|e| format!("check: {e:?}"))?;
+
+    let small_fn = module
+        .functions
+        .iter()
+        .find(|f| f.name == "child_small")
+        .ok_or("missing child_small")?;
+    let large_fn = module
+        .functions
+        .iter()
+        .find(|f| f.name == "child_large")
+        .ok_or("missing child_large")?;
+    let parent_fn = module
+        .functions
+        .iter()
+        .find(|f| f.name == "parent_pipeline")
+        .ok_or("missing parent_pipeline")?;
+
+    // Pure helpers must not occupy suspension subframes.
+    assert!(
+        !large_fn
+            .frame_layout
+            .subframe_unions
+            .iter()
+            .any(|(c, _)| c == "pure_mix"),
+        "pure_mix leaked into subframe_unions: {:?}",
+        large_fn.frame_layout.subframe_unions
+    );
+    assert_eq!(large_fn.frame_layout.yield_points.len(), 3);
+    assert!(large_fn.frame_layout.state_count >= 4);
+    assert!(
+        large_fn
+            .frame_layout
+            .live_slots
+            .iter()
+            .all(|s| s.ty.is_pointer_free())
+    );
+    assert!(
+        large_fn
+            .frame_layout
+            .live_slots
+            .iter()
+            .any(|s| matches!(s.ty, srx_sn::ir::IrTy::Str) && s.size == 16)
+    );
+    assert!(
+        large_fn
+            .frame_layout
+            .live_slots
+            .iter()
+            .any(|s| matches!(s.ty, srx_sn::ir::IrTy::Option(_)) && s.size == 16)
+    );
+
+    // Subframe sizes must be computed (not hardcoded 32) and siblings must overlap via max().
+    let small_bytes = small_fn.frame_layout.frame_bytes;
+    let large_bytes = large_fn.frame_layout.frame_bytes;
+    assert_ne!(small_bytes, large_bytes);
+    assert_ne!(large_bytes, 32);
+    assert!(
+        parent_fn
+            .frame_layout
+            .subframe_unions
+            .contains(&("child_small".to_owned(), small_bytes)),
+        "missing computed child_small subframe in {:?}",
+        parent_fn.frame_layout.subframe_unions
+    );
+    assert!(
+        parent_fn
+            .frame_layout
+            .subframe_unions
+            .contains(&("child_large".to_owned(), large_bytes)),
+        "missing computed child_large subframe in {:?}",
+        parent_fn.frame_layout.subframe_unions
+    );
+    let parent_header_and_locals = parent_fn
+        .frame_layout
+        .live_slots
+        .iter()
+        .map(|s| s.offset + s.size)
+        .max()
+        .unwrap_or(8);
+    assert!(
+        parent_fn.frame_layout.frame_bytes < parent_header_and_locals + small_bytes + large_bytes,
+        "disjoint sibling subframes did not overlap: frame={} locals={} small={} large={}",
+        parent_fn.frame_layout.frame_bytes,
+        parent_header_and_locals,
+        small_bytes,
+        large_bytes
+    );
+
+    let artifacts = emit_c11(&module, "yield_hoist").map_err(|e| format!("emit: {e:?}"))?;
+    assert!(
+        artifacts
+            .c_source
+            .contains("typedef struct Frame_child_large")
+    );
+    assert!(artifacts.c_source.contains(&format!(
+        "_Static_assert(sizeof(Frame_child_large_t) == {}u,",
+        large_bytes
+    )));
+    assert!(artifacts.c_source.contains("srx_slice_t"));
+    assert!(artifacts.c_source.contains("while (sn_done == 0u)"));
+    for st in 0..4 {
+        assert!(
+            artifacts.c_source.contains(&format!("case {st}u:")),
+            "missing state case {st}u in emitted C11"
+        );
+    }
+    assert!(!artifacts.c_source.contains("setjmp"));
+    assert!(!artifacts.c_source.contains("longjmp"));
+
+    // Verify zero raw pointer fields exist inside any Frame_*_t struct.
+    let mut scan = artifacts.c_source.as_str();
+    while let Some(pos) = scan.find("typedef struct Frame_") {
+        let after = &scan[pos..];
+        let end = after
+            .find("} Frame_")
+            .ok_or("unterminated Frame_ struct typedef")?;
+        let frame_def = &after[..end];
+        assert!(
+            !frame_def.contains('*'),
+            "raw pointer found inside Frame_ struct:\n{frame_def}"
+        );
+        scan = &after[end + 8..];
+    }
+
+    let driver_c = r#"
+#include "yield_hoist.h"
+#include <stdint.h>
+#include <stdio.h>
+
+static uint32_t g_trace[16];
+static uint32_t g_trace_len = 0u;
+
+static void record(uint32_t id) {
+    if (g_trace_len < 16u) {
+        g_trace[g_trace_len] = id;
+        g_trace_len += 1u;
+    }
+}
+
+uint8_t step_u8(uint8_t x) {
+    record(1u);
+    return (uint8_t)(x + 2u);
+}
+
+uint64_t step_timer(uint64_t seed) {
+    record(2u);
+    return seed + 10u;
+}
+
+uint64_t step_emit(uint32_t tag, srx_slice_t msg) {
+    record(3u);
+    if (tag != msg.len || msg.arena_id != 7u || msg.offset != 13u) {
+        return 0u;
+    }
+    return (uint64_t)msg.len * 100u + (uint64_t)msg.offset;
+}
+
+int main(void) {
+    srx_slice_t label = {7u, 13u, 5u, 0u};
+    uint64_t got = sn_parent_pipeline(100ull, label);
+    /*
+      small = step_u8(7) = 9
+      t0 = step_timer(100) = 110
+      m.total = pure_mix(110, 9) = 122
+      e0 = step_emit(5, label) = 513
+      saved = 122
+      t1 = step_timer(513 + 122) = 645
+      large = 645 + 122 + 5 = 772
+      parent = 772 + 9 = 781
+    */
+    if (got != 781ull) {
+        fprintf(stderr, "parent_pipeline mismatch: got=%llu exp=781\n",
+            (unsigned long long)got);
+        return 1;
+    }
+    if (g_trace_len != 4u || g_trace[0] != 1u || g_trace[1] != 2u ||
+        g_trace[2] != 3u || g_trace[3] != 2u) {
+        fprintf(stderr, "trace mismatch len=%u\n", g_trace_len);
+        return 2;
+    }
+    g_trace_len = 0u;
+    uint64_t loop_got = sn_loop_yield(3u);
+    /* i=0: 0+0+10=10, i=1: 10+1+10=21, i=2: 21+2+10=33 */
+    if (loop_got != 33ull || g_trace_len != 3u) {
+        fprintf(stderr, "loop_yield mismatch: got=%llu len=%u\n",
+            (unsigned long long)loop_got, g_trace_len);
+        return 3;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("yield_hoist", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "yield_hoist failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Ensure SN_IR_03 still rejects locks held across yielding calls.
+    let lock_src = "\
+extern fn yield_io() -> U64 ! {Io}
+pub fn bad_lock() -> U64 ! {Io} {
+    let my_lock = 1
+    yield_io()
+}
+";
+    let lock_errs = check_source("bad_lock.sn", lock_src)
+        .err()
+        .ok_or("expected SN_IR_03 for lock held across yield")?;
+    assert!(lock_errs.iter().any(|d| d.code == "SN_IR_03"));
+
+    // Ensure SN_IR_02 still rejects effectful recursion.
+    let rec_src = "\
+extern fn yield_io() -> U64 ! {Io}
+pub fn bad_rec(n: U64) -> U64 ! {Io} {
+    let _ = yield_io()
+    if n == 0 {
+        0
+    } else {
+        bad_rec(n - 1)
+    }
+}
+";
+    let rec_errs = check_source("bad_rec.sn", rec_src)
+        .err()
+        .ok_or("expected SN_IR_02 for effectful recursion")?;
+    assert!(rec_errs.iter().any(|d| d.code == "SN_IR_02"));
+
+    Ok(())
+}

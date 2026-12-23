@@ -10,6 +10,7 @@ All notable changes to Shulni are documented in this file. This project follows 
 
 ### Added
 
+* Closed `SN-DEF-003` (`t-v01-yield-hoisting`): implemented multi-block `Yield` state-machine hoisting in `crates/srx-sn/src/{ir,c11}.rs` with hoisted pointer-free live slots (including offset-only `srx_slice_t`), topological subframe union sizing, ISO C11 §5.2.4.1 `<= 1023`-case dispatch chunking, `_Static_assert` frame-size verification, and UBSan conformance tests.
 * Implemented `t-v01-real-types`: real zero-erasure ISO C11 lowering for `Option<T>`, `Result<T, E>`, tagged enums with payloads (rejecting `Secret<T>` payloads under `SN-INV-01`), fixed arrays `[T; N]` (array/repeat literals, bounds-checked indexing, and element assignment), `match` payload bindings, and `?` propagation (`SN-DEF-001` narrowed to user-defined parametric generics in `t-v02-generics`).
 * Added `rust-toolchain.toml`, `rustfmt.toml`, `about.toml`, `.srx/allowed_signers`, and `.srx/ste-glossary.toml`.
 * Added `CHANGELOG.d/README.md`, `scripts/README.md`, and out-of-workspace `fuzz/` crate with five `libfuzzer-sys` targets (`lexer`, `parser`, `ir_check`, `cas_patch`, `c11_emit`).

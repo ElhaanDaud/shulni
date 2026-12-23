@@ -33,7 +33,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-FF-019` | `sn-sys` `#![no_std]` `RCT`/`APT` entropy, `CoreReactor`, `SpscRing` | `v0.0.1` | Live (Rust) |
 | `SN-FF-020` | Exact `guide.rs` EBNF parity with `frontend.rs` | `v0.1.0` | Implemented (`t-v01-ebnf-sync`) |
 | `SN-FF-021` | Full typed `Result<T, E>`, `Option<T>`, tagged enums, fixed arrays | `v0.1.0` | Implemented (`t-v01-real-types`) |
-| `SN-FF-022` | Full multi-block `Yield` state-machine hoisting & live-slice offsets | `v0.1.0` | Deferred (`SN-DEF-003`) |
+| `SN-FF-022` | Full multi-block `Yield` state-machine hoisting & live-slice offsets | `v0.1.0` | Implemented (`t-v01-yield-hoisting`) |
 | `SN-FF-023` | `sn.toml` package manifest & module import graph | `v0.2.0` | Planned |
 | `SN-FF-024` | Monomorphized generics & closed static interfaces | `v0.2.0` | Planned |
 | `SN-FF-025` | Non-storable second-class `&`/`&mut` params & `Handle<T>` checks | `v0.2.0` | Deferred (`SN-DEF-002`) |

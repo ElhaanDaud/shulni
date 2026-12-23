@@ -1,6 +1,6 @@
 //! Typed SSA IR, static invariant checks (`SN-IR-01`..`SN-IR-05`), and Tarjan SCC memoization.
 
-use crate::frontend::{BinOp, Diagnostic, Effect, Expr, FixKind, Module, Span, Stmt, Ty};
+use crate::frontend::{BinOp, Diagnostic, Effect, Expr, FixKind, Module, Span, Stmt, Ty, UnOp};
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -259,6 +259,32 @@ impl IrTy {
             other => (other.byte_size(), other.align()),
         }
     }
+
+    /// Returns `true` when this type stores no raw pointers across yield points.
+    /// `Str` and `Bytes` lower to offset-only 16-byte `srx_slice_t` handles.
+    pub fn is_pointer_free(&self) -> bool {
+        match self {
+            Self::Option(inner) => inner.is_pointer_free(),
+            Self::Result(ok, err) => ok.is_pointer_free() && err.is_pointer_free(),
+            Self::Array(inner, _) => inner.is_pointer_free(),
+            Self::Unit
+            | Self::Bool
+            | Self::U8
+            | Self::U16
+            | Self::U32
+            | Self::U64
+            | Self::I8
+            | Self::I16
+            | Self::I32
+            | Self::I64
+            | Self::F32
+            | Self::F64
+            | Self::Str
+            | Self::Bytes
+            | Self::SecretHandle
+            | Self::Named(_) => true,
+        }
+    }
 }
 
 fn align_up(val: usize, align: usize) -> usize {
@@ -333,6 +359,27 @@ pub struct StructIr {
     pub align: usize,
 }
 
+/// One hoisted parameter or local stored in a yielding function's `Frame_<fn>_t`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameSlotIr {
+    pub field_name: String,
+    pub source_name: String,
+    pub let_span: Option<Span>,
+    pub ty: IrTy,
+    pub offset: usize,
+    pub size: usize,
+    pub align: usize,
+}
+
+/// One static yielding call suspension point inside a yielding function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YieldPointIr {
+    pub state_id: u32,
+    pub resume_state: u32,
+    pub callee: String,
+    pub subframe_bytes: usize,
+}
+
 /// Lowered function frame layout (supports disjoint sibling sub-frame union overlapping).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FrameLayout {
@@ -340,6 +387,9 @@ pub struct FrameLayout {
     pub align: usize,
     pub subframe_unions: Vec<(String, usize)>,
     pub live_offsets: Vec<(String, usize)>,
+    pub live_slots: Vec<FrameSlotIr>,
+    pub yield_points: Vec<YieldPointIr>,
+    pub state_count: u32,
 }
 
 /// Lowered `extern fn` descriptor for C11 prototype emission.
@@ -600,6 +650,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
     }
 
     let mut declared_map = BTreeMap::new();
+    let mut fn_rets = BTreeMap::new();
     for f in &module.functions {
         if f.is_pub && f.effects.is_none() {
             errs.push(make_diag(
@@ -620,19 +671,68 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
             .map(EffectSet::from_slice)
             .unwrap_or_default();
         declared_map.insert(f.name.clone(), eff);
+        fn_rets.insert(f.name.clone(), IrTy::from_surface(&f.ret_ty));
     }
 
+    let mut consts_ty = BTreeMap::new();
+    for c in &consts {
+        consts_ty.insert(c.name.clone(), c.ty.clone());
+    }
+    let mut struct_fields: BTreeMap<String, BTreeMap<String, IrTy>> = BTreeMap::new();
+    for s in &structs {
+        let mut fmap = BTreeMap::new();
+        for f in &s.fields {
+            fmap.insert(f.name.clone(), f.ty.clone());
+        }
+        struct_fields.insert(s.name.clone(), fmap);
+    }
+    let mut tagged_variants: BTreeMap<String, String> = BTreeMap::new();
+    let mut tagged_variant_payloads: BTreeMap<String, IrTy> = BTreeMap::new();
+    for en in &enums {
+        if en.has_payloads {
+            for v in &en.variants {
+                tagged_variants
+                    .entry(v.name.clone())
+                    .or_insert_with(|| en.name.clone());
+                if let Some(pty) = &v.payload {
+                    tagged_variant_payloads
+                        .entry(v.name.clone())
+                        .or_insert_with(|| pty.clone());
+                }
+            }
+        }
+    }
+    let mut extern_rets = BTreeMap::new();
+    let mut extern_by_name: BTreeMap<String, &ExternIr> = BTreeMap::new();
+    for ex in &externs {
+        extern_rets.insert(ex.name.clone(), ex.ret_ty.clone());
+        extern_by_name.insert(ex.name.clone(), ex);
+    }
+    let ty_ctx = IrTypeCtx {
+        consts_ty,
+        struct_fields,
+        tagged_variants,
+        tagged_variant_payloads,
+        extern_rets,
+        fn_rets,
+    };
+
     let mut functions = Vec::new();
+    let mut fn_let_candidates: BTreeMap<String, Vec<(String, Span, IrTy)>> = BTreeMap::new();
     let mut dep_edges = Vec::new();
     for (idx, f) in module.functions.iter().enumerate() {
         let mut secrets = BTreeSet::new();
         let mut params = Vec::new();
+        let mut locals_scope: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
         for p in &f.params {
             let is_sec = p.ty.contains_secret();
+            let ir_ty = IrTy::from_surface(&p.ty);
             if is_sec {
                 secrets.insert(p.name.clone());
+            } else if let Some(scope) = locals_scope.last_mut() {
+                scope.insert(p.name.clone(), ir_ty.clone());
             }
-            params.push((p.name.clone(), IrTy::from_surface(&p.ty), is_sec));
+            params.push((p.name.clone(), ir_ty, is_sec));
         }
         let mut callees = Vec::new();
         let mut inferred = f
@@ -643,9 +743,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         let mut active_locks = 0usize;
         let mut instrs = Vec::new();
         let mut next_val = 0u32;
-        let mut frame_bytes = 0usize;
-        let mut subframe_unions = Vec::new();
-        let mut live_offsets = Vec::new();
+        let mut let_candidates: Vec<(String, Span, IrTy)> = Vec::new();
 
         for st in &f.body {
             match st {
@@ -653,7 +751,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     name,
                     ty,
                     value,
-                    span: _,
+                    span,
                 } => {
                     let mut val_is_secret = ty.as_ref().is_some_and(Ty::contains_secret);
                     if let Expr::Ident(id, _) = value
@@ -664,13 +762,6 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     if name.contains("lock") || name.contains("guard") {
                         active_locks += 1;
                     }
-                    if val_is_secret {
-                        secrets.insert(name.clone());
-                    } else {
-                        let off = frame_bytes;
-                        live_offsets.push((name.clone(), off));
-                        frame_bytes += 8;
-                    }
                     check_expr(
                         value,
                         &module.file,
@@ -679,15 +770,30 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
+                    let binding_ty = ty
+                        .as_ref()
+                        .map(IrTy::from_surface)
+                        .unwrap_or_else(|| infer_ir_expr_ty(value, &locals_scope, &ty_ctx));
+                    let (slot_sz, _) = binding_ty.layout_of(&type_layouts);
+                    if val_is_secret {
+                        secrets.insert(name.clone());
+                    } else if !matches!(binding_ty, IrTy::Unit) {
+                        let_candidates.push((name.clone(), *span, binding_ty.clone()));
+                        if let Some(scope) = locals_scope.last_mut() {
+                            scope.insert(name.clone(), binding_ty);
+                        }
+                    }
                     instrs.push(Instr::AllocArena {
                         dst: ValueId(next_val),
                         region: RegionId::FrameArena,
-                        bytes: 8,
+                        bytes: slot_sz,
                     });
                     next_val += 1;
                 }
@@ -706,9 +812,11 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     if secrets.contains(name) || expr_is_secret(value, &secrets) {
@@ -739,9 +847,11 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     check_expr(
@@ -752,9 +862,11 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     if secrets.contains(name) || expr_is_secret(value, &secrets) {
@@ -779,12 +891,15 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     let mut nested_secrets = secrets.clone();
+                    locals_scope.push(BTreeMap::new());
                     check_nested_stmts(
                         body,
                         &module.file,
@@ -793,11 +908,14 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
+                    locals_scope.pop();
                 }
                 Stmt::ForRange {
                     var,
@@ -814,9 +932,11 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     check_expr(
@@ -827,9 +947,11 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     if expr_is_secret(start, &secrets) || expr_is_secret(end, &secrets) {
@@ -842,8 +964,18 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                             FixKind::PqcUnsafe,
                         ));
                     }
+                    let start_ty = infer_ir_expr_ty(start, &locals_scope, &ty_ctx);
+                    let end_ty = infer_ir_expr_ty(end, &locals_scope, &ty_ctx);
+                    let loop_ty = if is_signed_ir_int(&start_ty) || is_signed_ir_int(&end_ty) {
+                        IrTy::I64
+                    } else {
+                        IrTy::U64
+                    };
                     let mut loop_secrets = secrets.clone();
                     loop_secrets.remove(var);
+                    let mut loop_scope = BTreeMap::new();
+                    loop_scope.insert(var.clone(), loop_ty);
+                    locals_scope.push(loop_scope);
                     check_nested_stmts(
                         body,
                         &module.file,
@@ -852,11 +984,14 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
+                    locals_scope.pop();
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(e) = value {
@@ -868,9 +1003,11 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                             active_locks,
                             &extern_effects,
                             &declared_map,
+                            &ty_ctx,
+                            &mut locals_scope,
+                            &mut let_candidates,
                             &mut inferred,
                             &mut callees,
-                            &mut subframe_unions,
                             &mut errs,
                         );
                     }
@@ -889,19 +1026,17 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         active_locks,
                         &extern_effects,
                         &declared_map,
+                        &ty_ctx,
+                        &mut locals_scope,
+                        &mut let_candidates,
                         &mut inferred,
                         &mut callees,
-                        &mut subframe_unions,
                         &mut errs,
                     );
                     let _ = span_of_expr(e);
                 }
             }
         }
-
-        // Overlap disjoint sibling call sub-frames using max union size.
-        let union_max = subframe_unions.iter().map(|(_, s)| *s).max().unwrap_or(0);
-        frame_bytes += union_max;
 
         let declared = declared_map.get(&f.name).copied().unwrap_or_default();
         if f.is_pub && (inferred.0 & !declared.0) != 0 {
@@ -951,7 +1086,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
             })
         };
 
-        let _ = idx;
+        fn_let_candidates.insert(f.name.clone(), let_candidates);
         functions.push(FnIr {
             id: u32::try_from(idx).unwrap_or(0),
             is_pub: f.is_pub,
@@ -965,12 +1100,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
             instrs,
             terminator,
             body: f.body.clone(),
-            frame_layout: FrameLayout {
-                frame_bytes,
-                align: 8,
-                subframe_unions,
-                live_offsets,
-            },
+            frame_layout: FrameLayout::default(),
             span: f.span,
             body_hash: sha256_hex(body_text.as_bytes()),
             sig_hash: sha256_hex(sig_text.as_bytes()),
@@ -982,6 +1112,164 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
 
     // SN-IR-02: Tarjan SCC check rejecting recursion across effectful functions (G11).
     let sccs = tarjan_sccs(&functions);
+    let mut fn_idx_map: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, f) in functions.iter().enumerate() {
+        fn_idx_map.insert(f.name.clone(), idx);
+    }
+
+    // Pass 2: resolve exact FrameLayout sizes in reverse topological SCC order (callees before callers).
+    // Valid because SN-IR-02 guarantees effectful/yielding call graphs are acyclic DAGs.
+    let mut resolved_yield_frames: BTreeMap<String, usize> = BTreeMap::new();
+    for scc in &sccs {
+        for name in scc {
+            let Some(&idx) = fn_idx_map.get(name) else {
+                continue;
+            };
+            let candidates = fn_let_candidates.remove(name).unwrap_or_default();
+            let f = &functions[idx];
+            let layout = if !f.has_yield {
+                let mut offset = 0usize;
+                let mut max_align = 1usize;
+                let mut live_offsets = Vec::new();
+                for (cname, _, cty) in &candidates {
+                    let (sz, al) = cty.layout_of(&type_layouts);
+                    offset = align_up(offset, al);
+                    live_offsets.push((cname.clone(), offset));
+                    offset = offset.saturating_add(sz);
+                    max_align = max_align.max(al);
+                }
+                let frame_bytes = if live_offsets.is_empty() {
+                    0
+                } else {
+                    align_up(offset, max_align)
+                };
+                FrameLayout {
+                    frame_bytes,
+                    align: max_align,
+                    subframe_unions: Vec::new(),
+                    live_offsets,
+                    live_slots: Vec::new(),
+                    yield_points: Vec::new(),
+                    state_count: 0,
+                }
+            } else {
+                // Header: uint32_t state (0..4) + uint32_t live_bytes (4..8).
+                let mut offset = 8usize;
+                let mut max_align = 4usize;
+                let mut live_slots = Vec::new();
+                let mut live_offsets = Vec::new();
+
+                for (pname, pty, is_sec) in &f.params {
+                    if *is_sec || matches!(pty, IrTy::Unit) {
+                        continue;
+                    }
+                    if !pty.is_pointer_free() {
+                        errs.push(make_diag(
+                            "SN_IR_03",
+                            &module.file,
+                            f.span,
+                            &f.name,
+                            format!(
+                                "Parameter '{pname}' contains a raw pointer and cannot cross a yield boundary (G12)."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
+                    let (sz, al) = pty.layout_of(&type_layouts);
+                    offset = align_up(offset, al);
+                    let field_name = format!("p_{pname}");
+                    live_offsets.push((field_name.clone(), offset));
+                    live_slots.push(FrameSlotIr {
+                        field_name,
+                        source_name: pname.clone(),
+                        let_span: None,
+                        ty: pty.clone(),
+                        offset,
+                        size: sz,
+                        align: al,
+                    });
+                    offset = offset.saturating_add(sz);
+                    max_align = max_align.max(al);
+                }
+
+                for (slot_idx, (lname, lspan, lty)) in candidates.into_iter().enumerate() {
+                    if matches!(lty, IrTy::Unit) {
+                        continue;
+                    }
+                    if !lty.is_pointer_free() {
+                        errs.push(make_diag(
+                            "SN_IR_03",
+                            &module.file,
+                            lspan,
+                            &f.name,
+                            format!(
+                                "Local '{lname}' contains a raw pointer and cannot cross a yield boundary (G12)."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
+                    let (sz, al) = lty.layout_of(&type_layouts);
+                    offset = align_up(offset, al);
+                    let field_name = format!("l_{slot_idx}_{lname}");
+                    live_offsets.push((field_name.clone(), offset));
+                    live_slots.push(FrameSlotIr {
+                        field_name,
+                        source_name: lname,
+                        let_span: Some(lspan),
+                        ty: lty,
+                        offset,
+                        size: sz,
+                        align: al,
+                    });
+                    offset = offset.saturating_add(sz);
+                    max_align = max_align.max(al);
+                }
+
+                let mut subframe_unions = Vec::new();
+                let mut yield_points = Vec::new();
+                for callee in &f.body_callees {
+                    let sub_bytes = if let Some(&callee_bytes) = resolved_yield_frames.get(callee) {
+                        callee_bytes
+                    } else if let Some(&ex) = extern_by_name.get(callee.as_str())
+                        && ex.effects.has_yielding()
+                    {
+                        extern_subframe_size(ex, &type_layouts)
+                    } else {
+                        0
+                    };
+                    if sub_bytes > 0 {
+                        let state_id = u32::try_from(yield_points.len()).unwrap_or(0);
+                        yield_points.push(YieldPointIr {
+                            state_id,
+                            resume_state: state_id.saturating_add(1),
+                            callee: callee.clone(),
+                            subframe_bytes: sub_bytes,
+                        });
+                        subframe_unions.push((callee.clone(), sub_bytes));
+                    }
+                }
+
+                // In ISO C11, union { uint8_t sub_i[N]; ... } has alignof == 1, so it sits at `offset` directly.
+                let union_max = subframe_unions.iter().map(|(_, s)| *s).max().unwrap_or(0);
+                let frame_bytes = align_up(offset.saturating_add(union_max), max_align);
+                let state_count = u32::try_from(yield_points.len())
+                    .unwrap_or(0)
+                    .saturating_add(1);
+                resolved_yield_frames.insert(f.name.clone(), frame_bytes);
+                FrameLayout {
+                    frame_bytes,
+                    align: max_align,
+                    subframe_unions,
+                    live_offsets,
+                    live_slots,
+                    yield_points,
+                    state_count,
+                }
+            };
+            functions[idx].frame_layout = layout;
+        }
+    }
+
     let fn_map: BTreeMap<String, &FnIr> = functions.iter().map(|f| (f.name.clone(), f)).collect();
     let mut scc_summaries = Vec::new();
     for scc in sccs {
@@ -1053,6 +1341,223 @@ fn span_of_expr(e: &Expr) -> Span {
     e.span()
 }
 
+struct IrTypeCtx {
+    consts_ty: BTreeMap<String, IrTy>,
+    struct_fields: BTreeMap<String, BTreeMap<String, IrTy>>,
+    tagged_variants: BTreeMap<String, String>,
+    tagged_variant_payloads: BTreeMap<String, IrTy>,
+    extern_rets: BTreeMap<String, IrTy>,
+    fn_rets: BTreeMap<String, IrTy>,
+}
+
+fn is_signed_ir_int(ty: &IrTy) -> bool {
+    matches!(ty, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
+}
+
+fn is_ir_int(ty: &IrTy) -> bool {
+    matches!(
+        ty,
+        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
+fn is_ir_float(ty: &IrTy) -> bool {
+    matches!(ty, IrTy::F32 | IrTy::F64)
+}
+
+fn unify_ir_tys(a: IrTy, b: IrTy) -> IrTy {
+    if matches!(a, IrTy::Unit) {
+        return b;
+    }
+    if matches!(b, IrTy::Unit) {
+        return a;
+    }
+    if matches!(a, IrTy::F64) || matches!(b, IrTy::F64) {
+        return IrTy::F64;
+    }
+    if matches!(a, IrTy::F32) || matches!(b, IrTy::F32) {
+        return IrTy::F32;
+    }
+    if (is_signed_ir_int(&a) || is_signed_ir_int(&b)) && is_ir_int(&a) && is_ir_int(&b) {
+        return IrTy::I64;
+    }
+    a
+}
+
+fn lookup_local_ty(locals_scope: &[BTreeMap<String, IrTy>], name: &str) -> Option<IrTy> {
+    for scope in locals_scope.iter().rev() {
+        if let Some(ty) = scope.get(name) {
+            return Some(ty.clone());
+        }
+    }
+    None
+}
+
+fn infer_ir_expr_ty(
+    expr: &Expr,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> IrTy {
+    match expr {
+        Expr::Int(_, _) => IrTy::U64,
+        Expr::Bool(_, _) => IrTy::Bool,
+        Expr::Str(_, _) => IrTy::Str,
+        Expr::Ident(name, _) => {
+            if let Some(ty) = lookup_local_ty(locals_scope, name) {
+                ty
+            } else if let Some(ty) = ty_ctx.consts_ty.get(name) {
+                ty.clone()
+            } else if let Some(en_name) = ty_ctx.tagged_variants.get(name) {
+                IrTy::Named(en_name.clone())
+            } else {
+                IrTy::U64
+            }
+        }
+        Expr::Call { callee, args, .. } => {
+            if callee == "ct_eq" {
+                IrTy::Bool
+            } else if callee == "Some" && args.len() == 1 {
+                IrTy::Option(Box::new(infer_ir_expr_ty(&args[0], locals_scope, ty_ctx)))
+            } else if callee == "Ok" && args.len() == 1 {
+                IrTy::Result(
+                    Box::new(infer_ir_expr_ty(&args[0], locals_scope, ty_ctx)),
+                    Box::new(IrTy::U32),
+                )
+            } else if callee == "Err" && args.len() == 1 {
+                IrTy::Result(
+                    Box::new(IrTy::U64),
+                    Box::new(infer_ir_expr_ty(&args[0], locals_scope, ty_ctx)),
+                )
+            } else if let Some(ret) = ty_ctx.extern_rets.get(callee) {
+                ret.clone()
+            } else if let Some(ret) = ty_ctx.fn_rets.get(callee) {
+                ret.clone()
+            } else if let Some(en_name) = ty_ctx.tagged_variants.get(callee) {
+                IrTy::Named(en_name.clone())
+            } else {
+                IrTy::U64
+            }
+        }
+        Expr::StructLit { name, .. } => IrTy::Named(name.clone()),
+        Expr::Field { target, name, .. } => {
+            let tgt_ty = infer_ir_expr_ty(target, locals_scope, ty_ctx);
+            match tgt_ty {
+                IrTy::Named(sn) => ty_ctx
+                    .struct_fields
+                    .get(&sn)
+                    .and_then(|fmap| fmap.get(name))
+                    .cloned()
+                    .unwrap_or(IrTy::U64),
+                IrTy::Str | IrTy::Bytes if name == "len" => IrTy::U32,
+                _ => IrTy::U64,
+            }
+        }
+        Expr::Index { target, .. } => match infer_ir_expr_ty(target, locals_scope, ty_ctx) {
+            IrTy::Array(inner, _) => (*inner).clone(),
+            _ => IrTy::U64,
+        },
+        Expr::ArrayLit(elems, _) => {
+            let elem_ty = elems
+                .first()
+                .map(|e| infer_ir_expr_ty(e, locals_scope, ty_ctx))
+                .unwrap_or(IrTy::U64);
+            IrTy::Array(Box::new(elem_ty), elems.len())
+        }
+        Expr::ArrayRepeat { value, len, .. } => IrTy::Array(
+            Box::new(infer_ir_expr_ty(value, locals_scope, ty_ctx)),
+            *len,
+        ),
+        Expr::Bin { op, lhs, rhs, .. } => match op {
+            BinOp::Eq
+            | BinOp::Ne
+            | BinOp::Lt
+            | BinOp::Le
+            | BinOp::Gt
+            | BinOp::Ge
+            | BinOp::And
+            | BinOp::Or => IrTy::Bool,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
+                let rt = infer_ir_expr_ty(rhs, locals_scope, ty_ctx);
+                unify_ir_tys(lt, rt)
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
+                if matches!(lt, IrTy::Unit) {
+                    infer_ir_expr_ty(rhs, locals_scope, ty_ctx)
+                } else {
+                    lt
+                }
+            }
+        },
+        Expr::Unary { op, expr, .. } => match op {
+            UnOp::Not => IrTy::Bool,
+            UnOp::Neg => {
+                let inner = infer_ir_expr_ty(expr, locals_scope, ty_ctx);
+                if is_ir_float(&inner) {
+                    inner
+                } else {
+                    IrTy::I64
+                }
+            }
+            UnOp::BitNot => infer_ir_expr_ty(expr, locals_scope, ty_ctx),
+        },
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            if else_body.is_empty() {
+                IrTy::Unit
+            } else {
+                let tt = match then_body.last() {
+                    Some(Stmt::Expr(e)) => infer_ir_expr_ty(e, locals_scope, ty_ctx),
+                    _ => IrTy::Unit,
+                };
+                let et = match else_body.last() {
+                    Some(Stmt::Expr(e)) => infer_ir_expr_ty(e, locals_scope, ty_ctx),
+                    _ => IrTy::Unit,
+                };
+                unify_ir_tys(tt, et)
+            }
+        }
+        Expr::Match { arms, .. } => {
+            let mut acc = IrTy::Unit;
+            for arm in arms {
+                let t = infer_ir_expr_ty(&arm.expr, locals_scope, ty_ctx);
+                acc = unify_ir_tys(acc, t);
+            }
+            acc
+        }
+        Expr::Loop { .. } => IrTy::Unit,
+        Expr::Try(inner, _) => match infer_ir_expr_ty(inner, locals_scope, ty_ctx) {
+            IrTy::Option(t) => (*t).clone(),
+            IrTy::Result(ok, _) => (*ok).clone(),
+            _ => IrTy::U64,
+        },
+        Expr::MethodCall { .. } => IrTy::U64,
+    }
+}
+
+/// Computes the exact suspension subframe byte size for a yielding `extern fn` callee.
+fn extern_subframe_size(ex: &ExternIr, type_layouts: &BTreeMap<String, (usize, usize)>) -> usize {
+    let mut sz = 8usize;
+    let mut al = 8usize;
+    for (_, pty) in &ex.params {
+        if !matches!(pty, IrTy::Unit) {
+            let (psz, pal) = pty.layout_of(type_layouts);
+            sz = align_up(sz, pal).saturating_add(psz);
+            al = al.max(pal);
+        }
+    }
+    if !matches!(ex.ret_ty, IrTy::Unit) {
+        let (rsz, ral) = ex.ret_ty.layout_of(type_layouts);
+        sz = align_up(sz, ral).saturating_add(rsz);
+        al = al.max(ral);
+    }
+    align_up(sz, al)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_nested_stmts(
     stmts: &[Stmt],
@@ -1062,15 +1567,20 @@ fn check_nested_stmts(
     active_locks: usize,
     extern_effects: &BTreeMap<String, EffectSet>,
     declared_map: &BTreeMap<String, EffectSet>,
+    ty_ctx: &IrTypeCtx,
+    locals_scope: &mut Vec<BTreeMap<String, IrTy>>,
+    let_candidates: &mut Vec<(String, Span, IrTy)>,
     inferred: &mut EffectSet,
     callees: &mut Vec<String>,
-    subframe_unions: &mut Vec<(String, usize)>,
     errs: &mut Vec<Diagnostic>,
 ) {
     for st in stmts {
         match st {
             Stmt::Let {
-                name, ty, value, ..
+                name,
+                ty,
+                value,
+                span,
             } => {
                 let mut val_is_secret = ty.as_ref().is_some_and(Ty::contains_secret);
                 if expr_is_secret(value, secrets) {
@@ -1084,13 +1594,24 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
+                let binding_ty = ty
+                    .as_ref()
+                    .map(IrTy::from_surface)
+                    .unwrap_or_else(|| infer_ir_expr_ty(value, locals_scope, ty_ctx));
                 if val_is_secret {
                     secrets.insert(name.clone());
+                } else if !matches!(binding_ty, IrTy::Unit) {
+                    let_candidates.push((name.clone(), *span, binding_ty.clone()));
+                    if let Some(scope) = locals_scope.last_mut() {
+                        scope.insert(name.clone(), binding_ty);
+                    }
                 }
             }
             Stmt::Assign {
@@ -1108,9 +1629,11 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
                 if secrets.contains(name) || expr_is_secret(value, secrets) {
@@ -1141,9 +1664,11 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
                 check_expr(
@@ -1154,9 +1679,11 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
                 if secrets.contains(name) || expr_is_secret(value, secrets) {
@@ -1181,12 +1708,15 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
                 let mut loop_secrets = secrets.clone();
+                locals_scope.push(BTreeMap::new());
                 check_nested_stmts(
                     body,
                     file,
@@ -1195,11 +1725,14 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
+                locals_scope.pop();
             }
             Stmt::ForRange {
                 var,
@@ -1216,9 +1749,11 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
                 check_expr(
@@ -1229,9 +1764,11 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
                 if expr_is_secret(start, secrets) || expr_is_secret(end, secrets) {
@@ -1244,8 +1781,18 @@ fn check_nested_stmts(
                         FixKind::PqcUnsafe,
                     ));
                 }
+                let start_ty = infer_ir_expr_ty(start, locals_scope, ty_ctx);
+                let end_ty = infer_ir_expr_ty(end, locals_scope, ty_ctx);
+                let loop_ty = if is_signed_ir_int(&start_ty) || is_signed_ir_int(&end_ty) {
+                    IrTy::I64
+                } else {
+                    IrTy::U64
+                };
                 let mut loop_secrets = secrets.clone();
                 loop_secrets.remove(var);
+                let mut loop_scope = BTreeMap::new();
+                loop_scope.insert(var.clone(), loop_ty);
+                locals_scope.push(loop_scope);
                 check_nested_stmts(
                     body,
                     file,
@@ -1254,11 +1801,14 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
+                locals_scope.pop();
             }
             Stmt::Return { value, .. } => {
                 if let Some(e) = value {
@@ -1270,9 +1820,11 @@ fn check_nested_stmts(
                         active_locks,
                         extern_effects,
                         declared_map,
+                        ty_ctx,
+                        locals_scope,
+                        let_candidates,
                         inferred,
                         callees,
-                        subframe_unions,
                         errs,
                     );
                 }
@@ -1286,9 +1838,11 @@ fn check_nested_stmts(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
             }
@@ -1305,9 +1859,11 @@ fn check_expr(
     active_locks: usize,
     extern_effects: &BTreeMap<String, EffectSet>,
     declared_map: &BTreeMap<String, EffectSet>,
+    ty_ctx: &IrTypeCtx,
+    locals_scope: &mut Vec<BTreeMap<String, IrTy>>,
+    let_candidates: &mut Vec<(String, Span, IrTy)>,
     inferred: &mut EffectSet,
     callees: &mut Vec<String>,
-    subframe_unions: &mut Vec<(String, usize)>,
     errs: &mut Vec<Diagnostic>,
 ) {
     match expr {
@@ -1324,7 +1880,6 @@ fn check_expr(
                 ));
             }
             callees.push(callee.clone());
-            subframe_unions.push((callee.clone(), 32));
             let call_eff = extern_effects
                 .get(callee)
                 .copied()
@@ -1352,9 +1907,11 @@ fn check_expr(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
             }
@@ -1388,9 +1945,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
             for a in args {
@@ -1402,9 +1961,11 @@ fn check_expr(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
             }
@@ -1418,9 +1979,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
         }
@@ -1447,9 +2010,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
             check_expr(
@@ -1460,9 +2025,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
         }
@@ -1476,9 +2043,11 @@ fn check_expr(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
             }
@@ -1492,9 +2061,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
         }
@@ -1508,9 +2079,11 @@ fn check_expr(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
             }
@@ -1543,9 +2116,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
             check_expr(
@@ -1556,9 +2131,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
         }
@@ -1581,9 +2158,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
         }
@@ -1596,9 +2175,11 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
         }
@@ -1616,12 +2197,15 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
             let mut then_secrets = secrets.clone();
+            locals_scope.push(BTreeMap::new());
             check_nested_stmts(
                 then_body,
                 file,
@@ -1630,12 +2214,16 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
+            locals_scope.pop();
             let mut else_secrets = secrets.clone();
+            locals_scope.push(BTreeMap::new());
             check_nested_stmts(
                 else_body,
                 file,
@@ -1644,14 +2232,18 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
+            locals_scope.pop();
         }
         Expr::Loop { body, .. } => {
             let mut loop_secrets = secrets.clone();
+            locals_scope.push(BTreeMap::new());
             check_nested_stmts(
                 body,
                 file,
@@ -1660,15 +2252,19 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
+            locals_scope.pop();
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
+            let scr_ty = infer_ir_expr_ty(scrutinee, locals_scope, ty_ctx);
             check_expr(
                 scrutinee,
                 file,
@@ -1677,12 +2273,29 @@ fn check_expr(
                 active_locks,
                 extern_effects,
                 declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
                 inferred,
                 callees,
-                subframe_unions,
                 errs,
             );
             for arm in arms {
+                let mut arm_scope = BTreeMap::new();
+                if let Some(binding) = &arm.binding {
+                    let b_ty = match (&scr_ty, arm.pat.as_str()) {
+                        (IrTy::Option(inner), "Some") => inner.as_ref().clone(),
+                        (IrTy::Result(ok, _), "Ok") => ok.as_ref().clone(),
+                        (IrTy::Result(_, err), "Err") => err.as_ref().clone(),
+                        _ => ty_ctx
+                            .tagged_variant_payloads
+                            .get(&arm.pat)
+                            .cloned()
+                            .unwrap_or(IrTy::U64),
+                    };
+                    arm_scope.insert(binding.clone(), b_ty);
+                }
+                locals_scope.push(arm_scope);
                 check_expr(
                     &arm.expr,
                     file,
@@ -1691,11 +2304,14 @@ fn check_expr(
                     active_locks,
                     extern_effects,
                     declared_map,
+                    ty_ctx,
+                    locals_scope,
+                    let_candidates,
                     inferred,
                     callees,
-                    subframe_unions,
                     errs,
                 );
+                locals_scope.pop();
             }
         }
     }

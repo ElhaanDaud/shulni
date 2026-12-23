@@ -71,12 +71,22 @@ struct FnLowerCtx<'a, 'b> {
     body_typedefs: &'a mut String,
     emitted_types: &'a mut BTreeSet<String>,
     scopes: Vec<BTreeMap<String, (String, IrTy)>>,
+    yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)>,
     next_tmp: u32,
     next_local: u32,
     loop_depth: u32,
     loop_saw_break: bool,
     const_depth: u32,
     ret_ty: IrTy,
+}
+
+/// ISO C11 §5.2.4.1 minimum translation limit for `switch` cases per statement.
+const C11_MAX_SWITCH_CASES: usize = 1023;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum YieldFinish {
+    ReturnTail,
+    Jump(usize),
 }
 
 /// Emits strict ISO C11 source, tracked `<crate>.h` header, and YAML source map.
@@ -781,10 +791,32 @@ fn emit_fn_impl(
     emitted_types: &mut BTreeSet<String>,
     out: &mut String,
 ) {
+    let mut yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)> = BTreeMap::new();
+    let mut param_slots: BTreeMap<String, (String, IrTy)> = BTreeMap::new();
     if f.has_yield {
+        for slot in &f.frame_layout.live_slots {
+            ensure_composite_typedef(&slot.ty, mod_ctx, emitted_types, body_typedefs);
+            let field_expr = format!("sn_frame.{}", slot.field_name);
+            if let Some(span) = slot.let_span {
+                yield_slots.insert(
+                    (span.line, span.col, slot.source_name.clone()),
+                    (field_expr, slot.ty.clone()),
+                );
+            } else {
+                param_slots.insert(slot.source_name.clone(), (field_expr, slot.ty.clone()));
+            }
+        }
         let _ = writeln!(out, "typedef struct Frame_{} {{", f.name);
         let _ = writeln!(out, "    uint32_t state;");
         let _ = writeln!(out, "    uint32_t live_bytes;");
+        for slot in &f.frame_layout.live_slots {
+            let _ = writeln!(
+                out,
+                "    {} {};",
+                c_type_name(&slot.ty, mod_ctx),
+                slot.field_name
+            );
+        }
         if !f.frame_layout.subframe_unions.is_empty() {
             let _ = writeln!(out, "    union {{");
             for (i, (callee, bytes)) in f.frame_layout.subframe_unions.iter().enumerate() {
@@ -797,6 +829,11 @@ fn emit_fn_impl(
             let _ = writeln!(out, "    }} subframes;");
         }
         let _ = writeln!(out, "}} Frame_{}_t;", f.name);
+        let _ = writeln!(
+            out,
+            "_Static_assert(sizeof(Frame_{}_t) == {}u, \"Frame_{}_t size\");",
+            f.name, f.frame_layout.frame_bytes, f.name
+        );
         let _ = writeln!(out);
     }
 
@@ -812,6 +849,7 @@ fn emit_fn_impl(
         body_typedefs,
         emitted_types,
         scopes: vec![BTreeMap::new()],
+        yield_slots,
         next_tmp: 0,
         next_local: 0,
         loop_depth: 0,
@@ -838,44 +876,77 @@ fn emit_fn_impl(
             let cname = format!("sn_v_{name}");
             ctx.writeln(1, &format!("(void){cname};"));
             if let Some(scope) = ctx.scopes.last_mut() {
-                scope.insert(name.clone(), (cname, ty.clone()));
+                if let Some((frame_field, slot_ty)) = param_slots.get(name) {
+                    scope.insert(name.clone(), (frame_field.clone(), slot_ty.clone()));
+                } else {
+                    scope.insert(name.clone(), (cname, ty.clone()));
+                }
             }
         }
     }
 
     if f.has_yield {
+        let live_bytes = f
+            .frame_layout
+            .live_slots
+            .iter()
+            .map(|s| s.offset.saturating_add(s.size))
+            .max()
+            .unwrap_or(8)
+            .saturating_sub(8);
         ctx.writeln(1, &format!("Frame_{}_t sn_frame = {{0}};", f.name));
-        ctx.writeln(1, "switch (sn_frame.state) {");
-        ctx.writeln(1, "case 0u: sn_frame.state = 1u; break;");
-        ctx.writeln(1, "default: break;");
-        ctx.writeln(1, "}");
-    }
-
-    let ends_with_return = matches!(f.body.last(), Some(Stmt::Return { .. }));
-    let expected_ret = if matches!(f.ret_ty, IrTy::Unit) {
-        None
-    } else {
-        Some(f.ret_ty.clone())
-    };
-    let tail = ctx.lower_block_value(
-        &f.body,
-        1,
-        !matches!(f.ret_ty, IrTy::Unit),
-        expected_ret.as_ref(),
-    );
-    if !ends_with_return {
-        match (&f.ret_ty, tail) {
-            (IrTy::Unit, _) => {}
-            (_, Some((val_expr, val_ty))) => {
-                ctx.emit_return_coerced(&val_expr, &val_ty, 1);
+        ctx.writeln(1, &format!("sn_frame.live_bytes = {live_bytes}u;"));
+        for (name, ty, _) in &f.params {
+            if !matches!(ty, IrTy::Unit)
+                && let Some((frame_field, _)) = param_slots.get(name)
+            {
+                ctx.writeln(1, &format!("{frame_field} = sn_v_{name};"));
             }
-            (ret_ty, None) => {
-                ctx.ensure_body_ty(ret_ty);
-                let cty = c_type_name(ret_ty, mod_ctx);
-                let z = zero_init_expr(ret_ty, mod_ctx);
-                let tmp = ctx.fresh_tmp();
-                ctx.writeln(1, &format!("{cty} {tmp} = {z};"));
-                ctx.writeln(1, &format!("return {tmp};"));
+        }
+        if !matches!(f.ret_ty, IrTy::Unit) {
+            ctx.ensure_body_ty(&f.ret_ty);
+            let ret_cty = c_type_name(&f.ret_ty, mod_ctx);
+            let z = zero_init_expr(&f.ret_ty, mod_ctx);
+            ctx.writeln(1, &format!("{ret_cty} sn_ret = {z};"));
+        }
+        ctx.writeln(1, "uint8_t sn_done = 0u;");
+        let preamble = std::mem::take(&mut ctx.out);
+        let mut blocks = vec![String::new()];
+        lower_yield_stmts(&f.body, 0, &mut blocks, &mut ctx, YieldFinish::ReturnTail);
+        ctx.out = preamble;
+        ctx.writeln(1, "while (sn_done == 0u) {");
+        emit_state_dispatch(&blocks, &mut ctx.out);
+        ctx.writeln(1, "}");
+        if !matches!(f.ret_ty, IrTy::Unit) {
+            ctx.writeln(1, "return sn_ret;");
+        }
+    } else {
+        let ends_with_return = matches!(f.body.last(), Some(Stmt::Return { .. }));
+        let expected_ret = if matches!(f.ret_ty, IrTy::Unit) {
+            None
+        } else {
+            Some(f.ret_ty.clone())
+        };
+        let tail = ctx.lower_block_value(
+            &f.body,
+            1,
+            !matches!(f.ret_ty, IrTy::Unit),
+            expected_ret.as_ref(),
+        );
+        if !ends_with_return {
+            match (&f.ret_ty, tail) {
+                (IrTy::Unit, _) => {}
+                (_, Some((val_expr, val_ty))) => {
+                    ctx.emit_return_coerced(&val_expr, &val_ty, 1);
+                }
+                (ret_ty, None) => {
+                    ctx.ensure_body_ty(ret_ty);
+                    let cty = c_type_name(ret_ty, mod_ctx);
+                    let z = zero_init_expr(ret_ty, mod_ctx);
+                    let tmp = ctx.fresh_tmp();
+                    ctx.writeln(1, &format!("{cty} {tmp} = {z};"));
+                    ctx.writeln(1, &format!("return {tmp};"));
+                }
             }
         }
     }
@@ -883,6 +954,477 @@ fn emit_fn_impl(
     out.push_str(&ctx.out);
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
+}
+
+fn callee_is_yielding(callee: &str, mod_ctx: &ModuleCtx<'_>) -> bool {
+    if let Some(ex) = mod_ctx.externs.get(callee) {
+        return ex.effects.has_yielding();
+    }
+    mod_ctx.functions.get(callee).is_some_and(|f| f.has_yield)
+}
+
+fn expr_has_yielding_call(expr: &Expr, mod_ctx: &ModuleCtx<'_>) -> bool {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => false,
+        Expr::Call { callee, args, .. } => {
+            callee_is_yielding(callee, mod_ctx)
+                || args.iter().any(|a| expr_has_yielding_call(a, mod_ctx))
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_has_yielding_call(receiver, mod_ctx)
+                || args.iter().any(|a| expr_has_yielding_call(a, mod_ctx))
+        }
+        Expr::Field { target, .. } => expr_has_yielding_call(target, mod_ctx),
+        Expr::Index { target, index, .. } => {
+            expr_has_yielding_call(target, mod_ctx) || expr_has_yielding_call(index, mod_ctx)
+        }
+        Expr::ArrayLit(elems, _) => elems.iter().any(|e| expr_has_yielding_call(e, mod_ctx)),
+        Expr::ArrayRepeat { value, .. } => expr_has_yielding_call(value, mod_ctx),
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|(_, v)| expr_has_yielding_call(v, mod_ctx)),
+        Expr::Bin { lhs, rhs, .. } => {
+            expr_has_yielding_call(lhs, mod_ctx) || expr_has_yielding_call(rhs, mod_ctx)
+        }
+        Expr::Unary { expr, .. } | Expr::Try(expr, _) => expr_has_yielding_call(expr, mod_ctx),
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_has_yielding_call(cond, mod_ctx)
+                || then_body.iter().any(|s| stmt_has_yielding_call(s, mod_ctx))
+                || else_body.iter().any(|s| stmt_has_yielding_call(s, mod_ctx))
+        }
+        Expr::Loop { body, .. } => body.iter().any(|s| stmt_has_yielding_call(s, mod_ctx)),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_has_yielding_call(scrutinee, mod_ctx)
+                || arms
+                    .iter()
+                    .any(|a| expr_has_yielding_call(&a.expr, mod_ctx))
+        }
+    }
+}
+
+fn stmt_has_yielding_call(stmt: &Stmt, mod_ctx: &ModuleCtx<'_>) -> bool {
+    match stmt {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+            expr_has_yielding_call(value, mod_ctx)
+        }
+        Stmt::IndexAssign { index, value, .. } => {
+            expr_has_yielding_call(index, mod_ctx) || expr_has_yielding_call(value, mod_ctx)
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_has_yielding_call(cond, mod_ctx)
+                || body.iter().any(|s| stmt_has_yielding_call(s, mod_ctx))
+        }
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            expr_has_yielding_call(start, mod_ctx)
+                || expr_has_yielding_call(end, mod_ctx)
+                || body.iter().any(|s| stmt_has_yielding_call(s, mod_ctx))
+        }
+        Stmt::Return { value, .. } => value
+            .as_ref()
+            .is_some_and(|e| expr_has_yielding_call(e, mod_ctx)),
+        Stmt::Expr(e) => expr_has_yielding_call(e, mod_ctx),
+    }
+}
+
+fn expr_has_loop_ctrl(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(n, _) => n == "break" || n == "continue",
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_has_loop_ctrl(cond)
+                || stmts_have_loop_ctrl(then_body)
+                || stmts_have_loop_ctrl(else_body)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_has_loop_ctrl(scrutinee) || arms.iter().any(|a| expr_has_loop_ctrl(&a.expr)),
+        Expr::Call { args, .. } => args.iter().any(expr_has_loop_ctrl),
+        Expr::Bin { lhs, rhs, .. } => expr_has_loop_ctrl(lhs) || expr_has_loop_ctrl(rhs),
+        Expr::Unary { expr, .. } | Expr::Try(expr, _) => expr_has_loop_ctrl(expr),
+        _ => false,
+    }
+}
+
+fn stmts_have_loop_ctrl(stmts: &[Stmt]) -> bool {
+    for st in stmts {
+        match st {
+            Stmt::Expr(e) => {
+                if expr_has_loop_ctrl(e) {
+                    return true;
+                }
+            }
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                if expr_has_loop_ctrl(value) {
+                    return true;
+                }
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                if expr_has_loop_ctrl(index) || expr_has_loop_ctrl(value) {
+                    return true;
+                }
+            }
+            Stmt::Return { value, .. } => {
+                if value.as_ref().is_some_and(expr_has_loop_ctrl) {
+                    return true;
+                }
+            }
+            // Nested loops capture their own break/continue.
+            Stmt::While { .. } | Stmt::ForRange { .. } => {}
+        }
+    }
+    false
+}
+
+fn emit_block_finish(
+    blocks: &mut [String],
+    state: usize,
+    ctx: &mut FnLowerCtx<'_, '_>,
+    tail: Option<(String, IrTy)>,
+    finish: YieldFinish,
+) {
+    ctx.out = std::mem::take(&mut blocks[state]);
+    match finish {
+        YieldFinish::ReturnTail => {
+            if let Some((val_expr, val_ty)) = tail {
+                ctx.emit_store_ret_coerced(&val_expr, &val_ty, 3);
+            }
+            ctx.writeln(3, "sn_done = 1u;");
+            ctx.writeln(3, "break;");
+        }
+        YieldFinish::Jump(target) => {
+            ctx.writeln(3, &format!("sn_frame.state = {target}u;"));
+            ctx.writeln(3, "break;");
+        }
+    }
+    blocks[state] = std::mem::take(&mut ctx.out);
+}
+
+fn lower_yield_stmts(
+    stmts: &[Stmt],
+    mut cur_state: usize,
+    blocks: &mut Vec<String>,
+    ctx: &mut FnLowerCtx<'_, '_>,
+    finish: YieldFinish,
+) {
+    if stmts.is_empty() {
+        emit_block_finish(blocks, cur_state, ctx, None, finish);
+        return;
+    }
+
+    let last_idx = stmts.len() - 1;
+    let ret_ty = ctx.ret_ty.clone();
+    let expected_ret = if matches!(ret_ty, IrTy::Unit) {
+        None
+    } else {
+        Some(ret_ty.clone())
+    };
+
+    for (i, st) in stmts.iter().enumerate() {
+        let is_tail = i == last_idx;
+        let is_yielding = stmt_has_yielding_call(st, ctx.mod_ctx);
+
+        if is_yielding
+            && let Stmt::Expr(Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            }) = st
+        {
+            let then_state = blocks.len();
+            blocks.push(String::new());
+            let else_state = blocks.len();
+            blocks.push(String::new());
+            let branch_finish = if is_tail {
+                finish
+            } else {
+                let join_state = blocks.len();
+                blocks.push(String::new());
+                YieldFinish::Jump(join_state)
+            };
+
+            ctx.out = std::mem::take(&mut blocks[cur_state]);
+            let (cval, _) = ctx.lower_expr(cond, 3);
+            ctx.writeln(3, &format!("if ((uint64_t)({cval}) != 0u) {{"));
+            ctx.writeln(4, &format!("sn_frame.state = {then_state}u;"));
+            ctx.writeln(3, "} else {");
+            ctx.writeln(4, &format!("sn_frame.state = {else_state}u;"));
+            ctx.writeln(3, "}");
+            ctx.writeln(3, "break;");
+            blocks[cur_state] = std::mem::take(&mut ctx.out);
+
+            let saved_scopes = ctx.scopes.clone();
+            ctx.scopes.push(BTreeMap::new());
+            lower_yield_stmts(then_body, then_state, blocks, ctx, branch_finish);
+            ctx.scopes = saved_scopes.clone();
+            ctx.scopes.push(BTreeMap::new());
+            lower_yield_stmts(else_body, else_state, blocks, ctx, branch_finish);
+            ctx.scopes = saved_scopes;
+
+            if let YieldFinish::Jump(join_state) = branch_finish
+                && !is_tail
+            {
+                cur_state = join_state;
+                continue;
+            }
+            return;
+        }
+
+        if is_yielding
+            && let Stmt::Expr(Expr::Match {
+                scrutinee, arms, ..
+            }) = st
+        {
+            let scr_ty = ctx.infer_expr_ty(scrutinee);
+            let is_composite_scr = matches!(scr_ty, IrTy::Option(_) | IrTy::Result(_, _))
+                || matches!(&scr_ty, IrTy::Named(n) if ctx.mod_ctx.tagged_enums.contains_key(n.as_str()));
+            let simple_match = !is_composite_scr
+                && arms.iter().all(|a| {
+                    a.binding.is_none()
+                        && (a.pat == "_" || ctx.resolve_pattern_u64(&a.pat).is_some())
+                });
+            if simple_match {
+                let mut arm_states = Vec::with_capacity(arms.len());
+                for _ in arms {
+                    arm_states.push(blocks.len());
+                    blocks.push(String::new());
+                }
+                let branch_finish = if is_tail {
+                    finish
+                } else {
+                    let join_state = blocks.len();
+                    blocks.push(String::new());
+                    YieldFinish::Jump(join_state)
+                };
+                let has_default = arms.iter().any(|a| a.pat == "_");
+                let fallthrough_state = if has_default {
+                    None
+                } else {
+                    let f_state = blocks.len();
+                    blocks.push(String::new());
+                    Some(f_state)
+                };
+
+                ctx.out = std::mem::take(&mut blocks[cur_state]);
+                let (sval, _) = ctx.lower_expr(scrutinee, 3);
+                let s_tmp = ctx.fresh_tmp();
+                ctx.writeln(3, &format!("uint64_t {s_tmp} = (uint64_t)({sval});"));
+                let mut non_default_emitted = 0usize;
+                for (arm, &arm_state) in arms.iter().zip(arm_states.iter()) {
+                    if arm.pat == "_" {
+                        continue;
+                    }
+                    if let Some(val) = ctx.resolve_pattern_u64(&arm.pat) {
+                        let kw = if non_default_emitted == 0 {
+                            "if"
+                        } else {
+                            "else if"
+                        };
+                        ctx.writeln(3, &format!("{kw} ({s_tmp} == {val}ull) {{"));
+                        ctx.writeln(4, &format!("sn_frame.state = {arm_state}u;"));
+                        ctx.writeln(3, "}");
+                        non_default_emitted += 1;
+                    }
+                }
+                let default_target = arms
+                    .iter()
+                    .zip(arm_states.iter())
+                    .find(|(a, _)| a.pat == "_")
+                    .map(|(_, &st_id)| st_id)
+                    .or(fallthrough_state);
+                if let Some(def_state) = default_target {
+                    if non_default_emitted == 0 {
+                        ctx.writeln(3, &format!("sn_frame.state = {def_state}u;"));
+                    } else {
+                        ctx.writeln(3, "else {");
+                        ctx.writeln(4, &format!("sn_frame.state = {def_state}u;"));
+                        ctx.writeln(3, "}");
+                    }
+                }
+                ctx.writeln(3, "break;");
+                blocks[cur_state] = std::mem::take(&mut ctx.out);
+
+                let arm_need_val = is_tail
+                    && matches!(branch_finish, YieldFinish::ReturnTail)
+                    && !matches!(ret_ty, IrTy::Unit);
+                let saved_scopes = ctx.scopes.clone();
+                for (arm, &arm_state) in arms.iter().zip(arm_states.iter()) {
+                    ctx.scopes = saved_scopes.clone();
+                    ctx.scopes.push(BTreeMap::new());
+                    let arm_stmts = [Stmt::Expr(arm.expr.clone())];
+                    ctx.out = std::mem::take(&mut blocks[arm_state]);
+                    let arm_tail = ctx.lower_block_value(
+                        &arm_stmts,
+                        3,
+                        arm_need_val,
+                        if arm_need_val {
+                            expected_ret.as_ref()
+                        } else {
+                            None
+                        },
+                    );
+                    blocks[arm_state] = std::mem::take(&mut ctx.out);
+                    emit_block_finish(blocks, arm_state, ctx, arm_tail, branch_finish);
+                }
+                ctx.scopes = saved_scopes;
+
+                if let Some(f_state) = fallthrough_state {
+                    emit_block_finish(blocks, f_state, ctx, None, branch_finish);
+                }
+
+                if let YieldFinish::Jump(join_state) = branch_finish
+                    && !is_tail
+                {
+                    cur_state = join_state;
+                    continue;
+                }
+                return;
+            }
+        }
+
+        if is_yielding
+            && let Stmt::While { cond, body, .. } = st
+            && !stmts_have_loop_ctrl(body)
+        {
+            let hdr_state = blocks.len();
+            blocks.push(String::new());
+            let body_state = blocks.len();
+            blocks.push(String::new());
+            let after_state = blocks.len();
+            blocks.push(String::new());
+
+            ctx.out = std::mem::take(&mut blocks[cur_state]);
+            ctx.writeln(3, &format!("sn_frame.state = {hdr_state}u;"));
+            ctx.writeln(3, "break;");
+            blocks[cur_state] = std::mem::take(&mut ctx.out);
+
+            ctx.out = std::mem::take(&mut blocks[hdr_state]);
+            let (cval, _) = ctx.lower_expr(cond, 3);
+            ctx.writeln(3, &format!("if ((uint64_t)({cval}) != 0u) {{"));
+            ctx.writeln(4, &format!("sn_frame.state = {body_state}u;"));
+            ctx.writeln(3, "} else {");
+            ctx.writeln(4, &format!("sn_frame.state = {after_state}u;"));
+            ctx.writeln(3, "}");
+            ctx.writeln(3, "break;");
+            blocks[hdr_state] = std::mem::take(&mut ctx.out);
+
+            let saved_scopes = ctx.scopes.clone();
+            ctx.scopes.push(BTreeMap::new());
+            lower_yield_stmts(body, body_state, blocks, ctx, YieldFinish::Jump(hdr_state));
+            ctx.scopes = saved_scopes;
+
+            if is_tail {
+                emit_block_finish(blocks, after_state, ctx, None, finish);
+                return;
+            }
+            cur_state = after_state;
+            continue;
+        }
+
+        let need_val =
+            is_tail && matches!(finish, YieldFinish::ReturnTail) && !matches!(ret_ty, IrTy::Unit);
+        let single_slice = std::slice::from_ref(st);
+        ctx.out = std::mem::take(&mut blocks[cur_state]);
+        let tail = ctx.lower_block_value(
+            single_slice,
+            3,
+            need_val,
+            if need_val {
+                expected_ret.as_ref()
+            } else {
+                None
+            },
+        );
+        blocks[cur_state] = std::mem::take(&mut ctx.out);
+
+        if matches!(st, Stmt::Return { .. }) {
+            return;
+        }
+
+        if is_tail {
+            if is_yielding && matches!(finish, YieldFinish::ReturnTail) {
+                let done_state = blocks.len();
+                blocks.push(String::new());
+                ctx.out = std::mem::take(&mut blocks[cur_state]);
+                if let Some((val_expr, val_ty)) = tail {
+                    ctx.emit_store_ret_coerced(&val_expr, &val_ty, 3);
+                }
+                ctx.writeln(3, &format!("sn_frame.state = {done_state}u;"));
+                ctx.writeln(3, "break;");
+                blocks[cur_state] = std::mem::take(&mut ctx.out);
+                emit_block_finish(blocks, done_state, ctx, None, YieldFinish::ReturnTail);
+            } else {
+                emit_block_finish(blocks, cur_state, ctx, tail, finish);
+            }
+            return;
+        }
+
+        if is_yielding {
+            let next_state = blocks.len();
+            blocks.push(String::new());
+            ctx.out = std::mem::take(&mut blocks[cur_state]);
+            ctx.writeln(3, &format!("sn_frame.state = {next_state}u;"));
+            ctx.writeln(3, "break;");
+            blocks[cur_state] = std::mem::take(&mut ctx.out);
+            cur_state = next_state;
+        }
+    }
+}
+
+fn emit_state_dispatch(blocks: &[String], out: &mut String) {
+    if blocks.len() <= C11_MAX_SWITCH_CASES {
+        let _ = writeln!(out, "        switch (sn_frame.state) {{");
+        for (state_id, body) in blocks.iter().enumerate() {
+            let _ = writeln!(out, "        case {state_id}u: {{");
+            out.push_str(body);
+            let _ = writeln!(out, "        }}");
+        }
+        let _ = writeln!(out, "        default: {{");
+        let _ = writeln!(out, "            sn_trap();");
+        let _ = writeln!(out, "            sn_done = 1u;");
+        let _ = writeln!(out, "            break;");
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        }}");
+        return;
+    }
+
+    for (chunk_idx, chunk) in blocks.chunks(C11_MAX_SWITCH_CASES).enumerate() {
+        let start = chunk_idx.saturating_mul(C11_MAX_SWITCH_CASES);
+        let end = start.saturating_add(chunk.len());
+        let kw = if chunk_idx == 0 { "if" } else { "else if" };
+        let _ = writeln!(out, "        {kw} (sn_frame.state < {end}u) {{");
+        let _ = writeln!(out, "            switch (sn_frame.state) {{");
+        for (offset, body) in chunk.iter().enumerate() {
+            let state_id = start.saturating_add(offset);
+            let _ = writeln!(out, "            case {state_id}u: {{");
+            out.push_str(body);
+            let _ = writeln!(out, "            }}");
+        }
+        let _ = writeln!(out, "            default: {{");
+        let _ = writeln!(out, "                sn_trap();");
+        let _ = writeln!(out, "                sn_done = 1u;");
+        let _ = writeln!(out, "                break;");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "        }}");
+    }
+    let _ = writeln!(out, "        else {{");
+    let _ = writeln!(out, "            sn_trap();");
+    let _ = writeln!(out, "            sn_done = 1u;");
+    let _ = writeln!(out, "        }}");
 }
 
 impl<'a, 'b> FnLowerCtx<'a, 'b> {
@@ -1054,6 +1596,20 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         }
     }
 
+    fn emit_store_ret_coerced(&mut self, val_expr: &str, val_ty: &IrTy, indent: usize) {
+        let ret_ty = self.ret_ty.clone();
+        if matches!(ret_ty, IrTy::Unit) {
+            return;
+        }
+        self.ensure_body_ty(&ret_ty);
+        if is_scalar_ty(&ret_ty, self.mod_ctx) && is_scalar_ty(val_ty, self.mod_ctx) {
+            let coerced = coerce_value(val_expr, val_ty, &ret_ty, self.mod_ctx);
+            self.writeln(indent, &format!("sn_ret = {coerced};"));
+        } else if c_type_name(&ret_ty, self.mod_ctx) == c_type_name(val_ty, self.mod_ctx) {
+            self.writeln(indent, &format!("sn_ret = {val_expr};"));
+        }
+    }
+
     fn infer_block_ty(&self, stmts: &[Stmt]) -> IrTy {
         match stmts.last() {
             Some(Stmt::Expr(e)) => self.infer_expr_ty(e),
@@ -1091,35 +1647,60 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             let is_tail = i == last_idx;
             match st {
                 Stmt::Let {
-                    name, ty, value, ..
+                    name,
+                    ty,
+                    value,
+                    span,
                 } => {
-                    let annot_ir = ty.as_ref().map(IrTy::from_surface);
-                    if let Some(ref aty) = annot_ir {
-                        self.ensure_body_ty(aty);
-                    }
-                    let (val_expr, val_ty) =
-                        self.lower_expr_expected(value, indent, annot_ir.as_ref());
-                    let binding_ty = annot_ir.unwrap_or_else(|| val_ty.clone());
-                    self.ensure_body_ty(&binding_ty);
-                    let cname = self.fresh_local(name);
-                    if !matches!(binding_ty, IrTy::Unit) {
-                        let cty = c_type_name(&binding_ty, self.mod_ctx);
-                        if is_scalar_ty(&binding_ty, self.mod_ctx)
+                    if let Some((frame_field, slot_ty)) = self
+                        .yield_slots
+                        .get(&(span.line, span.col, name.clone()))
+                        .cloned()
+                    {
+                        self.ensure_body_ty(&slot_ty);
+                        let (val_expr, val_ty) =
+                            self.lower_expr_expected(value, indent, Some(&slot_ty));
+                        let cty = c_type_name(&slot_ty, self.mod_ctx);
+                        if is_scalar_ty(&slot_ty, self.mod_ctx)
                             && is_scalar_ty(&val_ty, self.mod_ctx)
                         {
-                            let coerced =
-                                coerce_value(&val_expr, &val_ty, &binding_ty, self.mod_ctx);
-                            self.writeln(indent, &format!("{cty} {cname} = {coerced};"));
+                            let coerced = coerce_value(&val_expr, &val_ty, &slot_ty, self.mod_ctx);
+                            self.writeln(indent, &format!("{frame_field} = {coerced};"));
                         } else if cty == c_type_name(&val_ty, self.mod_ctx) {
-                            self.writeln(indent, &format!("{cty} {cname} = {val_expr};"));
-                        } else {
-                            let z = zero_init_expr(&binding_ty, self.mod_ctx);
-                            self.writeln(indent, &format!("{cty} {cname} = {z};"));
+                            self.writeln(indent, &format!("{frame_field} = {val_expr};"));
                         }
-                        self.writeln(indent, &format!("(void){cname};"));
-                    }
-                    if let Some(scope) = self.scopes.last_mut() {
-                        scope.insert(name.clone(), (cname, binding_ty));
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope.insert(name.clone(), (frame_field, slot_ty));
+                        }
+                    } else {
+                        let annot_ir = ty.as_ref().map(IrTy::from_surface);
+                        if let Some(ref aty) = annot_ir {
+                            self.ensure_body_ty(aty);
+                        }
+                        let (val_expr, val_ty) =
+                            self.lower_expr_expected(value, indent, annot_ir.as_ref());
+                        let binding_ty = annot_ir.unwrap_or_else(|| val_ty.clone());
+                        self.ensure_body_ty(&binding_ty);
+                        let cname = self.fresh_local(name);
+                        if !matches!(binding_ty, IrTy::Unit) {
+                            let cty = c_type_name(&binding_ty, self.mod_ctx);
+                            if is_scalar_ty(&binding_ty, self.mod_ctx)
+                                && is_scalar_ty(&val_ty, self.mod_ctx)
+                            {
+                                let coerced =
+                                    coerce_value(&val_expr, &val_ty, &binding_ty, self.mod_ctx);
+                                self.writeln(indent, &format!("{cty} {cname} = {coerced};"));
+                            } else if cty == c_type_name(&val_ty, self.mod_ctx) {
+                                self.writeln(indent, &format!("{cty} {cname} = {val_expr};"));
+                            } else {
+                                let z = zero_init_expr(&binding_ty, self.mod_ctx);
+                                self.writeln(indent, &format!("{cty} {cname} = {z};"));
+                            }
+                            self.writeln(indent, &format!("(void){cname};"));
+                        }
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope.insert(name.clone(), (cname, binding_ty));
+                        }
                     }
                 }
                 Stmt::Assign {
@@ -2443,4 +3024,29 @@ pub fn write_artifacts(
     fs::write(&h_path, &artifacts.header_source)
         .map_err(|e| format!("Failed writing '{}': {e}", h_path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c11_state_dispatch_chunks_over_1023_cases() {
+        let blocks: Vec<String> = (0..1025)
+            .map(|i| {
+                format!(
+                    "            sn_frame.state = {}u;\n            break;\n",
+                    i + 1
+                )
+            })
+            .collect();
+        let mut out = String::new();
+        emit_state_dispatch(&blocks, &mut out);
+        assert_eq!(out.matches("switch (sn_frame.state)").count(), 2);
+        assert!(out.contains("if (sn_frame.state < 1023u)"));
+        assert!(out.contains("else if (sn_frame.state < 1025u)"));
+        assert!(out.contains("case 1022u:"));
+        assert!(out.contains("case 1023u:"));
+        assert!(out.contains("case 1024u:"));
+    }
 }
