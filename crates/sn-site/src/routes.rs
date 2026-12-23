@@ -13,8 +13,8 @@ use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
-const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
-const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n";
+const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
+const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n";
 
 #[derive(Debug, Clone)]
 pub struct ArcadeAssets {
@@ -423,30 +423,37 @@ pub fn emit_site(
         insert(&route, &doc.title, &doc.summary, &body);
     }
 
-    // Learn hub + 3 pure-CSS drill routes
+    // Learn hub + 4 pure-CSS drill / scoped WebGL2 arcade routes
     let href_fn = |r: &str| resolver.href(r);
     insert(
         "/learn/",
-        "Zero-JS Self-Check Drills",
-        "Three compiler-grounded pure-CSS self-check exercises for Shulni.",
+        "Arcade Hub & Zero-JS Drills",
+        "Four compiler-grounded WebGL2 games and pure-CSS self-check exercises for Shulni.",
         &render_learn_hub(drills, resolver),
     );
-    let mut pending_arcade_page: Option<(String, String)> = None;
+    let mut pending_arcade_pages: Vec<(String, String)> = Vec::new();
     for d in drills {
         let route = format!("/learn/{}/", d.slug);
         let classic = render_drill_page(d, drills, &href_fn);
-        if d.slug == "effects"
+        let game_id = match d.slug.as_str() {
+            "effects" => Some(1u32),
+            "arena" => Some(2u32),
+            "secrets" => Some(3u32),
+            "cas" => Some(4u32),
+            _ => None,
+        };
+        if let Some(gid) = game_id
             && let Some(assets) = arcade
         {
-            let body = render_effects_arcade_body(&classic);
+            let body = render_arcade_body(&d.slug, &classic);
             let script = format!(
-                "<script type=\"module\" src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\" data-wasm-url=\"{}\" data-wasm-integrity=\"{}\"></script>\n",
+                "<script type=\"module\" src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\" data-game-id=\"{gid}\" data-wasm-url=\"{}\" data-wasm-integrity=\"{}\"></script>\n",
                 html_escape(&resolver.asset("arcade/boot.js")),
                 html_escape(&assets.boot_sri),
                 html_escape(&resolver.asset("arcade/sn_arcade.wasm")),
                 html_escape(&assets.wasm_sri),
             );
-            pending_arcade_page = Some((
+            pending_arcade_pages.push((
                 route.clone(),
                 page_shell(&ctx, &route, &d.title, &d.subtitle, &body, &script, true),
             ));
@@ -473,7 +480,7 @@ pub fn emit_site(
     );
     insert("/404.html", "Not Found", "Page not found.", &not_found);
     drop(insert);
-    if let Some((route, html)) = pending_arcade_page {
+    for (route, html) in pending_arcade_pages {
         pages.insert(route, html);
     }
 
@@ -531,13 +538,55 @@ pub fn emit_site(
     Ok(pages.len())
 }
 
-fn render_effects_arcade_body(classic_drill_html: &str) -> String {
+fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
+    let (label, veil, start_note, start_btn, p0, p1, p2, rule_def) = match slug {
+        "arena" => (
+            "ARENA: FLOOR 3D WebGL2 Arcade",
+            "SRAM ceiling pressure veil active. Press X or Dismiss Veil.",
+            "Press Ignite Arena to start WebAudio cues and the daily UTC seed.",
+            "Ignite Arena",
+            "SealFrameArena",
+            "BanHeapAlloc",
+            "AutoReclaimRegion",
+            "arena.check(sz) ! {} =&gt; sram &lt;= 256_KiB",
+        ),
+        "secrets" => (
+            "SECRET: OPAQUE 3D WebGL2 Arcade",
+            "Timing side-channel veil active. Press X or Dismiss Veil.",
+            "Press Ignite Vault to start WebAudio cues and the daily UTC seed.",
+            "Ignite Vault",
+            "EnforceCtEq",
+            "BanC11CryptoLeaf",
+            "AutoZeroizeDrop",
+            "sec.guard(s) ! {} =&gt; ct_eq &amp;&amp; zeroize",
+        ),
+        "cas" => (
+            "CAS: LEASE 3D WebGL2 Arcade",
+            "Stale epoch drift veil (exit 2) active. Press X or Dismiss Veil.",
+            "Press Ignite Sidecar to start WebAudio cues and the daily UTC seed.",
+            "Ignite Sidecar",
+            "StrictEpochCheck",
+            "ScrubSourceMap",
+            "SortEffectSigHash",
+            "cas.lease(h) ! {} =&gt; epoch_match &amp;&amp; k_inv_12",
+        ),
+        _ => (
+            "EFFECT: BREAKER 3D WebGL2 Arcade",
+            "RCT/APT entropy drift veil active. Press X or Dismiss Veil.",
+            "Press Ignite Forge to start WebAudio cues and the daily UTC seed.",
+            "Ignite Forge",
+            "DenyUnboundedAlloc",
+            "EnforceAffineSecret",
+            "GatePqcEntropy",
+            "fn eval_row(ev) ! {Io} =&gt; sn.check(ev)",
+        ),
+    };
     format!(
         "<div id=\"arcade-root\" class=\"arcade-root\">\n\
-<div class=\"arcade-stage\" aria-label=\"EFFECT: BREAKER 3D WebGL2 Arcade\">\n\
+<div class=\"arcade-stage\" aria-label=\"{label}\">\n\
 <div class=\"arcade-canvas-wrap\">\n\
-<canvas id=\"arcade-canvas\" class=\"arcade-canvas\" width=\"960\" height=\"540\" aria-label=\"EFFECT: BREAKER 3D conduit canvas\"></canvas>\n\
-<div class=\"arcade-veil\" role=\"alert\">RCT/APT entropy drift veil active. Press X or Dismiss Veil.</div>\n\
+<canvas id=\"arcade-canvas\" class=\"arcade-canvas\" width=\"960\" height=\"540\" aria-label=\"{label} canvas\"></canvas>\n\
+<div class=\"arcade-veil\" role=\"alert\">{veil}</div>\n\
 </div>\n\
 <div class=\"arcade-hud\">\n\
 <div class=\"arcade-hud-metrics\">\n\
@@ -549,20 +598,20 @@ fn render_effects_arcade_body(classic_drill_html: &str) -> String {
 </div>\n\
 <span class=\"badge-pill\">Shulni .sn Policy Mirror (Wave-0 Static Rules)</span>\n\
 </div>\n\
-<p id=\"arcade-status\" class=\"arcade-status\" role=\"status\" aria-live=\"polite\">Press Ignite Forge to start WebAudio cues and the daily UTC seed.</p>\n\
+<p id=\"arcade-status\" class=\"arcade-status\" role=\"status\" aria-live=\"polite\">{start_note}</p>\n\
 <div class=\"arcade-controls\">\n\
-<button type=\"button\" id=\"arcade-start\" class=\"btn btn-primary\">Ignite Forge</button>\n\
+<button type=\"button\" id=\"arcade-start\" class=\"btn btn-primary\">{start_btn}</button>\n\
 <button type=\"button\" id=\"arcade-xray-btn\" class=\"btn\">X-Ray Blueprint (X)</button>\n\
 <button type=\"button\" id=\"arcade-copy\" class=\"btn\">Copy Rank Summary</button>\n\
 <button type=\"button\" id=\"arcade-classic\" class=\"btn\">Classic Pure-CSS Drill</button>\n\
 </div>\n\
 <div class=\"arcade-presets\" role=\"group\" aria-label=\"Wave-4 edit-CAS .sn presets\">\n\
-<button type=\"button\" class=\"btn\" data-preset=\"0\">DenyUnboundedAlloc</button>\n\
-<button type=\"button\" class=\"btn\" data-preset=\"1\">EnforceAffineSecret</button>\n\
-<button type=\"button\" class=\"btn\" data-preset=\"2\">GatePqcEntropy</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"0\">{p0}</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"1\">{p1}</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"2\">{p2}</button>\n\
 </div>\n\
 <aside class=\"arcade-xray\" aria-label=\"X-Ray Blueprint rule inspector\">\n\
-<strong>Active Rule:</strong> <code id=\"arcade-rule\">fn eval_row(ev) ! {{Io}} =&gt; sn.check(ev)</code>\n\
+<strong>Active Rule:</strong> <code id=\"arcade-rule\">{rule_def}</code>\n\
 <p class=\"muted\">Controls: A/D or Arrows switch lanes &middot; F/1 Deny &middot; P/2 Allow &middot; E/3 Cap &middot; Space Focus &middot; X X-Ray &middot; Esc Dismiss.</p>\n\
 </aside>\n\
 </div>\n\
@@ -572,8 +621,8 @@ fn render_effects_arcade_body(classic_drill_html: &str) -> String {
 <section class=\"trinity-arcades\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
-<a class=\"card-link\" href=\"https://sharbh.dev/learn/play/cedar/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>CEDAR: BREACH</h3><p class=\"muted\">Defend an agent sandbox against secret leaks, DNS-rebind SSRF, and voice traps across 3 lanes.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/cedar/</span></a>\n\
-<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/capsule/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>CAPSULE: OCCLUDE</h3><p class=\"muted\">Defend SafetyCapsuleCard against clipboard spoofs, clickjack veils, contrast drift, and idle timers.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/capsule/</span></a>\n\
+<a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>4 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, and LATTICE: TRISHULA.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>4 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, and SEAM: FAILOVER.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/</span></a>\n\
 </div>\n\
 </section>\n\
 </div>\n"
@@ -1244,18 +1293,20 @@ fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
     let total_rounds: usize = drills.iter().map(|d| d.rounds.len()).sum();
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
-<div class=\"eyebrow\">{} SELF-CHECK EXERCISES &amp; EFFECT: BREAKER &middot; {total_rounds} ROUNDS</div>\n\
+<div class=\"eyebrow\">{} 4 SHULNI WEBGL2 GAMES &amp; DRILLS &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
-<p class=\"lead\">Interactive exercises backed by real <code>srx-sn</code> diagnostics. Open <code>EFFECT: BREAKER</code> at <code>/learn/effects/</code> for the scoped WebGL2 3D arcade on <code>shulni.sharbh.dev</code>, with pure-HTML/CSS fallback everywhere.</p>\n\
-<div class=\"grid grid-3\">\n",
+<p class=\"lead\">Four interactive games backed by real <code>srx-sn</code> diagnostics. Open any title below for the scoped WebGL2 3D arcade on <code>shulni.sharbh.dev</code>, with pure-HTML/CSS fallback everywhere.</p>\n\
+<div class=\"grid grid-2\">\n",
         resolver.href("/"),
         icon("compass"),
     );
     for d in drills {
-        let foot = if d.slug == "effects" {
-            "Open EFFECT: BREAKER".to_owned()
-        } else {
-            format!("Start {} Rounds", d.rounds.len())
+        let foot = match d.slug.as_str() {
+            "effects" => "Open EFFECT: BREAKER".to_owned(),
+            "arena" => "Open ARENA: FLOOR".to_owned(),
+            "secrets" => "Open SECRET: OPAQUE".to_owned(),
+            "cas" => "Open CAS: LEASE".to_owned(),
+            _ => format!("Start {} Rounds", d.rounds.len()),
         };
         s.push_str(&format!(
             "<a class=\"card-link\" href=\"{}\"><div><div class=\"icon-chip\">{}</div><div class=\"eyebrow\">{}</div><h3>{}</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">{foot} {}</span></a>\n",
@@ -1272,8 +1323,8 @@ fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
 <section class=\"trinity-arcades\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
-<a class=\"card-link\" href=\"https://sharbh.dev/learn/play/cedar/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>CEDAR: BREACH</h3><p class=\"muted\">Defend an agent sandbox against secret leaks, DNS-rebind SSRF, and voice traps across 3 lanes.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/cedar/</span></a>\n\
-<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/capsule/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>CAPSULE: OCCLUDE</h3><p class=\"muted\">Defend SafetyCapsuleCard against clipboard spoofs, clickjack veils, contrast drift, and idle timers.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/capsule/</span></a>\n\
+<a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>4 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, and LATTICE: TRISHULA.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
+<a class=\"card-link\" href=\"https://prangri.sharbh.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pg</div><h3>4 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, and SEAM: FAILOVER.</p></div><span class=\"card-foot\">prangri.sharbh.dev/play/</span></a>\n\
 </div>\n\
 </section>\n",
     );

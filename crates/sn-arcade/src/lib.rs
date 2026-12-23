@@ -7,13 +7,12 @@ pub mod mesh;
 pub mod protocol;
 pub mod shaders;
 
-use crate::effects::EffectsGame;
+use crate::effects::{EffectsGame, GameKind};
 use crate::math::TICK_US;
 use crate::mesh::{MeshData, build_all_meshes};
 use crate::protocol::{
-    ARCADE_ABI_VERSION, ARCADE_MAGIC, ArcadeHeader, CMD_BUF_CAP, CmdOp, GAME_ID_EFFECTS,
-    HEADER_SIZE, INPUT_BUF_LEN, InputState, MAX_AUDIO_EVENTS, OPT_RESTART, RC_INVALID_GAME, RC_OK,
-    RC_OVERFLOW, push_u32,
+    ARCADE_ABI_VERSION, ARCADE_MAGIC, ArcadeHeader, CMD_BUF_CAP, CmdOp, HEADER_SIZE, INPUT_BUF_LEN,
+    InputState, MAX_AUDIO_EVENTS, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_u32,
 };
 use crate::shaders::{FS_SRC, VS_SRC};
 
@@ -39,15 +38,15 @@ impl ArcadeEngine {
         height: u32,
         flags: u32,
     ) -> Result<Self, u32> {
-        if game_id != GAME_ID_EFFECTS {
+        let Some(kind) = GameKind::from_id(game_id) else {
             return Err(RC_INVALID_GAME);
-        }
+        };
         Ok(Self {
             width: width.max(1),
             height: height.max(1),
             accum_us: 0,
             dirty_gpu: true,
-            game: EffectsGame::new(utc_day, flags as u8),
+            game: EffectsGame::new_for(kind, utc_day, flags as u8),
             meshes: build_all_meshes(),
             input_buf: [0u8; INPUT_BUF_LEN],
             cmd_buf: Vec::with_capacity(32 * 1024),
@@ -169,9 +168,12 @@ impl ArcadeEngine {
 mod tests {
     use super::*;
     use crate::boot::{BOOT_JS_GZIP_HARD_CAP, render_boot_js};
-    use crate::effects::{Action, PayloadKind, SnPreset, score_grade};
+    use crate::effects::{Action, PayloadKind, SnPreset, score_grade, score_grade_for};
     use crate::math::{SplitMix64, delta_e_ok, format_utc_day, simulate_deutan};
-    use crate::protocol::{IN_DENY, IN_XRAY, OPT_REDUCED_MOTION};
+    use crate::protocol::{
+        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_SECRETS, IN_DENY, IN_XRAY,
+        OPT_REDUCED_MOTION,
+    };
     use crate::shaders::GLSL_MAX_BYTES;
 
     #[test]
@@ -280,5 +282,62 @@ mod tests {
         assert_eq!(e.game.hp, 100);
         assert_eq!(e.game.score, 0);
         assert!(!e.game.game_over);
+    }
+
+    #[test]
+    fn all_four_shulni_games_initialize_render_and_restart() {
+        let cases = [
+            (
+                GAME_ID_EFFECTS,
+                GameKind::Effects,
+                "EFFECT:BREAKER",
+                "https://shulni.sharbh.dev/learn/effects/",
+                "S+ EFFECT SOVEREIGN",
+            ),
+            (
+                GAME_ID_ARENA,
+                GameKind::Arena,
+                "ARENA:FLOOR",
+                "https://shulni.sharbh.dev/learn/arena/",
+                "S+ ARENA ARCHITECT",
+            ),
+            (
+                GAME_ID_SECRETS,
+                GameKind::Secrets,
+                "SECRET:OPAQUE",
+                "https://shulni.sharbh.dev/learn/secrets/",
+                "S+ CRYPTO WARDEN",
+            ),
+            (
+                GAME_ID_CAS,
+                GameKind::Cas,
+                "CAS:LEASE",
+                "https://shulni.sharbh.dev/learn/cas/",
+                "S+ SIDECAR KEEPER",
+            ),
+        ];
+        for (id, kind, tag, url, top_grade) in cases {
+            assert_eq!(GameKind::from_id(id), Some(kind));
+            assert_eq!(score_grade_for(kind, 9_500), top_grade);
+            let mut e = ArcadeEngine::new(id, 20_809, 960, 540, 0)
+                .unwrap_or_else(|err| panic!("init {tag} failed: {err}"));
+            let len = e
+                .render()
+                .unwrap_or_else(|err| panic!("render {tag}: {err}"));
+            assert!(len as usize > 2000);
+            let json = e.game.hud_json();
+            assert!(json.contains(tag), "missing tag {tag} in {json}");
+            assert!(json.contains(url), "missing url {url} in {json}");
+            e.game
+                .apply_preset(SnPreset::DenyUnboundedAlloc, &mut Vec::new());
+            assert_eq!(e.game.active_preset, Some(SnPreset::DenyUnboundedAlloc));
+            e.game.game_over = true;
+            e.game.hp = 0;
+            e.input_buf[3] = OPT_RESTART;
+            assert_eq!(e.tick(8_333), RC_OK);
+            assert_eq!(e.game.kind, kind);
+            assert_eq!(e.game.hp, 100);
+            assert!(!e.game.game_over);
+        }
     }
 }

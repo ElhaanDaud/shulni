@@ -236,28 +236,33 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     assert!(manifest.arcade_wasm_gzip_bytes.is_some());
     assert!(manifest.arcade_boot_js_gzip_bytes.is_some());
 
-    let effects_html =
-        fs::read_to_string(web_out.join("learn/effects/index.html")).map_err(|e| e.to_string())?;
-    assert!(effects_html.contains("data-wasm-integrity=\"sha256-"));
-    assert!(effects_html.contains("integrity=\"sha256-"));
-    assert!(!effects_html.contains("<noscript"));
-    for url in [
-        "https://sharbh.dev/learn/play/cedar/",
-        "https://prangri.sharbh.dev/play/capsule/",
+    for (rel, gid) in [
+        ("learn/effects/index.html", "1"),
+        ("learn/arena/index.html", "2"),
+        ("learn/secrets/index.html", "3"),
+        ("learn/cas/index.html", "4"),
     ] {
-        assert!(effects_html.contains(url), "effects page missing {url}");
+        let html = fs::read_to_string(web_out.join(rel)).map_err(|e| e.to_string())?;
+        assert!(html.contains("data-wasm-integrity=\"sha256-"), "{rel}");
+        assert!(html.contains("integrity=\"sha256-"), "{rel}");
+        assert!(html.contains(&format!("data-game-id=\"{gid}\"")), "{rel}");
+        assert!(!html.contains("<noscript"), "{rel}");
+        for url in [
+            "https://sharbh.dev/learn/play/",
+            "https://prangri.sharbh.dev/play/",
+        ] {
+            assert!(html.contains(url), "{rel} missing {url}");
+        }
     }
     let learn_html =
         fs::read_to_string(web_out.join("learn/index.html")).map_err(|e| e.to_string())?;
+    assert!(!learn_html.contains("<script"));
     for url in [
-        "https://sharbh.dev/learn/play/cedar/",
-        "https://prangri.sharbh.dev/play/capsule/",
+        "https://sharbh.dev/learn/play/",
+        "https://prangri.sharbh.dev/play/",
     ] {
         assert!(learn_html.contains(url), "learn hub missing {url}");
     }
-    let secrets_html =
-        fs::read_to_string(web_out.join("learn/secrets/index.html")).map_err(|e| e.to_string())?;
-    assert!(!secrets_html.contains("<script"));
 
     // Negative 1: tampered WASM file breaks SRI.
     let wasm_path = web_out.join("assets/arcade/sn_arcade.wasm");
@@ -273,16 +278,16 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
     fs::write(&boot_path, &orig_boot).map_err(|e| e.to_string())?;
 
-    // Negative 3: extra <script> on non-arcade page rejected.
-    let secrets_path = web_out.join("learn/secrets/index.html");
-    let orig_sec = fs::read_to_string(&secrets_path).map_err(|e| e.to_string())?;
+    // Negative 3: extra <script> on zero-JS /learn/index.html rejected.
+    let learn_path = web_out.join("learn/index.html");
+    let orig_learn = fs::read_to_string(&learn_path).map_err(|e| e.to_string())?;
     fs::write(
-        &secrets_path,
-        orig_sec.replace("</body>", "<script></script></body>"),
+        &learn_path,
+        orig_learn.replace("</body>", "<script></script></body>"),
     )
     .map_err(|e| e.to_string())?;
     assert!(verify_site_with_arcade(&repo, &web_out, SiteTarget::Website, "/", true).is_err());
-    fs::write(&secrets_path, &orig_sec).map_err(|e| e.to_string())?;
+    fs::write(&learn_path, &orig_learn).map_err(|e| e.to_string())?;
 
     // Negative 4: missing ! Content-Security-Policy detach rejected.
     let headers_path = web_out.join("_headers");

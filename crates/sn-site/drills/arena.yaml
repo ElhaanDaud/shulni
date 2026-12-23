@@ -1,0 +1,78 @@
+slug: "arena"
+title: "RP2350 FrameArena Floor"
+eyebrow: "STATIC MEMORY"
+subtitle: "Practice lexical FrameArena bounds, ArenaSlice lifetimes, zero-heap discipline, and 256 KiB RP2350 SRAM ceilings."
+gate_ref: "G10 / RP2350 / FrameArena"
+rounds:
+  - prompt: "What is the total static SRAM ceiling enforced for Shulni RP2350 builds?"
+    code: "target: rp2350-no-mmu\nsram_floor_kib: ???"
+    choices:
+      - label: "256 KiB"
+        correct: true
+        feedback: "RP2350 targets have no MMU and cap static SRAM usage at 256 KiB."
+      - label: "4 MiB"
+        correct: false
+        feedback: "4 MiB exceeds the microcontroller SRAM ceiling by 16x."
+      - label: "Unbounded virtual swap"
+        correct: false
+        feedback: "No-MMU microcontrollers cannot page or swap memory."
+  - prompt: "How does FrameArena reclaim temporary buffers after a frame finishes?"
+    code: "pub fn step(arena: FrameArena) -> Unit ! {} {\n    let scratch = arena.slice(1024)\n    /* frame end */\n}"
+    choices:
+      - label: "O(1) bump-pointer reset at scope exit"
+        correct: true
+        feedback: "Lexical arenas reset their offset in constant time with zero fragmentation."
+      - label: "Background tracing garbage collector"
+        correct: false
+        feedback: "Shulni excludes tracing garbage collectors and stop-the-world pauses."
+      - label: "Per-object malloc/free calls"
+        correct: false
+        feedback: "Unbounded heap allocation is denied under the RP2350 floor."
+  - prompt: "A function allocates an ArenaSlice and attempts to return it past the owning scope. Result?"
+    code: "pub fn escape(arena: FrameArena) -> ArenaSlice ! {} { return arena.slice(64) }"
+    choices:
+      - label: "Rejected by lexical region check"
+        correct: true
+        feedback: "Arena slices cannot escape their owning lexical FrameArena region."
+      - label: "Promoted silently to global heap"
+        correct: false
+        feedback: "Hidden heap promotion violates explicit ! {Alloc} effect rules."
+      - label: "Copied into thread-local storage"
+        correct: false
+        feedback: "Shulni keeps memory ownership explicit without hidden TLS copies."
+  - prompt: "Which effect row marks a function that uses a bounded host allocation pool?"
+    code: "pub fn alloc_pool(n: U32) -> PoolBuf ! {???}"
+    choices:
+      - label: "Alloc"
+        correct: true
+        feedback: "Alloc marks bounded host pool allocation and stays distinct from yielding Io effects."
+      - label: "BlockFfi"
+        correct: false
+        feedback: "BlockFfi isolates blocking C library calls on bounded worker pools."
+      - label: "Timer"
+        correct: false
+        feedback: "Timer marks yielding deadline or sleep operations."
+  - prompt: "What happens when a FrameArena slice request exceeds remaining capacity?"
+    code: "let buf = arena.try_slice(512 * 1024)"
+    choices:
+      - label: "Fails closed with a bounded error value"
+        correct: true
+        feedback: "Shulni arenas never wrap offsets or silently grow past the static ceiling."
+      - label: "Overwrites the start of the arena"
+        correct: false
+        feedback: "Overwriting live slices causes memory corruption."
+      - label: "Calls setjmp to abort the frame"
+        correct: false
+        feedback: "setjmp and longjmp are strictly forbidden in Shulni and ISO C11 output."
+  - prompt: "Why are recursive effectful calls banned on RP2350 targets?"
+    code: "pub fn rec(n: U32) -> Unit ! {Io} { rec(n + 1) }"
+    choices:
+      - label: "Static stack frames cannot grow unboundedly without an MMU"
+        correct: true
+        feedback: "SN-IR-02 keeps call stack depth statically bounded inside the 256 KiB SRAM floor."
+      - label: "C11 forbids function declarations"
+        correct: false
+        feedback: "ISO C11 allows declarations; Shulni bans effectful recursion for bounded memory."
+      - label: "To allow dynamic code generation"
+        correct: false
+        feedback: "Shulni targets emit static ahead-of-time ISO C11."

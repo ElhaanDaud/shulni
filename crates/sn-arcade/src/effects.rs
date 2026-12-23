@@ -1,12 +1,245 @@
-//! Title 1 (`EFFECT: BREAKER`): 3-lane, 4-wave procedural 3D effect-row defense.
+//! Shulni 4-title 3-lane, 4-wave procedural 3D WebGL2 arcade engine.
 
 use crate::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::protocol::{
-    AudioCue, CmdOp, HDR_FLAG_FOCUS, HDR_FLAG_GAME_OVER, HDR_FLAG_PRESET_ACTIVE,
-    HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VEIL_ACTIVE, HDR_FLAG_VICTORY, HDR_FLAG_XRAY, IN_ALLOW,
-    IN_CAP, IN_DENY, IN_DISMISS, IN_FOCUS, IN_LEFT, IN_RIGHT, IN_XRAY, InputState, MeshId,
-    OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, push_f32,
+    AudioCue, CmdOp, GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_SECRETS, HDR_FLAG_FOCUS,
+    HDR_FLAG_GAME_OVER, HDR_FLAG_PRESET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VEIL_ACTIVE,
+    HDR_FLAG_VICTORY, HDR_FLAG_XRAY, IN_ALLOW, IN_CAP, IN_DENY, IN_DISMISS, IN_FOCUS, IN_LEFT,
+    IN_RIGHT, IN_XRAY, InputState, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION,
+    OPT_RESTART, push_f32,
 };
+
+/// Selectable Shulni arcade title sharing the WebGL2 engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameKind {
+    Effects,
+    Arena,
+    Secrets,
+    Cas,
+}
+
+/// Declarative per-title metadata, copy, and palette table.
+pub struct TitleSpec {
+    pub id: u32,
+    pub tag: &'static str,
+    pub url: &'static str,
+    pub default_rule: &'static str,
+    pub start_caption: &'static str,
+    pub captions: [&'static str; 6],
+    pub presets: [&'static str; 3],
+    pub grades: [&'static str; 6],
+    pub penalty_caption: &'static str,
+    pub wrong_caption: &'static str,
+    pub wave2_caption: &'static str,
+    pub veil_caption: &'static str,
+    pub veil_clear_caption: &'static str,
+    pub wave4_caption: &'static str,
+    pub mutate_caption: &'static str,
+    pub win_caption: &'static str,
+    pub lose_caption: &'static str,
+    pub breach_caption: &'static str,
+    pub bg_rgb: [f32; 3],
+    pub bg_focus_rgb: [f32; 3],
+    pub arch_rgba: [f32; 4],
+    pub shield_rgba: [f32; 4],
+}
+
+pub const SPEC_EFFECTS: TitleSpec = TitleSpec {
+    id: GAME_ID_EFFECTS,
+    tag: "EFFECT:BREAKER",
+    url: "https://shulni.sharbh.dev/learn/effects/",
+    default_rule: "fn eval_row(ev) ! {Io} => sn.check(ev)",
+    start_caption: "Wave 1: Focus active. Press F/1 to DENY undeclared ! {Io} leak.",
+    captions: [
+        "ALLOW: pure ! {} call holds zero side effects.",
+        "DENY (SN-IR-01): undeclared ! {Io, Task, BlockFfi} blocked.",
+        "DENY (RP2350): unbounded heap ! {Alloc} blocked.",
+        "DENY (SN-INV-01): affine Secret<T> double-use blocked.",
+        "CAP: validated ! {PqcKem, PqcSign} lease capped.",
+        "CAP (SP 800-90B): RCT/APT entropy drift quarantined.",
+    ],
+    presets: [
+        "fn guard_alloc(sz: U32) ! {} => deny(sz > 262144)",
+        "fn guard_secret(s: Secret) ! {} => deny(s.uses > 1)",
+        "fn guard_pqc(ev) ! {Entropy} => cap(rct_ok && apt_ok)",
+    ],
+    grades: [
+        "S+ EFFECT SOVEREIGN",
+        "S ARENA WARDEN",
+        "A ROW KEEPER",
+        "B CONTAINED",
+        "C WATCHLIST",
+        "D BREACHED",
+    ],
+    penalty_caption: "Penalty: denied pure ! {} call (-100).",
+    wrong_caption: "Wrong verdict! Check silhouette and effect row.",
+    wave2_caption: "Wave 2: RP2350 lexical arena floor active (<= 256 KiB SRAM).",
+    veil_caption: "Wave 3: RCT/APT entropy drift veil! Press X or Dismiss Veil.",
+    veil_clear_caption: "SP 800-90B monitor cleared RCT/APT drift veil.",
+    wave4_caption: "Wave 4: Choose a verified .sn edit-CAS lease preset.",
+    mutate_caption: "RP2350 alert: heap ! {Alloc} spike approaching 256 KiB floor!",
+    win_caption: "Forge sealed! Copy your daily Shulni Rank Summary.",
+    lose_caption: "Arena breached. Press Ignite Forge to retry daily seed.",
+    breach_caption: "Breach! Effect violation bypassed the Shulni gate.",
+    bg_rgb: [0.102, 0.063, 0.118],
+    bg_focus_rgb: [0.12, 0.07, 0.15],
+    arch_rgba: [0.16, 0.10, 0.20, 1.0],
+    shield_rgba: [0.96, 0.31, 0.22, 1.0],
+};
+
+pub const SPEC_ARENA: TitleSpec = TitleSpec {
+    id: GAME_ID_ARENA,
+    tag: "ARENA:FLOOR",
+    url: "https://shulni.sharbh.dev/learn/arena/",
+    default_rule: "arena.check(sz) ! {} => sram <= 256_KiB",
+    start_caption: "Wave 1: Focus active. Press F/1 to REJECT heap alloc on RP2350.",
+    captions: [
+        "PACK: bounded ArenaSlice fit inside lexical FrameArena.",
+        "REJECT: escaping ArenaSlice rejected at region exit.",
+        "REJECT (RP2350): heap ! {Alloc} breached 256 KiB SRAM floor.",
+        "REJECT (SN-IR-02): recursive stack growth blocked on no-MMU target.",
+        "RECLAIM: O(1) frame bump-pointer reset cleared scratch slab.",
+        "RECLAIM: high-watermark warning triggered region reclaim.",
+    ],
+    presets: [
+        "arena.seal() ! {} => deny(slice.escape)",
+        "arena.no_heap() ! {} => deny(global_malloc)",
+        "arena.reclaim() ! {} => reset(frame_end)",
+    ],
+    grades: [
+        "S+ ARENA ARCHITECT",
+        "S SRAM WARDEN",
+        "A REGION KEEPER",
+        "B PACKED",
+        "C FRAGMENTED",
+        "D EXHAUSTED",
+    ],
+    penalty_caption: "Penalty: rejected valid FrameArena slice (-100).",
+    wrong_caption: "Wrong action! Check silhouette and SRAM floor rule.",
+    wave2_caption: "Wave 2: Mixed RP2350 FrameArena packing active.",
+    veil_caption: "Wave 3: SRAM ceiling pressure veil! Press X or Dismiss Veil.",
+    veil_clear_caption: "O(1) FrameArena reclaim restored SRAM headroom.",
+    wave4_caption: "Wave 4: Choose a FrameArena floor preset to seal memory.",
+    mutate_caption: "SRAM alert: slice request mutated toward 256 KiB ceiling!",
+    win_caption: "Arena sealed! Copy your daily SRAM Rank Summary.",
+    lose_caption: "SRAM exhausted. Press Ignite Arena to retry.",
+    breach_caption: "Overflow! Unbounded allocation breached RP2350 floor.",
+    bg_rgb: [0.12, 0.08, 0.07],
+    bg_focus_rgb: [0.15, 0.09, 0.08],
+    arch_rgba: [0.21, 0.13, 0.10, 1.0],
+    shield_rgba: [0.96, 0.62, 0.04, 1.0],
+};
+
+pub const SPEC_SECRETS: TitleSpec = TitleSpec {
+    id: GAME_ID_SECRETS,
+    tag: "SECRET:OPAQUE",
+    url: "https://shulni.sharbh.dev/learn/secrets/",
+    default_rule: "sec.guard(s) ! {} => ct_eq && zeroize && !c11_crypto",
+    start_caption: "Wave 1: Focus active. Press F/1 to block non-CT Secret compare.",
+    captions: [
+        "CT-EQ: constant-time compare preserved zero timing leak.",
+        "ZEROIZE (SN-INV-01): affine Secret<T> cleared on drop.",
+        "ZEROIZE (C11_NO_CRYPTO): raw C11 crypto leaf blocked.",
+        "ZEROIZE (SN-INV-01): double-use Secret handle rejected.",
+        "SEAL: PQC KEM handle rotated inside opaque vault.",
+        "SEAL: entropy drift quarantined before key derivation.",
+    ],
+    presets: [
+        "sec.ct_eq() ! {} => deny(raw_eq_branch)",
+        "sec.no_c11() ! {} => deny(c11_crypto_leaf)",
+        "sec.zeroize() ! {} => scrub(secret_on_drop)",
+    ],
+    grades: [
+        "S+ CRYPTO WARDEN",
+        "S OPAQUE SENTINEL",
+        "A KEY KEEPER",
+        "B SEALED",
+        "C EXPOSED",
+        "D LEAKED",
+    ],
+    penalty_caption: "Penalty: dropped valid constant-time compare (-100).",
+    wrong_caption: "Wrong action! Check silhouette and SN-INV-01 rule.",
+    wave2_caption: "Wave 2: Mixed affine Secret<T> triage active.",
+    veil_caption: "Wave 3: Timing side-channel veil! Press X or Dismiss Veil.",
+    veil_clear_caption: "Constant-time barrier cleared timing side-channel veil.",
+    wave4_caption: "Wave 4: Choose a Secret<T> invariant preset.",
+    mutate_caption: "C11_NO_CRYPTO alert: leaf attempted raw crypto in ISO C11!",
+    win_caption: "Vault opaque! Copy your daily Crypto Rank Summary.",
+    lose_caption: "Secret leaked. Press Ignite Vault to retry.",
+    breach_caption: "Leak! Secret handle bypassed SN-INV-01 guard.",
+    bg_rgb: [0.14, 0.05, 0.11],
+    bg_focus_rgb: [0.17, 0.06, 0.14],
+    arch_rgba: [0.24, 0.09, 0.19, 1.0],
+    shield_rgba: [0.95, 0.35, 0.65, 1.0],
+};
+
+pub const SPEC_CAS: TitleSpec = TitleSpec {
+    id: GAME_ID_CAS,
+    tag: "CAS:LEASE",
+    url: "https://shulni.sharbh.dev/learn/cas/",
+    default_rule: "cas.lease(h) ! {} => epoch_match && k_inv_12",
+    start_caption: "Wave 1: Focus active. Press F/1 to ROLLBACK stale @fn:k lease.",
+    captions: [
+        "APPLY: matching @fn:k epoch committed cleanly.",
+        "ROLLBACK (exit 2): stale edit-CAS handle rejected fail-closed.",
+        "ROLLBACK (K-INV-12): unsalted source map leak scrubbed.",
+        "ROLLBACK: mismatched effect sig_hash blocked before emit.",
+        "RELEASE: lease epoch incremented atomically on handoff.",
+        "RELEASE: sorted effect signature hash pinned deterministically.",
+    ],
+    presets: [
+        "cas.epoch() ! {} => deny(handle.stale)",
+        "cas.scrub() ! {} => strip(source_map)",
+        "cas.sort() ! {} => hash(sorted_effects)",
+    ],
+    grades: [
+        "S+ SIDECAR KEEPER",
+        "S LEASE WARDEN",
+        "A EPOCH GUARD",
+        "B SYNCHRONIZED",
+        "C DRIFTED",
+        "D STALE",
+    ],
+    penalty_caption: "Penalty: rolled back valid @fn:k lease (-100).",
+    wrong_caption: "Wrong action! Check silhouette and edit-CAS rule.",
+    wave2_caption: "Wave 2: Mixed edit-CAS sidecar lease triage active.",
+    veil_caption: "Wave 3: Stale epoch drift veil (exit 2)! Press X or Dismiss Veil.",
+    veil_clear_caption: "edit-CAS epoch check restored sidecar parity.",
+    wave4_caption: "Wave 4: Choose an edit-CAS lease preset.",
+    mutate_caption: "Exit 2 alert: @fn:k handle went stale mid-flight!",
+    win_caption: "Sidecar locked! Copy your daily edit-CAS Rank Summary.",
+    lose_caption: "Sidecar stale. Press Ignite Sidecar to retry.",
+    breach_caption: "Stale write! Unchecked @fn:k bypassed edit-CAS guard.",
+    bg_rgb: [0.08, 0.07, 0.16],
+    bg_focus_rgb: [0.10, 0.09, 0.20],
+    arch_rgba: [0.14, 0.12, 0.28, 1.0],
+    shield_rgba: [0.58, 0.54, 0.98, 1.0],
+};
+
+impl GameKind {
+    pub fn spec(self) -> &'static TitleSpec {
+        match self {
+            Self::Effects => &SPEC_EFFECTS,
+            Self::Arena => &SPEC_ARENA,
+            Self::Secrets => &SPEC_SECRETS,
+            Self::Cas => &SPEC_CAS,
+        }
+    }
+
+    pub fn id(self) -> u32 {
+        self.spec().id
+    }
+
+    pub fn from_id(v: u32) -> Option<Self> {
+        match v {
+            GAME_ID_EFFECTS => Some(Self::Effects),
+            GAME_ID_ARENA => Some(Self::Arena),
+            GAME_ID_SECRETS => Some(Self::Secrets),
+            GAME_ID_CAS => Some(Self::Cas),
+            _ => None,
+        }
+    }
+}
 
 const LANE_X: [f32; 3] = [-2.3, 0.0, 2.3];
 const SPAWN_Z: f32 = -32.0;
@@ -83,14 +316,19 @@ impl PayloadKind {
     }
 
     pub fn caption(self) -> &'static str {
-        match self {
-            Self::PureCall => "ALLOW: pure ! {} call holds zero side effects.",
-            Self::UndeclaredEffect => "DENY (SN-IR-01): undeclared ! {Io, Task, BlockFfi} blocked.",
-            Self::Rp2350HeapAlloc => "DENY (RP2350): unbounded heap ! {Alloc} blocked.",
-            Self::AffineSecretReuse => "DENY (SN-INV-01): affine Secret<T> double-use blocked.",
-            Self::PqcCapRequest => "CAP: validated ! {PqcKem, PqcSign} lease capped.",
-            Self::EntropyDrift => "CAP (SP 800-90B): RCT/APT entropy drift quarantined.",
-        }
+        self.caption_for(GameKind::Effects)
+    }
+
+    pub fn caption_for(self, kind: GameKind) -> &'static str {
+        let idx = match self {
+            Self::PureCall => 0,
+            Self::UndeclaredEffect => 1,
+            Self::Rp2350HeapAlloc => 2,
+            Self::AffineSecretReuse => 3,
+            Self::PqcCapRequest => 4,
+            Self::EntropyDrift => 5,
+        };
+        kind.spec().captions[idx]
     }
 
     pub fn color(self, cvd: bool, hc: bool) -> [f32; 4] {
@@ -134,11 +372,11 @@ impl SnPreset {
     }
 
     pub fn snippet(self) -> &'static str {
-        match self {
-            Self::DenyUnboundedAlloc => "fn guard_alloc(sz: U32) ! {} => deny(sz > 262144)",
-            Self::EnforceAffineSecret => "fn guard_secret(s: Secret) ! {} => deny(s.uses > 1)",
-            Self::GatePqcEntropy => "fn guard_pqc(ev) ! {Entropy} => cap(rct_ok && apt_ok)",
-        }
+        self.snippet_for(GameKind::Effects)
+    }
+
+    pub fn snippet_for(self, kind: GameKind) -> &'static str {
+        kind.spec().presets[self as usize]
     }
 
     pub fn matches(self, kind: PayloadKind) -> bool {
@@ -176,23 +414,29 @@ struct Shard {
 
 /// Grade lookup matching `design/arcade.md` cutoffs.
 pub fn score_grade(score: i32) -> &'static str {
-    if score >= 9_500 {
-        "S+ EFFECT SOVEREIGN"
-    } else if score >= 7_500 {
-        "S ARENA WARDEN"
-    } else if score >= 5_500 {
-        "A ROW KEEPER"
-    } else if score >= 3_500 {
-        "B CONTAINED"
-    } else if score >= 1_500 {
-        "C WATCHLIST"
-    } else {
-        "D BREACHED"
-    }
+    score_grade_for(GameKind::Effects, score)
 }
 
-/// Playable `EFFECT: BREAKER` state machine.
+pub fn score_grade_for(kind: GameKind, score: i32) -> &'static str {
+    let idx = if score >= 9_500 {
+        0
+    } else if score >= 7_500 {
+        1
+    } else if score >= 5_500 {
+        2
+    } else if score >= 3_500 {
+        3
+    } else if score >= 1_500 {
+        4
+    } else {
+        5
+    };
+    kind.spec().grades[idx]
+}
+
+/// Playable 4-title Shulni WebGL2 arcade state machine.
 pub struct EffectsGame {
+    pub kind: GameKind,
     pub utc_day: u32,
     pub wave: u8,
     pub hp: i32,
@@ -230,7 +474,11 @@ pub struct EffectsGame {
 
 impl EffectsGame {
     pub fn new(utc_day: u32, opts: u8) -> Self {
-        let mut rng = SplitMix64::from_daily_seed(1, utc_day);
+        Self::new_for(GameKind::Effects, utc_day, opts)
+    }
+
+    pub fn new_for(kind: GameKind, utc_day: u32, opts: u8) -> Self {
+        let mut rng = SplitMix64::from_daily_seed(kind.id(), utc_day);
         let first = Payload {
             kind: PayloadKind::UndeclaredEffect,
             lane: 1,
@@ -241,6 +489,7 @@ impl EffectsGame {
         };
         let _ = rng.next_u64();
         Self {
+            kind,
             utc_day,
             wave: 1,
             hp: 100,
@@ -269,7 +518,7 @@ impl EffectsGame {
             spawn_timer: 1.6,
             wave_cleared_count: 0,
             fastest_ms: 999,
-            caption: "Wave 1: Focus active. Press F/1 to DENY undeclared ! {Io} leak.",
+            caption: kind.spec().start_caption,
             rng,
             payloads: vec![first],
             shards: Vec::with_capacity(48),
@@ -368,7 +617,7 @@ impl EffectsGame {
             self.wave_cleared_count += 1;
             let react_ms = ((BREACH_Z - p.z).max(0.1) * 45.0) as u32;
             self.fastest_ms = self.fastest_ms.min(react_ms.max(80));
-            self.caption = p.kind.caption();
+            self.caption = p.kind.caption_for(self.kind);
             self.hitstop_timer = 0.04;
             self.ripple = 0.02;
             self.trigger_flash(0.16);
@@ -383,11 +632,11 @@ impl EffectsGame {
             self.streak = 0;
             if p.kind == PayloadKind::PureCall {
                 self.score = (self.score - 100).max(0);
-                self.caption = "Penalty: denied pure ! {} call (-100).";
+                self.caption = self.kind.spec().penalty_caption;
             } else {
                 self.hp = (self.hp - p.kind.miss_damage()).max(0);
                 self.sram_kib = (self.sram_kib + p.kind.sram_delta_kib()).min(256);
-                self.caption = "Wrong verdict! Check silhouette and effect row.";
+                self.caption = self.kind.spec().wrong_caption;
             }
             self.trigger_flash(0.18);
             audio.push(AudioCue::PenaltyBuzz as u8);
@@ -415,12 +664,12 @@ impl EffectsGame {
             if w == 3 && !self.veil_shown {
                 self.veil_shown = true;
                 self.veil_active = true;
-                self.caption = "Wave 3: RCT/APT entropy drift veil! Press X or Dismiss Veil.";
+                self.caption = self.kind.spec().veil_caption;
             } else if w == 4 {
                 self.preset_open = true;
-                self.caption = "Wave 4: Choose a verified .sn edit-CAS lease preset.";
+                self.caption = self.kind.spec().wave4_caption;
             } else {
-                self.caption = "Wave 2: RP2350 lexical arena floor active (<= 256 KiB SRAM).";
+                self.caption = self.kind.spec().wave2_caption;
             }
         }
     }
@@ -429,7 +678,7 @@ impl EffectsGame {
         self.active_preset = Some(preset);
         self.preset_open = false;
         self.score += 350;
-        self.caption = preset.snippet();
+        self.caption = preset.snippet_for(self.kind);
         audio.push(AudioCue::PresetApply as u8);
         let mut cleared = 0u32;
         for p in &mut self.payloads {
@@ -447,9 +696,9 @@ impl EffectsGame {
         self.victory = won;
         if won {
             self.score += self.hp * 10;
-            self.caption = "Forge sealed! Copy your daily Shulni Rank Summary.";
+            self.caption = self.kind.spec().win_caption;
         } else {
-            self.caption = "Arena breached. Press Ignite Forge to retry daily seed.";
+            self.caption = self.kind.spec().lose_caption;
         }
     }
 
@@ -496,7 +745,7 @@ impl EffectsGame {
         self.high_contrast = input.options & OPT_HIGH_CONTRAST != 0;
         self.reduced_motion = input.options & OPT_REDUCED_MOTION != 0;
         if input.options & OPT_RESTART != 0 {
-            *self = Self::new(self.utc_day, input.options);
+            *self = Self::new_for(self.kind, self.utc_day, input.options);
             return;
         }
         let rising = input.actions & !self.last_actions;
@@ -504,7 +753,7 @@ impl EffectsGame {
         if rising & IN_XRAY != 0 {
             if self.veil_active {
                 self.veil_active = false;
-                self.caption = "SP 800-90B monitor cleared RCT/APT drift veil.";
+                self.caption = self.kind.spec().veil_clear_caption;
             } else {
                 self.xray = !self.xray;
             }
@@ -591,7 +840,7 @@ impl EffectsGame {
                 && self.payloads[i].z > -15.0
             {
                 self.payloads[i].mutated = true;
-                self.caption = "RP2350 alert: heap ! {Alloc} spike approaching 256 KiB floor!";
+                self.caption = self.kind.spec().mutate_caption;
             }
             if let Some(pr) = preset
                 && pr.matches(self.payloads[i].kind)
@@ -620,7 +869,7 @@ impl EffectsGame {
                     self.streak = 0;
                     self.trigger_flash(0.18);
                     audio.push(AudioCue::BreachWarn as u8);
-                    self.caption = "Breach! Effect violation bypassed the Shulni gate.";
+                    self.caption = self.kind.spec().breach_caption;
                     if self.hp <= 0 {
                         self.finish(false);
                     }
@@ -633,12 +882,13 @@ impl EffectsGame {
 
     pub fn emit_draw_commands(&self, out: &mut Vec<u8>, aspect: f32) -> u32 {
         let mut draws = 0u32;
+        let spec = self.kind.spec();
         let bg = if self.xray {
             [0.06f32, 0.04, 0.14]
         } else if self.focus_timer > 0.0 {
-            [0.12, 0.07, 0.15]
+            spec.bg_focus_rgb
         } else {
-            [0.102, 0.063, 0.118]
+            spec.bg_rgb
         };
         out.push(CmdOp::Clear as u8);
         for c in bg {
@@ -691,7 +941,7 @@ impl EffectsGame {
             draw(
                 MeshId::ConduitArch,
                 Mat4::translation(0.0, 0.0, z),
-                [0.16, 0.10, 0.20, 1.0],
+                spec.arch_rgba,
                 [0.65, 0.35, if self.xray { 0.3 } else { 0.05 }, 0.0],
             );
         }
@@ -707,7 +957,7 @@ impl EffectsGame {
             let sel = i == usize::from(self.player_lane.min(2));
             let flash = self.shield_flash[i];
             let col = if sel {
-                [0.96, 0.31, 0.22, 1.0]
+                spec.shield_rgba
             } else {
                 [0.28, 0.20, 0.36, 1.0]
             };
@@ -752,14 +1002,15 @@ impl EffectsGame {
 
     pub fn hud_json(&self) -> String {
         let date = format_utc_day(self.utc_day);
-        let grade = score_grade(self.score);
+        let spec = self.kind.spec();
+        let grade = score_grade_for(self.kind, self.score);
         let rule = self
             .active_preset
-            .map(SnPreset::snippet)
-            .unwrap_or("fn eval_row(ev) ! {Io} => sn.check(ev)");
+            .map(|p| p.snippet_for(self.kind))
+            .unwrap_or(spec.default_rule);
         let summary = format!(
-            "SHULNI EFFECT:BREAKER {date} | {grade} | Score {} | Streak {} | SRAM {} KiB | Fastest {} ms | https://shulni.sharbh.dev/learn/effects/",
-            self.score, self.streak, self.sram_kib, self.fastest_ms
+            "SHULNI {} {date} | {grade} | Score {} | Streak {} | SRAM {} KiB | Fastest {} ms | {}",
+            spec.tag, self.score, self.streak, self.sram_kib, self.fastest_ms, spec.url
         );
         format!(
             "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",

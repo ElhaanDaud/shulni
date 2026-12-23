@@ -111,16 +111,20 @@ pub extern "C" fn arcade_input_ptr() -> *mut u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sn_arcade::protocol::{GAME_ID_EFFECTS, RC_INVALID_GAME};
+    use sn_arcade::protocol::{
+        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_SECRETS, RC_INVALID_GAME,
+    };
 
     #[test]
-    fn abi_rejects_invalid_game_and_initializes_effects() {
+    fn abi_rejects_invalid_game_and_initializes_all_four_games() {
         assert_eq!(arcade_init(99, 20_000, 640, 480, 0), RC_INVALID_GAME);
-        assert_eq!(arcade_init(GAME_ID_EFFECTS, 20_000, 640, 480, 0), RC_OK);
-        assert_eq!(arcade_resize(960, 540), RC_OK);
-        assert_eq!(arcade_tick(16_667), RC_OK);
-        assert!(arcade_render() >= 32);
-        assert!(!arcade_cmd_ptr().is_null());
-        assert!(!arcade_input_ptr().is_null());
+        for game_id in [GAME_ID_EFFECTS, GAME_ID_ARENA, GAME_ID_SECRETS, GAME_ID_CAS] {
+            assert_eq!(arcade_init(game_id, 20_000, 640, 480, 0), RC_OK);
+            assert_eq!(arcade_resize(960, 540), RC_OK);
+            assert_eq!(arcade_tick(16_667), RC_OK);
+            assert!(arcade_render() >= 32);
+            assert!(!arcade_cmd_ptr().is_null());
+            assert!(!arcade_input_ptr().is_null());
+        }
     }
 }

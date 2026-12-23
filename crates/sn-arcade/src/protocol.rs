@@ -16,6 +16,12 @@ pub const RC_OVERFLOW: u32 = 3;
 
 /// Supported game identifier for Title 1 (`EFFECT: BREAKER`).
 pub const GAME_ID_EFFECTS: u32 = 1;
+/// Supported game identifier for Title 2 (`ARENA: FLOOR`).
+pub const GAME_ID_ARENA: u32 = 2;
+/// Supported game identifier for Title 3 (`SECRET: OPAQUE`).
+pub const GAME_ID_SECRETS: u32 = 3;
+/// Supported game identifier for Title 4 (`CAS: LEASE`).
+pub const GAME_ID_CAS: u32 = 4;
 
 /// Size of the fixed input buffer exposed by `arcade_input_ptr`.
 pub const INPUT_BUF_LEN: usize = 64;

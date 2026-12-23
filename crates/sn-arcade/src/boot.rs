@@ -1,8 +1,6 @@
 //! Build-time generator for `boot.js` keeping Rust and JS ABI offsets single-source.
 
-use crate::protocol::{
-    ARCADE_ABI_VERSION, ARCADE_MAGIC, ArcadeHeader, GAME_ID_EFFECTS, HEADER_SIZE,
-};
+use crate::protocol::{ARCADE_ABI_VERSION, ARCADE_MAGIC, ArcadeHeader, HEADER_SIZE};
 use core::mem::offset_of;
 
 /// Hard gzip budget for emitted `boot.js` (`4 KiB`).
@@ -18,9 +16,10 @@ pub fn render_boot_js() -> String {
     let ol = offset_of!(ArcadeHeader, hud_bytes);
 
     format!(
-        r#"const MG={ARCADE_MAGIC},AB={ARCADE_ABI_VERSION},HD={HEADER_SIZE},GM={GAME_ID_EFFECTS};
+        r#"const MG={ARCADE_MAGIC},AB={ARCADE_ABI_VERSION},HD={HEADER_SIZE};
 const OM={om},OV={ov},OC={oc},OA={oa},OH={oh},OL={ol};
 const R=document.getElementById("arcade-root"),S=document.querySelector('script[data-wasm-url]');
+const GM=Number(S?.dataset.gameId)||1;
 if(R&&S){{
 const $=id=>document.getElementById(id),C=$("arcade-canvas");
 const elW=$("arcade-wave"),elH=$("arcade-hp"),elS=$("arcade-score"),elF=$("arcade-focus"),elSt=$("arcade-status"),elSr=$("arcade-sram"),elRu=$("arcade-rule");
