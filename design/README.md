@@ -23,6 +23,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [brand.md](./brand.md) | Active | Dual-Register palette math, WCAG 2.2 / CVD floors, and `RGB565` / `C8` quantization. |
 | [principles.md](./principles.md) | Non-Normative | Brainstorm and trade-off ledger behind `SN-P01` to `SN-P12`. |
 | [arcade.md](./arcade.md) | Proposed | Standalone procedural 3D WebGL2 arcade (`sn-arcade`) and `EFFECT: BREAKER` design. |
+| [rfc-blood-matrix.md](./rfc-blood-matrix.md) | Draft | Pre-freeze Shulni vs. `anomalyco/blood` divergence matrix, Stage 0 repairs, `G0`/`G2` protocols, and `v0.3.0` `wasm32` boundaries. |
 
 ## Related Directories
 
