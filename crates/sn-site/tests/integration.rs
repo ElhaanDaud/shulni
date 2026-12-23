@@ -540,3 +540,38 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
     let _ = fs::remove_dir_all(&out);
     Ok(())
 }
+
+#[test]
+fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> {
+    let repo = repo_root();
+    let out = temp_out("morph-popover");
+    build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo,
+        out: out.clone(),
+        origin: "https://shulni.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+
+    let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
+    assert!(index.contains("name=\"sn-morph\""));
+    assert!(index.contains("id=\"morph-popover\""));
+    assert!(index.contains("popovertarget=\"morph-popover\""));
+    assert!(index.contains("morph-thumb"));
+    for radio in [
+        "id=\"morph-auto\"",
+        "id=\"morph-f0\"",
+        "id=\"morph-f1\"",
+        "id=\"morph-f2\"",
+        "id=\"morph-f3\"",
+        "id=\"morph-f4\"",
+    ] {
+        assert!(index.contains(radio), "missing morph radio {radio}");
+    }
+    assert!(!index.to_ascii_lowercase().contains("<script"));
+
+    let _ = fs::remove_dir_all(&out);
+    Ok(())
+}
