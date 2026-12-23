@@ -92,6 +92,16 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
     let lock_text =
         fs::read_to_string(pkg_dir.join("sn.lock")).map_err(|e| format!("read sn.lock: {e}"))?;
     srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+    assert!(
+        ir_mod.no_trap_fns >= 30,
+        "expected >= 30 @no_trap fns in prangri-core, got {}",
+        ir_mod.no_trap_fns
+    );
+    assert!(
+        ir_mod.requires_guard_fns >= 20,
+        "expected >= 20 requires-else guards in prangri-core, got {}",
+        ir_mod.requires_guard_fns
+    );
 
     let dir = temp_dir("tier12");
 

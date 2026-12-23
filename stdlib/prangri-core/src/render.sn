@@ -27,10 +27,12 @@ pub const MAX_REINIT_MS: U64 = 500
 
 pub const MAX_FAILOVER_MS: U64 = 1500
 
+@no_trap
 pub fn pacer_new(mode: PacingMode) -> FramePacer ! {} {
     FramePacer { mode: mode, last_present_us: 0, has_presented: false }
 }
 
+@no_trap
 pub fn pacer_interval_us(mode: PacingMode) -> U64 ! {} {
     match mode {
         PacingMode::Interactive120Hz => 8333,
@@ -40,10 +42,8 @@ pub fn pacer_interval_us(mode: PacingMode) -> U64 ! {} {
     }
 }
 
-pub fn pacer_next_deadline(p: &FramePacer, now_us: U64, dirty: Bool) -> Option<U64> ! {} {
-    if !dirty {
-        return None
-    }
+@no_trap
+pub fn pacer_next_deadline(p: &FramePacer, now_us: U64, dirty: Bool) -> Option<U64> ! {} requires dirty else None {
     let iv = pacer_interval_us(p.mode)
     if iv == 0 {
         return None
@@ -58,15 +58,18 @@ pub fn pacer_next_deadline(p: &FramePacer, now_us: U64, dirty: Bool) -> Option<U
     Some(next_due)
 }
 
+@no_trap
 pub fn pacer_mark_presented(p: &mut FramePacer, now_us: U64) -> Unit ! {} {
     p.last_present_us = now_us
     p.has_presented = true
 }
 
+@no_trap
 pub fn failover_new() -> FailoverMachine ! {} {
     FailoverMachine { backend: WebRenderBackend::WebGpu, losses: 0, atlas_rebuilds: 0, session_intact: true }
 }
 
+@no_trap
 pub fn failover_on_device_lost(m: &mut FailoverMachine, elapsed_ms: U64) -> WebRenderBackend ! {} {
     m.losses += 1
     m.atlas_rebuilds += 1

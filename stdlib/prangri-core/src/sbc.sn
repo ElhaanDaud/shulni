@@ -44,6 +44,7 @@ pub const MAX_BLITTER_PIXELS: U32 = 2073600
 
 pub const SWAP_SLOT_NONE: U32 = 255
 
+@no_trap
 pub fn sbc_blitter_within_1080p(width: U32, height: U32) -> Bool ! {} {
     if width == 0 || height == 0 || width > MAX_BLITTER_WIDTH || height > MAX_BLITTER_HEIGHT {
         return false
@@ -52,6 +53,7 @@ pub fn sbc_blitter_within_1080p(width: U32, height: U32) -> Bool ! {} {
     pixels <= MAX_BLITTER_PIXELS
 }
 
+@no_trap
 pub fn sbc_format_bpp(fmt: SbcFormat) -> U32 ! {} {
     match fmt {
         SbcFormat::C8 => 1,
@@ -61,10 +63,8 @@ pub fn sbc_format_bpp(fmt: SbcFormat) -> U32 ! {} {
     }
 }
 
-pub fn sbc_compute_swapchain(width: U32, height: U32, fmt: SbcFormat) -> Result<SwapchainSpec, SbcError> ! {} {
-    if SRX_ABI_VERSION != 1 || width == 0 || height == 0 {
-        return Err(SbcError::ZeroDimensions)
-    }
+@no_trap
+pub fn sbc_compute_swapchain(width: U32, height: U32, fmt: SbcFormat) -> Result<SwapchainSpec, SbcError> ! {} requires SRX_ABI_VERSION == 1 && width > 0 && height > 0 else Err(SbcError::ZeroDimensions) {
     if !sbc_blitter_within_1080p(width, height) {
         return Err(SbcError::Exceeds1080pCap)
     }
@@ -74,6 +74,7 @@ pub fn sbc_compute_swapchain(width: U32, height: U32, fmt: SbcFormat) -> Result<
     Ok(SwapchainSpec { width: width, height: height, bytes_per_px: bpp, stride_bytes: stride, buffer_bytes: buf_bytes, double_buffer_bytes: buf_bytes * 2 })
 }
 
+@no_trap
 pub fn sbc_pack_rgb565(r: U32, g: U32, b: U32) -> U32 ! {} {
     let r5 = r >> 3 & 31
     let g6 = g >> 2 & 63
@@ -81,6 +82,7 @@ pub fn sbc_pack_rgb565(r: U32, g: U32, b: U32) -> U32 ! {} {
     r5 << 11 | g6 << 5 | b5
 }
 
+@no_trap
 pub fn sbc_coalesce_span(cur: DirtyRowSpan, x0: U32, x1: U32) -> DirtyRowSpan ! {} {
     if x1 <= x0 {
         return cur
@@ -99,14 +101,13 @@ pub fn sbc_coalesce_span(cur: DirtyRowSpan, x0: U32, x1: U32) -> DirtyRowSpan ! 
     DirtyRowSpan { x0: lo, x1: hi, dirty: true }
 }
 
+@no_trap
 pub fn sbc_swap_init() -> FrameSwapState ! {} {
     FrameSwapState { front_slot: 0, back_slot: SWAP_SLOT_NONE, in_flight: false, presents: 0 }
 }
 
-pub fn sbc_swap_acquire_back(s: &mut FrameSwapState) -> Result<U32, SbcError> ! {} {
-    if s.in_flight {
-        return Err(SbcError::NoFreeBackSlot)
-    }
+@no_trap
+pub fn sbc_swap_acquire_back(s: &mut FrameSwapState) -> Result<U32, SbcError> ! {} requires !s.in_flight else Err(SbcError::NoFreeBackSlot) {
     let slot: U32 = 0
     if s.front_slot == 0 {
         slot = 1
@@ -116,10 +117,8 @@ pub fn sbc_swap_acquire_back(s: &mut FrameSwapState) -> Result<U32, SbcError> ! 
     Ok(slot)
 }
 
-pub fn sbc_swap_present(s: &mut FrameSwapState) -> Result<U32, SbcError> ! {} {
-    if !s.in_flight || s.back_slot == SWAP_SLOT_NONE {
-        return Err(SbcError::NoInFlightFrame)
-    }
+@no_trap
+pub fn sbc_swap_present(s: &mut FrameSwapState) -> Result<U32, SbcError> ! {} requires s.in_flight && s.back_slot != SWAP_SLOT_NONE else Err(SbcError::NoInFlightFrame) {
     let shown = s.back_slot
     s.front_slot = shown
     s.back_slot = SWAP_SLOT_NONE

@@ -24,6 +24,7 @@ pub enum SeamError {
 
 pub const MAX_INTENT_QUEUE: U32 = 256
 
+@no_trap
 fn intent_code(kind: IntentKind) -> U32 {
     match kind {
         IntentKind::FocusPane => 1,
@@ -35,14 +36,13 @@ fn intent_code(kind: IntentKind) -> U32 {
     }
 }
 
+@no_trap
 pub fn seam_queue_new() -> IntentQueue16 ! {} {
     IntentQueue16 { kinds: [0; 16], payloads: [0; 16], head: 0, tail: 0, len: 0, draining: false }
 }
 
-pub fn seam_enqueue(q: &mut IntentQueue16, kind: IntentKind, payload: U32) -> Result<U32, SeamError> ! {} {
-    if q.len >= 16 {
-        return Err(SeamError::QueueFull)
-    }
+@no_trap
+pub fn seam_enqueue(q: &mut IntentQueue16, kind: IntentKind, payload: U32) -> Result<U32, SeamError> ! {} requires q.len < 16 else Err(SeamError::QueueFull) {
     let idx = q.tail % 16
     q.kinds[idx] = intent_code(kind)
     q.payloads[idx] = payload
@@ -51,18 +51,14 @@ pub fn seam_enqueue(q: &mut IntentQueue16, kind: IntentKind, payload: U32) -> Re
     Ok(q.len)
 }
 
-pub fn seam_begin_drain(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} {
-    if q.draining {
-        return Err(SeamError::ReentrantDrain)
-    }
+@no_trap
+pub fn seam_begin_drain(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} requires !q.draining else Err(SeamError::ReentrantDrain) {
     q.draining = true
     Ok(q.len)
 }
 
-pub fn seam_pop_next(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} {
-    if q.len == 0 {
-        return Err(SeamError::QueueEmpty)
-    }
+@no_trap
+pub fn seam_pop_next(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} requires q.len > 0 else Err(SeamError::QueueEmpty) {
     let idx = q.head % 16
     let code = q.kinds[idx]
     q.kinds[idx] = 0
@@ -72,6 +68,7 @@ pub fn seam_pop_next(q: &mut IntentQueue16) -> Result<U32, SeamError> ! {} {
     Ok(code)
 }
 
+@no_trap
 pub fn seam_end_drain(q: &mut IntentQueue16) -> Unit ! {} {
     q.draining = false
 }

@@ -19,10 +19,8 @@ pub const MIN_THUMB_HEIGHT_PX: U64 = 16
 
 pub const TV_OVERSCAN_PERCENT: U32 = 5
 
-pub fn viewport_thumb_height(viewport_h: U64, total_h: U64) -> U64 ! {} {
-    if viewport_h == 0 || total_h == 0 || total_h <= viewport_h {
-        return viewport_h
-    }
+@no_trap
+pub fn viewport_thumb_height(viewport_h: U64, total_h: U64) -> U64 ! {} requires viewport_h > 0 && total_h > 0 && total_h > viewport_h else viewport_h {
     let raw = viewport_h * viewport_h / total_h
     if raw < MIN_THUMB_HEIGHT_PX {
         return MIN_THUMB_HEIGHT_PX
@@ -30,14 +28,17 @@ pub fn viewport_thumb_height(viewport_h: U64, total_h: U64) -> U64 ! {} {
     raw
 }
 
+@no_trap
 pub fn tv_overscan_margin_px(extent_px: U32) -> U32 ! {} {
     extent_px * TV_OVERSCAN_PERCENT / 100
 }
 
+@no_trap
 pub fn safety_capsule_new(tier: RiskTier, cvd_safe: Bool, pending_approval: Bool) -> SafetyCapsuleState ! {} {
     SafetyCapsuleState { tier: tier, cvd_safe: cvd_safe, minimized: false, esc_hint_visible: false, pending_approval: pending_approval }
 }
 
+@no_trap
 pub fn safety_handle_esc(c: &mut SafetyCapsuleState) -> Bool ! {} {
     if c.pending_approval {
         c.esc_hint_visible = true
@@ -47,11 +48,13 @@ pub fn safety_handle_esc(c: &mut SafetyCapsuleState) -> Bool ! {} {
     true
 }
 
+@no_trap
 pub fn safety_minimize_explicit(c: &mut SafetyCapsuleState) -> Unit ! {} {
     c.minimized = true
     c.esc_hint_visible = false
 }
 
+@no_trap
 pub fn safety_risk_code(tier: RiskTier) -> U32 ! {} {
     match tier {
         RiskTier::Low => 0,

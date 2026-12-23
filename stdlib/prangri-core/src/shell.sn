@@ -12,14 +12,13 @@ pub enum ShellError {
 
 pub const PRANGRI_GATE_COUNT: U32 = 20
 
+@no_trap
 pub fn shell_tracker_new() -> GateTracker ! {} {
     GateTracker { pass_mask: 0, recorded_count: 0, failed_count: 0, hard_fail: false }
 }
 
-pub fn shell_record_gate(t: &mut GateTracker, gate_idx: U32, passed: Bool) -> Result<U32, ShellError> ! {} {
-    if gate_idx >= PRANGRI_GATE_COUNT {
-        return Err(ShellError::InvalidGateIndex)
-    }
+@no_trap
+pub fn shell_record_gate(t: &mut GateTracker, gate_idx: U32, passed: Bool) -> Result<U32, ShellError> ! {} requires gate_idx < PRANGRI_GATE_COUNT else Err(ShellError::InvalidGateIndex) {
     let bit: U32 = 1 << gate_idx
     if t.pass_mask & bit == 0 {
         t.recorded_count += 1
@@ -34,6 +33,7 @@ pub fn shell_record_gate(t: &mut GateTracker, gate_idx: U32, passed: Bool) -> Re
     Ok(t.recorded_count)
 }
 
+@no_trap
 pub fn shell_all_gates_passed(t: &GateTracker) -> Bool ! {} {
     let full_mask: U32 = (1 << PRANGRI_GATE_COUNT) - 1
     !t.hard_fail && t.failed_count == 0 && t.pass_mask == full_mask

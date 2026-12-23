@@ -38,6 +38,7 @@ pub const GPU_RESET_LIMIT: U32 = 3
 
 pub const GPU_RESET_WINDOW_MS: U64 = 60000
 
+@no_trap
 pub fn recovery_new() -> GpuRecoveryState ! {} {
     GpuRecoveryState { timestamps_ms: [0; 3], ring_idx: 0, count: 0, wal_flushes: 0, active_backend: GpuBackend::Hardware }
 }
@@ -73,18 +74,7 @@ pub fn recovery_record_reset(r: &mut GpuRecoveryState, now_ms: U64, has_display:
     RecoveryOutcome::CrashSafeDialog
 }
 
-pub fn shm_validate_header(magic: U32, version: U32, payload_bytes: U32, seq_before: U64, seq_after: U64, retries: U32) -> Result<U32, PlatformError> ! {} {
-    if magic != PACKED_VIEWPORT_MAGIC {
-        return Err(PlatformError::InvalidMagic)
-    }
-    if version != PACKED_VIEWPORT_VERSION {
-        return Err(PlatformError::UnsupportedVersion)
-    }
-    if payload_bytes > MAX_VIEWPORT_PAYLOAD_BYTES {
-        return Err(PlatformError::SizeMismatch)
-    }
-    if retries >= MAX_SEQLOCK_RETRIES || seq_before != seq_after || seq_before % 2 != 0 {
-        return Err(PlatformError::SeqlockExhausted)
-    }
+@no_trap
+pub fn shm_validate_header(magic: U32, version: U32, payload_bytes: U32, seq_before: U64, seq_after: U64, retries: U32) -> Result<U32, PlatformError> ! {} requires magic == PACKED_VIEWPORT_MAGIC else Err(PlatformError::InvalidMagic) requires version == PACKED_VIEWPORT_VERSION else Err(PlatformError::UnsupportedVersion) requires payload_bytes <= MAX_VIEWPORT_PAYLOAD_BYTES else Err(PlatformError::SizeMismatch) requires retries < MAX_SEQLOCK_RETRIES && seq_before == seq_after && seq_before % 2 == 0 else Err(PlatformError::SeqlockExhausted) {
     Ok(payload_bytes)
 }
