@@ -1697,6 +1697,140 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
 }
 
 #[test]
+fn v01_ebnf_matches_frontend_constructs_and_rejects_drift() -> Result<(), String> {
+    let ebnf = srx_sn::guide::render_llguidance_ebnf();
+    let rule_count = srx_sn::guide::validate_ebnf_grammar(ebnf)?;
+    assert!(
+        rule_count >= 30,
+        "expected >= 30 synced EBNF rules, got {rule_count}"
+    );
+    assert!(
+        !ebnf.contains("FLOAT"),
+        "EBNF must not advertise unlexable FLOAT literals"
+    );
+    assert!(
+        !ebnf.contains("\"::\""),
+        "EBNF must not advertise :: paths before t-v01-real-types / t-v02-modules"
+    );
+
+    // Negative validator checks: missing required token, undefined RHS rule, FLOAT re-entry.
+    for token in ["\"loop\"", "\"?\"", "\"const\""] {
+        let mutated = ebnf.replace(token, "\"removed\"");
+        assert!(
+            srx_sn::guide::validate_ebnf_grammar(&mutated).is_err(),
+            "expected validator to reject missing {token}"
+        );
+    }
+    let dangling = format!("{ebnf}\nextra_rule: missing_rule\n");
+    assert!(
+        srx_sn::guide::validate_ebnf_grammar(&dangling).is_err(),
+        "expected validator to reject undefined RHS non-terminal"
+    );
+    let with_float = format!("{ebnf}\nFLOAT: /[0-9]+\\.[0-9]+/\n");
+    assert!(
+        srx_sn::guide::validate_ebnf_grammar(&with_float).is_err(),
+        "expected validator to reject unsupported FLOAT terminal"
+    );
+
+    // Showcase module exercising every construct in LLGUIDANCE_EBNF.
+    let showcase = r#"
+const LOCAL_CAP: U64 = 16
+pub const GLOBAL_CAP: U64 = 32
+
+pub struct Pair {
+    a: U64,
+    b: U64,
+}
+
+pub enum State {
+    Idle,
+    Active(U64),
+}
+
+extern fn host_ping(v: U64) -> U64 ! {Io};
+extern fn host_tick()
+
+@crypto_leaf fn raw_key_stub(k: Secret<U64>) -> U64 ! {PqcKem} {
+    return 0
+}
+
+fn helper(x: U64) {
+    let y: U64 = x + 1
+    if y == 0 {
+        return
+    }
+}
+
+pub fn exercise(a: U64, b: U64, arr: [U64; 4], s: Pair) -> U64 ! {Alloc, Io} requires a >= 0 ensures b >= 0 {
+    let x: U64 = (a + b) - (a * 0x1) / 0b1 % 0o7 + 1_0;
+    let flag: Bool = (a < b) && (a <= b) || (a > b) && (a >= b) && (a == b) || (a != b);
+    let bits: U64 = ((a & b) | (a ^ (~b))) << 1 >> 1;
+    let z = -1;
+    let p = Pair { a: x, b: bits };
+    let v = p.a + arr[0] + s.b;
+    for i in 0..4 {
+        p.a += i;
+    }
+    let m = match v {
+        0 => 1,
+        1 => 2,
+        other => other,
+        _ => 0,
+    };
+    let n = v.wrapping_add(1);
+    let mut_val = n;
+    mut_val = m;
+    mut_val += 1;
+    mut_val -= 1;
+    mut_val *= 2;
+    mut_val /= 2;
+    mut_val %= 5;
+    mut_val &= 15;
+    mut_val |= 3;
+    mut_val ^= 1;
+    mut_val <<= 1;
+    mut_val >>= 1;
+    p.a += 1;
+    while !flag {
+        if mut_val == 0 {
+            continue;
+        }
+        break;
+    }
+    let out = if a == 0 {
+        0
+    } else if a == 1 {
+        1
+    } else {
+        loop {
+            break;
+        }
+        try_call(z)?
+    };
+    helper(out);
+    return out + LOCAL_CAP + GLOBAL_CAP;
+}
+"#;
+    let ast1 = parse_module("ebnf_showcase.sn", showcase)
+        .map_err(|e| format!("showcase parse failed: {e:?}"))?;
+    let fmt1 = format_module(&ast1);
+    let ast2 =
+        parse_module("ebnf_showcase.sn", &fmt1).map_err(|e| format!("showcase reparse: {e:?}"))?;
+    assert_eq!(fmt1, format_module(&ast2), "showcase formatter drift");
+
+    // Confirm frontend.rs still rejects FLOAT and :: paths so EBNF stays sound.
+    assert!(
+        parse_module("bad_float.sn", "pub fn f() -> U64 ! {} { 3.14 }").is_err(),
+        "expected frontend.rs to reject float literal"
+    );
+    assert!(
+        parse_module("bad_path.sn", "pub fn f() -> U64 ! {} { Foo::Bar }").is_err(),
+        "expected frontend.rs to reject :: path"
+    );
+    Ok(())
+}
+
+#[test]
 fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let parser_sn = manifest_dir.join("wave4/stage2/parser.sn");

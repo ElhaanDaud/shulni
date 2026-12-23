@@ -26,7 +26,7 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | `frontend.rs` & `c11.rs` control flow | Supports `if`/`else if`, `loop`, `while`, `continue`, early `return`, bitwise ops, shift traps (`>= 64`). | Live (`v0.0.1`) |
 | `ir.rs` generics, arrays, tagged enums | `Ty::Generic` and `Ty::Array` currently lower to `uint64_t` (`8 B`); enum payloads dropped (`SN-DEF-001`). | `v0.1.0` / `v0.2.0` |
 | `c11.rs` `Yield` state-machine hoisting | Currently emits a 1-step linear `switch (sn_frame.state)` stub; hardcoded `32 B` subframes (`SN-DEF-003`). | `v0.1.0` |
-| `guide.rs` `LLGUIDANCE_EBNF` | Needs full parity sync with `frontend.rs` (`loop`, `?`, `::`, `while`, `return`) (`SN-DEF-004`). | `v0.1.0` |
+| `guide.rs` `LLGUIDANCE_EBNF` | Synced 1:1 with `frontend.rs` (`t-v01-ebnf-sync` done; `::` paths staged with `t-v01-real-types` / `t-v02-modules`). | Live (`v0.0.1` -> `v0.1.0`) |
 | `sn-base` & `sn-sys` | Pure `#![no_std]` Rust crates today; `.sn`-native stdlib modules arrive in `v0.2.0` (`SN-DEF-005`). | `v0.2.0` |
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
 | `Backend Tier 2` (`sn-emit-wasm`) | Planned ahead of Sharbh `v0.4.0` `srx-wasm` (`SN-DEF-006`). | `v0.3.0` |

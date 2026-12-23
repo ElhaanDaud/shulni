@@ -57,22 +57,25 @@ sn-base-crypto:
 ";
 
 const LLGUIDANCE_EBNF: &str = r#"// Shulni (.sn) Wave 0-4 Lark EBNF grammar for llguidance (G2).
+// Synced 1:1 with crates/srx-sn/src/frontend.rs (:: paths and enum payload patterns land in t-v01-real-types / t-v02-modules).
 start: item*
 
-item: attr* vis? (struct_def | enum_def | extern_fn_def | fn_def)
-attr: "@" IDENT
+item: const_def | struct_def | enum_def | extern_fn_def | fn_def
+crypto_attr: "@" "crypto_leaf"
 vis: "pub"
 
-struct_def: "struct" IDENT "{" field_list? "}"
+const_def: vis? "const" IDENT ":" type_expr "=" expr ";"?
+
+struct_def: vis? "struct" IDENT "{" field_list? "}"
 field_list: field ("," field)* ","?
 field: IDENT ":" type_expr
 
-enum_def: "enum" IDENT "{" variant_list? "}"
+enum_def: vis? "enum" IDENT "{" variant_list? "}"
 variant_list: variant ("," variant)* ","?
 variant: IDENT ("(" type_expr ")")?
 
-extern_fn_def: "extern" "fn" IDENT "(" param_list? ")" "->" type_expr effect_clause contract*
-fn_def: "fn" IDENT "(" param_list? ")" "->" type_expr effect_clause contract* block
+extern_fn_def: "extern" "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? ";"?
+fn_def: crypto_attr? vis? "fn" IDENT "(" param_list? ")" ("->" type_expr)? effect_clause? contract* block
 
 param_list: param ("," param)* ","?
 param: IDENT ":" type_expr
@@ -87,15 +90,17 @@ type_expr: "[" type_expr ";" INT "]"
          | IDENT ("<" type_list ">")?
 type_list: type_expr ("," type_expr)* ","?
 
-block: "{" stmt* expr? "}"
-stmt: let_stmt | assign_stmt | while_stmt | for_stmt | return_stmt | expr_stmt
-let_stmt: "let" IDENT (":" type_expr)? "=" expr
-assign_stmt: IDENT ("." IDENT)* ASSIGN_OP expr
+block: "{" stmt* "}"
+stmt: let_stmt | assign_stmt | while_stmt | for_stmt | return_stmt | break_stmt | continue_stmt | expr_stmt
+let_stmt: "let" IDENT (":" type_expr)? "=" expr ";"?
+assign_stmt: IDENT ("." IDENT)* ASSIGN_OP expr ";"?
 ASSIGN_OP: "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
 while_stmt: "while" expr block
 for_stmt: "for" IDENT "in" expr ".." expr block
-return_stmt: "return" expr?
-expr_stmt: expr
+return_stmt: "return" expr? ";"?
+break_stmt: "break" ";"?
+continue_stmt: "continue" ";"?
+expr_stmt: expr ";"?
 
 expr: logic_or
 logic_or: logic_and ("||" logic_and)*
@@ -110,26 +115,32 @@ additive: multiplicative (("+" | "-") multiplicative)*
 multiplicative: unary (("*" | "/" | "%") unary)*
 unary: ("-" | "!" | "~") unary | postfix
 
-postfix: primary (call_suffix | field_suffix | index_suffix)*
-call_suffix: "(" arg_list? ")"
-arg_list: expr ("," expr)* ","?
+postfix: primary (try_suffix | method_suffix | field_suffix | index_suffix)*
+try_suffix: "?"
+method_suffix: "." IDENT "(" arg_list? ")"
 field_suffix: "." IDENT
 index_suffix: "[" expr "]"
 
 primary: if_expr
+       | loop_expr
        | match_expr
+       | call_expr
        | struct_lit
        | INT
-       | FLOAT
        | STRING
        | BOOL
        | IDENT
        | "(" expr ")"
 
+call_expr: IDENT "(" arg_list? ")"
+arg_list: expr ("," expr)* ","?
+
 if_expr: "if" expr block ("else" (if_expr | block))?
-match_expr: "match" expr "{" match_arm* "}"
-match_arm: pattern "=>" (block | expr) ","?
-pattern: "_" | BOOL | INT | IDENT ("(" IDENT ")")?
+loop_expr: "loop" block
+match_expr: "match" expr "{" match_arm_list? "}"
+match_arm_list: match_arm ("," match_arm)* ","?
+match_arm: pattern "=>" expr
+pattern: "_" | BOOL | INT | IDENT
 struct_lit: IDENT "{" field_init_list? "}"
 field_init_list: field_init ("," field_init)* ","?
 field_init: IDENT ":" expr
@@ -137,7 +148,6 @@ field_init: IDENT ":" expr
 BOOL: "true" | "false"
 IDENT: /[A-Za-z_][A-Za-z0-9_]*/
 INT: /0[xX][0-9A-Fa-f_]+|0[bB][01_]+|0[oO][0-7_]+|[0-9][0-9_]*/
-FLOAT: /[0-9]+\.[0-9]+/
 STRING: /"([^"\\]|\\.)*"/
 COMMENT: /\/\/[^\n]*/
 
@@ -204,12 +214,14 @@ pub fn render_llguidance_ebnf() -> &'static str {
     LLGUIDANCE_EBNF
 }
 
-/// Validates entry rule, balanced delimiters, core keywords, and zero forbidden keywords.
+/// Validates entry rule, balanced delimiters, defined references, core tokens, and zero forbidden keywords.
 pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
     if !ebnf.lines().any(|l| l.starts_with("start:")) {
         return Err("EBNF grammar missing 'start:' entry rule.".to_owned());
     }
 
+    let mut defined_rules = std::collections::BTreeSet::new();
+    let mut referenced_rules = std::collections::BTreeSet::new();
     let mut rule_count = 0usize;
     let mut paren_depth = 0i32;
     let mut bracket_depth = 0i32;
@@ -221,14 +233,23 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         if line.is_empty() || line.starts_with("//") || line.starts_with('%') {
             continue;
         }
-        if let Some((lhs, _)) = line.split_once(':') {
+        let rhs = if let Some((lhs, rest)) = line.split_once(':') {
             let name = lhs.trim();
-            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            if !name.is_empty()
+                && !name.starts_with('|')
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                defined_rules.insert(name.to_owned());
                 rule_count += 1;
+                rest
+            } else {
+                line
             }
-        }
+        } else {
+            line
+        };
 
-        let chars: Vec<char> = line.chars().collect();
+        let chars: Vec<char> = rhs.chars().collect();
         let mut i = 0usize;
         let mut in_quote = false;
         let mut in_regex = false;
@@ -258,6 +279,15 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
             }
             if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
                 break;
+            }
+            if ch.is_ascii_alphabetic() || ch == '_' {
+                let start = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let ident: String = chars[start..i].iter().collect();
+                referenced_rules.insert(ident);
+                continue;
             }
             match ch {
                 '"' => in_quote = true,
@@ -299,8 +329,21 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         return Err("Unbalanced delimiter in EBNF grammar.".to_owned());
     }
 
+    if defined_rules.contains("FLOAT") {
+        return Err("EBNF grammar defines unsupported 'FLOAT' terminal.".to_owned());
+    }
+
+    for r in &referenced_rules {
+        if !defined_rules.contains(r) {
+            return Err(format!(
+                "EBNF grammar references undefined rule or terminal '{r}'."
+            ));
+        }
+    }
+
     for required in [
         "\"pub\"",
+        "\"const\"",
         "\"struct\"",
         "\"enum\"",
         "\"extern\"",
@@ -312,11 +355,38 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         "\"for\"",
         "\"in\"",
         "\"..\"",
+        "\"loop\"",
+        "\"break\"",
+        "\"continue\"",
         "\"match\"",
         "\"return\"",
         "\"requires\"",
         "\"ensures\"",
         "\"@\"",
+        "\"crypto_leaf\"",
+        "\"?\"",
+        "\";\"",
+        "\"->\"",
+        "\"=>\"",
+        "\"||\"",
+        "\"&&\"",
+        "\"==\"",
+        "\"!=\"",
+        "\"<=\"",
+        "\">=\"",
+        "\"<<\"",
+        "\">>\"",
+        "\"~\"",
+        "\"+=\"",
+        "\"-=\"",
+        "\"*=\"",
+        "\"/=\"",
+        "\"%=\"",
+        "\"&=\"",
+        "\"|=\"",
+        "\"^=\"",
+        "\"<<=\"",
+        "\">>=\"",
     ] {
         if !ebnf.contains(required) {
             return Err(format!("EBNF grammar missing required token {required}."));

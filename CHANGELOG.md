@@ -4,6 +4,10 @@ All notable changes to Shulni are documented in this file. This project follows 
 
 ## [Unreleased]
 
+### Changed
+
+* Closed `SN-DEF-004` (`t-v01-ebnf-sync`): synced `guide.rs` `LLGUIDANCE_EBNF` and `specs/sn.md` §2 1:1 with `frontend.rs` (`const`, `@crypto_leaf`, `loop`, `break`, `continue`, optional `;`, method calls, `?`, all `11` assignment ops, and precedence), removed unsupported `FLOAT`, added RHS rule-reference validation, and added conformance parity tests (`::` paths and enum payload patterns remain staged for `t-v01-real-types` and `t-v02-modules`).
+
 ### Added
 
 * Added `rust-toolchain.toml`, `rustfmt.toml`, `about.toml`, `.srx/allowed_signers`, and `.srx/ste-glossary.toml`.
