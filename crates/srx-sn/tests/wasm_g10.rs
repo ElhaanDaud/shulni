@@ -336,6 +336,7 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
         C11Options {
             contract_mode: ContractMode::Trap,
             target_profile: TargetProfile::HOST,
+            ..C11Options::default()
         },
     )
     .map_err(|e| format!("{e:?}"))?;

@@ -84,6 +84,7 @@ impl HostPreset {
 pub struct WasmOptions {
     pub contract_mode: ContractMode,
     pub host_preset: HostPreset,
+    pub emit_debug: bool,
 }
 
 /// Secondary `G17.3` crypto-exclusion token scan shared with `Backend Tier 1`.
@@ -619,12 +620,16 @@ pub fn emit_wasm_with_options(
     }
 
     // Section 10: Code
+    let mut code_spans: Vec<(u32, u32)> = Vec::with_capacity(code_bodies.len());
     if !code_bodies.is_empty() {
         let mut sec = Vec::new();
         write_uleb128(&mut sec, u64::try_from(code_bodies.len()).unwrap_or(0));
         for body in &code_bodies {
             write_uleb128(&mut sec, u64::try_from(body.len()).unwrap_or(0));
+            let body_offset = u32::try_from(sec.len()).unwrap_or(0);
+            let body_len = u32::try_from(body.len()).unwrap_or(0);
             sec.extend_from_slice(body);
+            code_spans.push((body_offset, body_len));
         }
         write_section(&mut wasm, 10, &sec);
     }
@@ -640,6 +645,48 @@ pub fn emit_wasm_with_options(
         write_uleb128(&mut sec, u64::try_from(ctx.data_bytes.len()).unwrap_or(0));
         sec.extend_from_slice(&ctx.data_bytes);
         write_section(&mut wasm, 11, &sec);
+    }
+
+    // Custom debug sections (WebAssembly name + DWARF v5) when requested.
+    if options.emit_debug {
+        let mut name_entries: Vec<(u32, &str)> =
+            Vec::with_capacity(imports.len() + map_entries.len());
+        for (idx, (_, name, _)) in imports.iter().enumerate() {
+            name_entries.push((u32::try_from(idx).unwrap_or(0), name.as_str()));
+        }
+        let mut dwarf_fns = Vec::with_capacity(map_entries.len());
+        for (pos, (name, fn_idx, line, col, body_hash)) in map_entries.iter().enumerate() {
+            name_entries.push((*fn_idx, name.as_str()));
+            let (code_offset, code_len) = code_spans.get(pos).copied().unwrap_or((0, 1));
+            dwarf_fns.push(crate::dwarf::DwarfFnEntry {
+                name: name.clone(),
+                line: u32::try_from(*line).unwrap_or(1),
+                col: u32::try_from(*col).unwrap_or(1),
+                code_offset,
+                code_len,
+                frame_bytes: 0,
+                body_hash: body_hash.clone(),
+            });
+        }
+        let write_custom = |out: &mut Vec<u8>, sec_name: &str, payload: &[u8]| {
+            let mut sec = Vec::with_capacity(sec_name.len() + 8 + payload.len());
+            write_str(&mut sec, sec_name);
+            sec.extend_from_slice(payload);
+            write_section(out, 0, &sec);
+        };
+        let name_sec = crate::dwarf::emit_wasm_name_section(&name_entries);
+        write_custom(&mut wasm, "name", &name_sec);
+        let dwarf = crate::dwarf::emit_dwarf_v5(&crate::dwarf::DwarfUnit {
+            producer: format!("srx-sn {}", env!("CARGO_PKG_VERSION")),
+            file_path: module.module_path.clone(),
+            comp_dir: ".".to_owned(),
+            address_size: 4,
+            functions: dwarf_fns,
+        });
+        write_custom(&mut wasm, ".debug_str", &dwarf.debug_str);
+        write_custom(&mut wasm, ".debug_abbrev", &dwarf.debug_abbrev);
+        write_custom(&mut wasm, ".debug_info", &dwarf.debug_info);
+        write_custom(&mut wasm, ".debug_line", &dwarf.debug_line);
     }
 
     let wit_source = render_wit(module, crate_name, needs_ct_eq);
@@ -659,10 +706,13 @@ pub fn emit_wasm_with_options(
     let _ = writeln!(map, "file: \"{}\"", module.module_path);
     let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
     let _ = writeln!(map, "entries:");
-    for (name, fn_idx, line, col, body_hash) in map_entries {
+    for (pos, (name, fn_idx, line, col, body_hash)) in map_entries.into_iter().enumerate() {
+        let (code_offset, code_len) = code_spans.get(pos).copied().unwrap_or((0, 0));
         let _ = writeln!(map, "  - fn_path: \"{name}\"");
         let _ = writeln!(map, "    wasm_export: \"{name}\"");
         let _ = writeln!(map, "    wasm_func_index: {fn_idx}");
+        let _ = writeln!(map, "    wasm_code_offset: {code_offset}");
+        let _ = writeln!(map, "    wasm_code_len: {code_len}");
         let _ = writeln!(map, "    line: {line}");
         let _ = writeln!(map, "    col: {col}");
         let _ = writeln!(map, "    body_hash: \"{body_hash}\"");

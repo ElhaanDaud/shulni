@@ -52,6 +52,7 @@ pub struct C11Artifacts {
     pub c_source: String,
     pub header_source: String,
     pub source_map_yaml: String,
+    pub dwarf_sections: Option<crate::dwarf::DwarfSections>,
 }
 
 /// Module-level lookup tables shared during C11 emission.
@@ -111,6 +112,8 @@ pub enum ContractMode {
 pub struct C11Options {
     pub contract_mode: ContractMode,
     pub target_profile: crate::ir::TargetProfile,
+    pub emit_line_directives: bool,
+    pub emit_dwarf: bool,
 }
 
 fn shift_bit_width(ty: &IrTy) -> u64 {
@@ -636,6 +639,17 @@ pub fn emit_c11_with_options(
         let c_start_line = u32::try_from(proto_and_impls.lines().count())
             .unwrap_or(0)
             .saturating_add(1);
+        if options.emit_line_directives {
+            let escaped_path = module
+                .module_path
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
+            let _ = writeln!(
+                proto_and_impls,
+                "#line {} \"{escaped_path}\"",
+                f.span.line.max(1)
+            );
+        }
         let contract_c_spans = emit_fn_impl(
             f,
             &mod_ctx,
@@ -667,14 +681,27 @@ pub fn emit_c11_with_options(
 
     let mut map = String::new();
     let _ = writeln!(map, "schema_version: 1");
+    let _ = writeln!(map, "target: \"c11\"");
     let _ = writeln!(map, "file: \"{}\"", module.module_path);
     let _ = writeln!(map, "source_hash: \"{}\"", module.source_hash);
     let _ = writeln!(map, "entries:");
+    let mut dwarf_fns = Vec::new();
     for span in fn_spans {
         let f = span.func;
         let c_symbol = span.c_symbol;
         let c_start_line = prefix_lines.saturating_add(span.c_start_line);
         let c_end_line = prefix_lines.saturating_add(span.c_end_line);
+        if options.emit_dwarf {
+            dwarf_fns.push(crate::dwarf::DwarfFnEntry {
+                name: c_symbol.clone(),
+                line: u32::try_from(f.span.line).unwrap_or(1),
+                col: u32::try_from(f.span.col).unwrap_or(1),
+                code_offset: c_start_line,
+                code_len: c_end_line.saturating_sub(c_start_line).max(1),
+                frame_bytes: u32::try_from(f.frame_layout.frame_bytes).unwrap_or(0),
+                body_hash: f.body_hash.clone(),
+            });
+        }
         let _ = writeln!(map, "  - fn_path: \"{}\"", f.name);
         let _ = writeln!(map, "    c_symbol: \"{c_symbol}\"");
         let _ = writeln!(map, "    line: {}", f.span.line);
@@ -697,10 +724,23 @@ pub fn emit_c11_with_options(
         }
     }
 
+    let dwarf_sections = if options.emit_dwarf {
+        Some(crate::dwarf::emit_dwarf_v5(&crate::dwarf::DwarfUnit {
+            producer: format!("srx-sn {}", env!("CARGO_PKG_VERSION")),
+            file_path: module.module_path.clone(),
+            comp_dir: ".".to_owned(),
+            address_size: 4,
+            functions: dwarf_fns,
+        }))
+    } else {
+        None
+    };
+
     Ok(C11Artifacts {
         c_source: c_src,
         header_source: header,
         source_map_yaml: map,
+        dwarf_sections,
     })
 }
 
@@ -3787,6 +3827,9 @@ pub fn write_artifacts(
         .map_err(|e| format!("Failed writing '{}': {e}", map_path.display()))?;
     fs::write(&h_path, &artifacts.header_source)
         .map_err(|e| format!("Failed writing '{}': {e}", h_path.display()))?;
+    if let Some(dwarf) = &artifacts.dwarf_sections {
+        crate::dwarf::write_dwarf_v5_files(dwarf, out_dir, crate_name)?;
+    }
     Ok(())
 }
 

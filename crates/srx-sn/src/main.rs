@@ -1,8 +1,8 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
 use srx_sn::{
-    CompileConfig, c11, cas, check_source_with_config, fn_handles_from_source, frontend, guide,
-    inspect, ir, pkg, wasm,
+    CompileConfig, c11, cas, check_source_with_config, dwarf, fn_handles_from_source, frontend,
+    guide, inspect, ir, pkg, wasm,
 };
 use std::env;
 use std::fs;
@@ -248,6 +248,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut abi_dir: Option<PathBuf> = None;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
+    let mut debug_info = false;
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -284,6 +285,9 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--contracts=");
                 contract_mode = parse_contract_mode(val)?;
             }
+            "--debug-info" => {
+                debug_info = true;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown emit-c11 argument '{other}'.")));
             }
@@ -300,6 +304,8 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let c11_opts = c11::C11Options {
         contract_mode,
         target_profile: config.target_profile,
+        emit_line_directives: debug_info,
+        emit_dwarf: debug_info,
     };
     for path in paths {
         let src = fs::read_to_string(&path)
@@ -448,6 +454,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut locked = false;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
+    let mut debug_info = false;
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -485,6 +492,9 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--contracts=");
                 contract_mode = parse_contract_mode(val)?;
             }
+            "--debug-info" => {
+                debug_info = true;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-c11 argument '{other}'.")));
             }
@@ -513,6 +523,8 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let c11_opts = c11::C11Options {
         contract_mode,
         target_profile: config.target_profile,
+        emit_line_directives: debug_info,
+        emit_dwarf: debug_info,
     };
     let artifacts = c11::emit_c11_with_options(&ir, &stem, c11_opts).map_err(|errs| {
         for d in &errs {
@@ -547,6 +559,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
     let mut host_preset = wasm::HostPreset::default();
+    let mut debug_info = false;
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -593,6 +606,9 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--preset=");
                 host_preset = parse_wasm_preset(val)?;
             }
+            "--debug-info" => {
+                debug_info = true;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown emit-wasm argument '{other}'.")));
             }
@@ -609,6 +625,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let opts = wasm::WasmOptions {
         contract_mode,
         host_preset,
+        emit_debug: debug_info,
     };
     for path in paths {
         let src = fs::read_to_string(&path)
@@ -643,6 +660,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
     let mut host_preset = wasm::HostPreset::default();
+    let mut debug_info = false;
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -690,6 +708,9 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--preset=");
                 host_preset = parse_wasm_preset(val)?;
             }
+            "--debug-info" => {
+                debug_info = true;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-wasm argument '{other}'.")));
             }
@@ -715,6 +736,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let opts = wasm::WasmOptions {
         contract_mode,
         host_preset,
+        emit_debug: debug_info,
     };
     let artifacts = wasm::emit_wasm_with_options(&ir, &stem, opts).map_err(|errs| {
         for d in &errs {
@@ -1116,6 +1138,8 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
     let mut map_path: Option<PathBuf> = None;
     let mut symbol: Option<String> = None;
     let mut line: Option<u32> = None;
+    let mut func_index: Option<u32> = None;
+    let mut wasm_offset: Option<u32> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -1137,6 +1161,32 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
                         .map_err(|e| (3, format!("Bad --line value '{val}': {e}")))?,
                 );
             }
+            "--func-index" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "map-trap --func-index requires a non-negative integer.".to_owned(),
+                    ));
+                };
+                func_index = Some(
+                    val.parse::<u32>()
+                        .map_err(|e| (3, format!("Bad --func-index value '{val}': {e}")))?,
+                );
+            }
+            "--wasm-offset" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "map-trap --wasm-offset requires a non-negative integer.".to_owned(),
+                    ));
+                };
+                wasm_offset = Some(
+                    val.parse::<u32>()
+                        .map_err(|e| (3, format!("Bad --wasm-offset value '{val}': {e}")))?,
+                );
+            }
             other => {
                 return Err((3, format!("Unknown map-trap argument '{other}'.")));
             }
@@ -1149,17 +1199,45 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
     let yaml = fs::read_to_string(&map_path)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", map_path.display())))?;
     c11::scrub_source_map_for_diagnostics(&yaml).map_err(|e| (1, e))?;
-    let entry = match (symbol.as_deref(), line) {
-        (Some(sym), None) => c11::lookup_trap_by_c_symbol(&yaml, sym).map_err(|e| (1, e))?,
-        (None, Some(c_line)) => c11::lookup_trap_by_c_line(&yaml, c_line).map_err(|e| (1, e))?,
-        _ => {
-            return Err((
-                3,
-                "map-trap requires exactly one of --symbol <c_symbol> or --line <u32>.".to_owned(),
-            ));
-        }
+    let is_wasm_map = yaml.contains("target: \"wasm32-wasi-0.3\"");
+    let report = if is_wasm_map {
+        let entry = match (symbol.as_deref(), func_index, wasm_offset, line) {
+            (Some(sym), None, None, None) => {
+                dwarf::lookup_wasm_trap_by_symbol(&yaml, sym).map_err(|e| (1, e))?
+            }
+            (None, Some(idx), None, None) => {
+                dwarf::lookup_wasm_trap_by_func_index(&yaml, idx).map_err(|e| (1, e))?
+            }
+            (None, None, Some(off), None) => {
+                dwarf::lookup_wasm_trap_by_code_offset(&yaml, off).map_err(|e| (1, e))?
+            }
+            _ => {
+                return Err((
+                    3,
+                    "map-trap for WASM maps requires one of --symbol, --func-index, or --wasm-offset."
+                        .to_owned(),
+                ));
+            }
+        };
+        dwarf::format_wasm_trap_report(&entry).map_err(|e| (1, e))?
+    } else {
+        let entry = match (symbol.as_deref(), line, func_index, wasm_offset) {
+            (Some(sym), None, None, None) => {
+                c11::lookup_trap_by_c_symbol(&yaml, sym).map_err(|e| (1, e))?
+            }
+            (None, Some(c_line), None, None) => {
+                c11::lookup_trap_by_c_line(&yaml, c_line).map_err(|e| (1, e))?
+            }
+            _ => {
+                return Err((
+                    3,
+                    "map-trap requires exactly one of --symbol <c_symbol> or --line <u32>."
+                        .to_owned(),
+                ));
+            }
+        };
+        c11::format_trap_report(&entry).map_err(|e| (1, e))?
     };
-    let report = c11::format_trap_report(&entry).map_err(|e| (1, e))?;
     println!("{report}");
     Ok(())
 }

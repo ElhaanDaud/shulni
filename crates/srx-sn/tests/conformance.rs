@@ -5043,6 +5043,7 @@ pub fn bounded_inc(x: U64) -> U64 ! {} {
     let trap_opts = srx_sn::c11::C11Options {
         contract_mode: srx_sn::c11::ContractMode::Trap,
         target_profile: srx_sn::ir::TargetProfile::HOST,
+        ..srx_sn::c11::C11Options::default()
     };
     let trapped = srx_sn::c11::emit_c11_with_options(&module, "contract", trap_opts)
         .map_err(|e| format!("{e:?}"))?;
@@ -5072,6 +5073,7 @@ pub fn bounded_inc(x: U64) -> U64 ! {} {
     let mcu_opts = srx_sn::c11::C11Options {
         contract_mode: srx_sn::c11::ContractMode::Trap,
         target_profile: srx_sn::ir::TargetProfile::MCU_RP2350,
+        ..srx_sn::c11::C11Options::default()
     };
     assert!(
         srx_sn::c11::emit_c11_with_options(&module, "contract", mcu_opts)
@@ -5904,6 +5906,7 @@ fn phase_a_contracts_trap_early_return_try_unit_and_yield() -> Result<(), String
     let trap_opts = srx_sn::c11::C11Options {
         contract_mode: srx_sn::c11::ContractMode::Trap,
         target_profile: srx_sn::ir::TargetProfile::HOST,
+        ..srx_sn::c11::C11Options::default()
     };
     let early_ret = "\
 pub fn pick(x: U64) -> U64 ! {} ensures result > 0 {
