@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+exec cargo xtask hook commit-msg "$@"

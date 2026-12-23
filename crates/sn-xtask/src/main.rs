@@ -32,6 +32,7 @@ fn print_usage() {
     println!("  sn-diff [flags]         Run stateless host C11 + UBSan differential equivalence");
     println!("  install-hooks           Configure git core.hooksPath .githooks");
     println!("  hook pre-commit         Run docs, plan, agents, gates, and fmt checks");
+    println!("  hook commit-msg <file>  Verify DCO 1.1 Signed-off-by trailer");
     println!("  hook pre-tool           Best-effort UX hygiene hook check");
 }
 
@@ -77,6 +78,7 @@ fn run() -> Result<(), String> {
         "install-hooks" => sn_xtask::hook::install_hooks(&root),
         "hook" => match args.get(1).map(String::as_str) {
             Some("pre-commit") => sn_xtask::hook::pre_commit(&root),
+            Some("commit-msg") => sn_xtask::hook::commit_msg(&root, &args[2..]),
             Some("pre-tool") => sn_xtask::hook::pre_tool(),
             other => Err(format!("Unknown hook subcommand: {other:?}")),
         },

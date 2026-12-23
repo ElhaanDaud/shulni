@@ -449,8 +449,23 @@ fn check_crate_versions(
 fn check_root_configs(repo_root: &Path, errors: &mut Vec<String>) {
     for rel in REQUIRED_ROOT_CONFIGS {
         let p = repo_root.join(rel);
-        match fs::metadata(&p) {
-            Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+        match fs::symlink_metadata(&p) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {
+                if *rel == ".srx/allowed_signers"
+                    && let Ok(content) = fs::read_to_string(&p)
+                {
+                    if content.to_ascii_lowercase().contains("private key") {
+                        errors.push(
+                            ".srx/allowed_signers must never contain a private key.".to_owned(),
+                        );
+                    }
+                    if !content.contains("ssh-ed25519 ") {
+                        errors.push(
+                            ".srx/allowed_signers missing required ssh-ed25519 entry.".to_owned(),
+                        );
+                    }
+                }
+            }
             _ => errors.push(format!("Missing or empty required config file '{rel}'.")),
         }
     }
