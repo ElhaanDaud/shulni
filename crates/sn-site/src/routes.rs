@@ -155,7 +155,10 @@ fn page_shell(
     } else {
         "0 B JS &middot; 0 B WASM"
     };
-    let og_image = format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg");
+    let og_image = match ctx.resolver.asset_versions.get("brand/social-banner.jpg") {
+        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
+        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
+    };
 
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\

@@ -88,6 +88,12 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         ),
         "index.html missing light emerald theme-color meta tag"
     );
+    assert!(
+        home_html.contains(
+            "<meta property=\"og:image\" content=\"https://shulni.sharbh.dev/assets/brand/social-banner.jpg?v="
+        ),
+        "index.html missing cache-busted og:image URL"
+    );
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
     for url in ["https://sharbh.dev/", "https://prangri.sharbh.dev/"] {
         assert!(home_html.contains(url), "index.html missing {url}");
