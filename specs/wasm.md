@@ -37,6 +37,10 @@ Finalize exact numeric defaults during `v0.3.0` profiling on real `pn-web` and B
 ## 3. Differential Equivalence Gate (`G10`)
 
 * `crates/srx-sn/tests/wasm_g10.rs` runs `10,000` differential programs across `Backend Tier 1` (ISO C11) and `Backend Tier 2` (`wasm32` in V8).
-* Return values are bit-identical (`0` disagreements) with deterministic traps aligned with `crates/sn-base/src/math.rs`: `TrapKind::AddOverflow`, `TrapKind::SubUnderflow`, `TrapKind::MulOverflow`, `TrapKind::DivByZero`, `TrapKind::DivOverflow`, `TrapKind::ShiftRange` (`>= 64`), and `TrapKind::Bounds`.
+* Return values are bit-identical (`0` disagreements) with deterministic traps aligned with `crates/sn-base/src/math.rs`: `TrapKind::AddOverflow`, `TrapKind::SubUnderflow`, `TrapKind::MulOverflow`, `TrapKind::DivByZero`, `TrapKind::DivOverflow`, `TrapKind::ShiftRange` (width-accurate per operand), and `TrapKind::Bounds`.
+* Shared `u8` `SnFaultKind` codes (`1..=11`, `crates/srx-sn/src/fault.rs`) map `1..=7` onto those seven `TrapKind` variants.
+* Codes `8..=11` represent `RequiresFailed`, `EnsuresFailed`, `InvalidState`, and `TryUnwrap`.
+* `requires ... else <err>` guards run at entry in source order under both `--contracts=erase` and `--contracts=trap`.
+* A failing `requires ... else <err>` guard returns `<err>` directly and skips `ensures` evaluation.
 * `crates/srx-sn/tests/wasm_blood_wit.rs` validates `HostPreset` memory caps and host-mediated `WIT` isolation between Shulni and untrusted Blood-model guests.
 * Test `anomalyco/blood` interoperability via host-mediated `WIT` fixtures only.

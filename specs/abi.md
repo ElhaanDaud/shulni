@@ -17,6 +17,15 @@ This document specifies the C-ABI contract connecting Shulni (`srx-sn`), `Prangr
 * Wrap Rust entry points in `std::panic::catch_unwind` so panics convert to typed error codes instead of unwinding across C-ABI.
 * Additive-only `N-1` schema decoding across `SQLite`, `.srxcap`, `ui-state.v1.json`, `loro`, and `srx-proto`.
 
+### Seam Guards and Trap Sinks
+
+* Functions exported across `abi/*.h` can declare `requires ... else <err>` guards on non-`Unit` return types.
+* Guards run in source order at entry, stay active under `--contracts=erase`, and skip `ensures` on fallback return.
+* `SRX_ABI_VERSION 1u` stays unchanged (`G16`).
+* Default `--trap-sink=inline` emits no external trap symbol.
+* Opt-in `--trap-sink=platform` calls `extern void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);`.
+* Low byte of `fault_kind_word` holds `SnFaultKind` (`1..=11`); upper `24` bits hold `mod_tag_24` and `fn_tag_24`.
+
 ## 2. Coarse-Grained `FoundationBridge` Rules
 
 External Rust `Foundation` crates stay behind handle-batched seams to prevent per-byte FFI overhead:

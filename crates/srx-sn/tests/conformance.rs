@@ -615,6 +615,32 @@ fn v_sn_03_ten_thousand_loc_check_runs_without_smt() -> Result<(), String> {
         best_ms <= budget_ms,
         "V-SN-03 10k LOC check best of 3 took {best_ms} ms (budget {budget_ms} ms)"
     );
+
+    // Phase E extension: 10,000 lines of @no_trap + requires ... else <err> functions.
+    let mut nt_src = String::with_capacity(280_000);
+    for i in 0..2_000usize {
+        nt_src.push_str(&format!(
+            "@no_trap\nfn nt{i}(x: U32) -> U32 ! {{}} requires x > 0 else 1 {{\n    let y: U32 = x + 1\n    y\n}}\n"
+        ));
+    }
+    assert_eq!(nt_src.lines().count(), 10_000);
+    let nt_warm = check_source("bench10k_notrap.sn", &nt_src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(nt_warm.no_trap_fns, 2_000);
+    assert_eq!(nt_warm.requires_guard_fns, 2_000);
+    let mut nt_best_ms = u128::MAX;
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let module = check_source("bench10k_notrap.sn", &nt_src).map_err(|e| format!("{e:?}"))?;
+        let elapsed_ms = start.elapsed().as_millis();
+        assert_eq!(module.functions.len(), 2_000);
+        assert_eq!(module.no_trap_fns, 2_000);
+        assert_eq!(module.requires_guard_fns, 2_000);
+        nt_best_ms = nt_best_ms.min(elapsed_ms);
+    }
+    assert!(
+        nt_best_ms <= budget_ms,
+        "V-SN-03 10k LOC @no_trap check best of 3 took {nt_best_ms} ms (budget {budget_ms} ms)"
+    );
     Ok(())
 }
 
@@ -8490,5 +8516,115 @@ fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
     );
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_e_remaining_seam_contract_regressions() -> Result<(), String> {
+    use srx_sn::c11::{check_pkg_module_tag_collisions, compute_tag_24};
+    use srx_sn::guide::{MAX_STDLIB_INDEX_TOKENS, render_stdlib_index, validate_stdlib_index};
+    use srx_sn::pkg::LoadedModule;
+
+    // 1. @allow_secret extern fn regression + impl @no_trap + parenthesized struct fallback.
+    let reg_src = "\
+@allow_secret
+extern fn sink_secret(k: Secret<Bytes>) -> U32 ! {}
+
+pub struct Pair {
+    a: U64,
+    b: U64,
+}
+
+pub interface Maker {
+    fn make(x: U64) -> Pair ! {}
+}
+
+impl Maker for Pair {
+    @no_trap
+    fn make(x: U64) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 1 }) {
+        Pair { a: x, b: x + 1 }
+    }
+}
+";
+    let reg_mod = check_source("pe_reg.sn", reg_src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(reg_mod.externs.len(), 1);
+    assert!(reg_mod.externs[0].attrs.is_allow_secret);
+    assert_eq!(reg_mod.no_trap_fns, 1);
+    assert_eq!(reg_mod.requires_guard_fns, 1);
+
+    // 2. Masked unsigned local binding passes @no_trap; I8 narrow and U16 wide fail.
+    let mask_ok = "\
+@no_trap
+pub fn get_u8_masked(buf: [U8; 256], u: U64) -> U8 ! {} {
+    let idx: U8 = u & 255
+    buf[idx]
+}
+";
+    assert!(check_source("pe_mask_ok.sn", mask_ok).is_ok());
+
+    let mask_i8_bad = "\
+@no_trap
+pub fn get_i8_masked(buf: [U8; 256], u: U64) -> U8 ! {} {
+    let idx: I8 = u & 255
+    buf[idx]
+}
+";
+    assert!(check_source("pe_mask_i8.sn", mask_i8_bad).is_err());
+
+    let mask_wide_bad = "\
+@no_trap
+pub fn get_u16_wide(buf: [U8; 256], u: U64) -> U8 ! {} {
+    let idx: U16 = u & 300
+    buf[idx]
+}
+";
+    assert!(check_source("pe_mask_wide.sn", mask_wide_bad).is_err());
+
+    // 3. Namespace tag determinism, non-zero invariant, and distinct-module check.
+    let t_alpha = compute_tag_24("pkg::alpha");
+    let t_beta = compute_tag_24("pkg::beta");
+    assert_ne!(t_alpha, 0);
+    assert_ne!(t_beta, 0);
+    assert_eq!(t_alpha, compute_tag_24("pkg::alpha"));
+    assert_ne!(t_alpha, t_beta);
+
+    let dummy_ast = srx_sn::frontend::parse_module("dummy.sn", "pub fn f() -> U64 ! {} { 0 }\n")
+        .map_err(|e| format!("{e:?}"))?;
+    let mk_mod = |name: &str| LoadedModule {
+        module_path: name.to_owned(),
+        file_path: PathBuf::from(format!("{name}.sn")),
+        rel_path: format!("{name}.sn"),
+        source_hash: String::new(),
+        ast: dummy_ast.clone(),
+        raw_source: String::new(),
+        imports: Vec::new(),
+    };
+    assert!(check_pkg_module_tag_collisions(&[mk_mod("alpha"), mk_mod("beta")]).is_ok());
+
+    // 4. Verify protected ledgers: TrapKind (7 variants) and G15 stdlib index budget.
+    let math_rs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sn-base/src/math.rs");
+    let math_src = fs::read_to_string(&math_rs).map_err(|e| e.to_string())?;
+    let enum_start = math_src
+        .find("pub enum TrapKind {")
+        .ok_or_else(|| "missing TrapKind enum in sn-base/src/math.rs".to_owned())?;
+    let enum_body = &math_src[enum_start..];
+    let enum_end = enum_body
+        .find('}')
+        .ok_or_else(|| "unterminated TrapKind enum".to_owned())?;
+    let variants: Vec<&str> = enum_body[..enum_end]
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .collect();
+    assert_eq!(
+        variants.len(),
+        7,
+        "expected 7 TrapKind variants, got: {variants:?}"
+    );
+
+    let stdlib_idx = render_stdlib_index();
+    let tokens = validate_stdlib_index(&stdlib_idx, MAX_STDLIB_INDEX_TOKENS)?;
+    assert!(tokens <= MAX_STDLIB_INDEX_TOKENS);
     Ok(())
 }

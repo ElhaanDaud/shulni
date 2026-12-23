@@ -27,7 +27,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [rfc-blood-matrix.md](./rfc-blood-matrix.md) | Draft | Pre-freeze Shulni vs. `anomalyco/blood` divergence matrix, Stage 0 repairs, `G0`/`G2` protocols, and `v0.3.0` `wasm32` boundaries. |
 | [rfc-contracts-verify.md](./rfc-contracts-verify.md) | Implemented | Opt-in `requires`/`ensures` `Check Tier 0` hardening, `edit-CAS --lock-contracts`, and stateless `cargo xtask sn-diff`. |
 | [rfc-verify-lane-v1.md](./rfc-verify-lane-v1.md) | Implemented | Isolated pure-Rust `Verify Lane V1` interval and difference-bound prover (`crates/sn-verify`). |
-| [rfc-seam-contracts.md](./rfc-seam-contracts.md) | Draft | Additive `v0.3.0` `requires ... else` C-ABI guards, `O(AST)` `@no_trap` lint, and multi-TU `sn_platform_trap` telemetry. |
+| [rfc-seam-contracts.md](./rfc-seam-contracts.md) | Implemented | Additive `v0.3.0` `requires ... else` C-ABI guards, `O(AST)` `@no_trap` lint, and multi-TU `sn_platform_trap` telemetry. |
 
 ## Related Directories
 
@@ -38,4 +38,4 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 * [research/README.md](../research/README.md) — Verified `T1`–`T5` academic literature catalog.
 * [brand/DESIGN.md](../brand/DESIGN.md) — Dual-Register Brand Grammar and typography rules.
 * [specs/README.md](../specs/README.md) — Normative compiler, memory, ABI, and WASI specs.
-* [adr/README.md](../adr/README.md) — Accepted Architecture Decision Records (`ADR-0001` to `0005`).
+* [adr/README.md](../adr/README.md) — Accepted Architecture Decision Records (`ADR-0001` to `ADR-0007`).

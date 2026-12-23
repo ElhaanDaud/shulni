@@ -64,11 +64,15 @@ struct_decl   := "pub"? "struct" IDENT type_params? "{" (IDENT ":" type ("," IDE
 enum_decl     := "pub"? "enum" IDENT type_params? "{" (IDENT ("(" type ")")? ("," ...)* ","?)? "}"
 interface_decl := "pub"? "interface" IDENT "{" ("fn" IDENT "(" params? ")" ("->" type)? effect_row? ";"?)* "}"
 impl_decl     := "impl" path_ident "for" type "{" fn_decl* "}"
-extern_decl   := "extern" "fn" IDENT "(" params? ")" ("->" type)? effect_row? ";"?
-fn_decl       := ("@" "crypto_leaf")? "pub"? "fn" IDENT type_params? "(" params? ")" ("->" type)? effect_row? contract* block
+extern_decl   := extern_attr* "extern" "fn" IDENT "(" params? ")" ("->" type)? effect_row? ";"?
+extern_attr   := "@" ("allow_secret" | "trusted_extern")
+fn_decl       := fn_attr* "pub"? "fn" IDENT type_params? "(" params? ")" ("->" type)? effect_row? contract* block
+fn_attr       := "@" ("crypto_leaf" | "no_trap")
 effect_row    := "!" "{" (EFFECT ("," EFFECT)* ","?)? "}"
-contract      := ("requires" | "ensures") contract_expr
+contract      := "requires" contract_expr ("else" contract_fallback_expr)?
+               | "ensures" contract_expr
 contract_expr := pure scalar, bool, comparison, field, and fixed-index expr (no calls, loops, if, match, borrow, ?, or float)
+contract_fallback_expr := pure error-return expr; parenthesize if, match, loop, or struct literals
 type          := "&" "mut"? type | "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
 block         := "{" stmt* "}"
 stmt          := "let" IDENT (":" type)? "=" expr ";"?
@@ -99,6 +103,7 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 * **Canonical formatter rules:**
   * Indent blocks with 4 ASCII spaces. Use LF line endings and one trailing newline.
   * Sort effect identifiers alphabetically inside `! { ... }`.
+  * Sort repeatable `@ident` attributes alphabetically before `pub`, `extern`, or `fn`.
   * Sort `extern` declarations after `pub` declarations and before private functions.
   * Emit deterministic UTF-8 token hashes with `SHA-256` (zero external crates in Wave 0; `BLAKE3` may replace it behind a feature flag after Wave 1).
 
@@ -110,8 +115,8 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 
 | IR Type | Fields / Contract |
 | :--- | :--- |
-| `ModuleIr` | `module_path`, `source_hash`, `types`, `externs`, `functions`, `dep_edges` |
-| `FnIr` | `id`, `name`, `visibility`, `params`, `ret_ty`, `declared_effects`, `inferred_effects`, `blocks`, `frame_layout`, `body_hash`, `sig_hash` |
+| `ModuleIr` | `module_path`, `source_hash`, `extern_attrs_hash`, `types`, `externs`, `functions`, `dep_edges`, `no_trap_fns`, `requires_guard_fns`, `trap_sites_checked` |
+| `FnIr` | `id`, `name`, `origin_module`, `attrs`, `visibility`, `params`, `ret_ty`, `declared_effects`, `inferred_effects`, `contracts`, `blocks`, `frame_layout`, `body_hash`, `sig_hash` |
 | `BlockId` / `ValueId` | Typed `u32` indices (never raw pointers) |
 | `Ty` | Nominal scalar, struct, enum, array, slice-offset, `Result`, `Option`, or affine `Secret(KeyKind)` |
 | `EffectSet` | Sorted `u16` bitset matching the 8 declared Wave 0 effect identifiers |
@@ -127,6 +132,8 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 * **`SN-IR-03` (Suspension Safety — `G12`):** Reject mutable borrows or lock guards held across any `CallEffect` or `Yield` terminator. Lower uninterruptible C calls only behind `BlockFfi`.
 * **`SN-IR-04` (Typed-Secret Opacity — `SN-INV-01`, `G17.6`):** Treat `Secret<T>` as an affine `u64` `(index, generation)` handle. Reject `Clone`, `Display`, `Debug`, `Serialize`, indexing, slicing, `Eq -> Bool`, untagged `extern` escapes, and plaintext storage inside `FrameLayout`.
 * **`SN-IR-05` (Bounded Incremental Check — `G1`):** Group same-module call graphs into Tarjan strongly connected components (SCCs). Memoize per-SCC `(sig_hash, inferred_effect_hash, inferred_frame_bytes)` so warm `Tier 0` checks stay at `p99 <= 100 ms` on `10k LOC` modules with zero SMT solver.
+* **Linear `O(AST)` `@no_trap` Lint:** Reject trapping division, remainder, unmasked shifts, unchecked indexing, `?` mismatches, and non-`@no_trap` callees in `@no_trap` functions. Require `else <err>` on `@no_trap` `requires` clauses. Require `@trusted_extern` on `extern fn` callees inside `@no_trap` functions. Allow modular `+`, `-`, `*`, masked shifts, unsigned mask/modulo local bindings, and `sn_base::math::trap_*` helpers.
+* **Canonical Fault Discriminants (`crates/srx-sn/src/fault.rs`):** Define `u8` `SnFaultKind` (`1..=11`). Map `1..=7` to `sn_base::math::TrapKind` (`AddOverflow`..`Bounds`). Use `8..=11` for `RequiresFailed`, `EnsuresFailed`, `InvalidState`, and `TryUnwrap`.
 
 ---
 
@@ -146,6 +153,9 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
   * Emit fixed-width `<stdint.h>` POD structs only (no Rust layout assumptions).
   * Emit C11 `_Static_assert(sizeof(...))` and `_Static_assert(offsetof(...))` checks matched by Rust `size_of` and `offset_of!` tests.
   * Emit deterministic source maps `(file, line, col, fn_path, body_hash)` for trap demangling in `srx doctor` and `.srxcap`.
+* **Executable `requires ... else <err>` Guards:** Emit `requires ... else <err>` checks at function entry in source order. Run them even under `--contracts=erase`. Skip `ensures` on fallback return. Run them before yielding `Frame_<fn>` dispatch.
+* **Zero-Trap-Site Helper Omission:** Emit `sn_trap`, `sn_platform_trap`, `<stdlib.h>`, and `<string.h>` only when a translation unit needs them.
+* **Opt-In Multi-TU Platform Trap Sink (`G7`):** Default to `--trap-sink=inline` on host and `--trap-sink=platform` on `--profile rp2350`. Pack `(mod_tag_24 << 8) | fault_kind` and `(fn_tag_24 << 8) | local_idx` (`48`-bit namespace, max `255` sites per function in platform mode). Reject overflow with `C11_TRAP_SITE_LIMIT`. Emit `sn_trap_runtime.c` with `--emit-trap-shim`. Write `.map.yaml` `schema_version: 2` with per-site entries. Ship the freestanding `RP2350` `.noinit` shim in `crates/srx-sn/probes/rp2350/sn_trap_rp2350.c`.
 
 ---
 
@@ -162,24 +172,27 @@ Canonical plain-text `.sn` files in Git stay authoritative. Regenerable lease si
 * **Sidecar schema (`target/sn-cache/leases/<epoch>_<path_hash16>.yaml`):**
 
 ```yaml
-schema_version: 2
+schema_version: 3
 hash_alg: "sha256"
 prompt_epoch: 7
 file_path: "src/ui.sn"
 file_hash: "hex64_sha256"
+extern_attrs_hash: "hex64_sha256"
 functions:
   - handle: "@fn:3"
     name: "render_bar"
     span: { start_line: 38, end_line: 52, start_byte: 840, end_byte: 1210 }
     body_hash: "hex64"
     sig_hash: "hex64"
+    contract_hash: "hex64"
     dep_env_hash: "hex64"
     inferred_effect_hash: "hex64"
     inferred_frame_bytes: 128
 ```
 
 * **Comment-edit semantics:** Span-free canonical AST serialization preserves `body_hash` across comment or whitespace edits. Those edits still change `file_hash` and invalidate active leases.
-* **Atomicity, locking, and cap:** Serialize `apply_batch_patch` with `std::fs::File::lock()` on `<cache_dir>/.lock`. Merge same-file splices in descending byte order and reject overlapping spans. Write sibling temp files and commit with atomic `rename`. Enforce a recursive `<= 50 MiB` cap (`ir/` evicted before `leases/`). Fail closed with exit code `2` on missing, evicted, or `schema_version != 2` leases.
+* **Atomicity, locking, and cap:** Serialize `apply_batch_patch` with `std::fs::File::lock()` on `<cache_dir>/.lock`. Merge same-file splices in descending byte order and reject overlapping spans. Write sibling temp files and commit with atomic `rename`. Enforce a recursive `<= 50 MiB` cap (`ir/` evicted before `leases/`). Fail closed with exit code `2` on missing, evicted, or `schema_version != 3` leases.
+* **Contract and extern locking (`--lock-contracts`):** Verify `extern_attrs_hash`, `contract_hash`, `inferred_effect_hash`, and `sig_hash` in memory under file lock. On drift, exit `2`, write `K-INV-12`-redacted `cas::format_diagnostic_jsonl` lines (`"h"`, `contract_change` or `capability_change`) to `stdout`, and write summary text to `stderr`.
 * **Epoch-scoped lease check:** The harness maps `(prompt_epoch, "@fn:k")` to the full 5-tuple `(prompt_epoch, "@fn:k", expect_body_hash, expect_sig_hash, file_hash)`. Any mismatch fails closed with exit code `2` and emits a refreshed handle.
 * **Atomic `K <= 4` batch rule:** Signature, effect, or frame changes require a signature-only planning slice (`K <= 4` functions). Apply all body edits atomically; roll back all files if any edit fails. Reject batches with `K > 4` and ask for a split refactor.
 
@@ -204,15 +217,15 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | :--- | :--- |
 | `srx-sn fmt [--check] <path...>` | Formats `.sn` files canonically. `--check` exits `1` on diff without writes. |
 | `srx-sn check [--json] [--profile host\|rp2350] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics with `@fn:k` handles. |
-| `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and `<crate>.h` into `--abi-dir`. Defaults to `--contracts=erase`; `--contracts=trap` rejects `rp2350`. |
+| `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] [--trap-sink inline\|platform] [--emit-trap-shim] <path...>` | Emits ephemeral `.c`/`.map.yaml` v2 into `--out-dir` and `<crate>.h` into `--abi-dir`. Defaults to `--contracts=erase`; `--trap-sink` defaults to `platform` on `rp2350`. |
 | `srx-sn emit-wasm --out-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] [--preset sbc-tight\|desktop-cli] <path...>` | Emits linear-memory `wasm32` `.wasm`, `WASI 0.3` `.wit`, and `.wasm.map.yaml` into `--out-dir` (`Backend Tier 2`). |
 | `srx-sn pkg-check [--json] [--locked] [--profile host\|rp2350] <sn.toml>` | Loads package graph, checks visibility and cycles, and validates IR under target profile. |
 | `srx-sn pkg-lock [--check] <sn.toml>` | Writes or verifies deterministic `SHA-256` `sn.lock`. |
-| `srx-sn pkg-emit-c11 [--locked] [--profile host\|rp2350] --out-dir <dir> --abi-dir <dir> <sn.toml>` | Checks package and emits strict ISO C11 plus `ModuleSeam` header. |
+| `srx-sn pkg-emit-c11 [--locked] [--profile host\|rp2350] [--trap-sink inline\|platform] [--emit-trap-shim] --out-dir <dir> --abi-dir <dir> <sn.toml>` | Checks package, rejects `mod_tag_24` collisions, and emits strict ISO C11 plus `ModuleSeam` header. |
 | `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] [--profile host\|rp2350] [--contracts erase\|trap] [--preset sbc-tight\|desktop-cli] <sn.toml>` | Checks a package (with optional `sn.lock` verification) and emits `Backend Tier 2` `.wasm`/`.wit` artifacts. |
-| `srx-sn cas-index [--profile host\|rp2350] --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v2 lease sidecars under `--cache-dir/leases/`. |
+| `srx-sn cas-index [--profile host\|rp2350] --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v3 lease sidecars under `--cache-dir/leases/`. |
 | `srx-sn cas-patch --cache-dir <dir> --epoch <n> (--handle <@fn:k> --patch-file <path> \| --batch-manifest <json>) [--lock-contracts] [--emit-candidate <path>] [--json]` | Verifies lease and optional contract lock before atomic `K <= 4` swap under file lock. `--emit-candidate` writes merged output without target edits. |
-| `srx-sn map-trap --map <path> <--symbol <sym> \| --line <n>>` | Maps a C11 trap symbol or line to canonical `.sn` coordinates and scrubs secrets. |
+| `srx-sn map-trap (--map <path> <--symbol <sym> \| --line <n>> \| --map-dir <dir> --fault <hex> --site <hex>)` | Maps a C11 trap symbol, line, or fault/site pair to `.sn` coordinates and scrubs secrets. |
 | `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
 | `srx-sn guide <topic>` | Prints a pull-only YAML guide card (`<= 400` tokens) with a runnable example; exits `3` with fuzzy hint on unknown topic. |
 | `srx-sn grammar-ebnf` | Prints the `llguidance` Lark EBNF grammar with zero forbidden keywords (`G2`). |
