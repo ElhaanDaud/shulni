@@ -53,6 +53,11 @@ fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String>
         "trap_rem_u64",
         "arena_alloc_zeroed",
         "slab_acquire",
+        "check_slot_gen",
+        "slab_state_of",
+        "slab_begin_drain",
+        "slab_complete_drain",
+        "slab_release_live",
     ] {
         let fn_rep = report
             .find_fn(name)
@@ -314,6 +319,92 @@ fn cli_binary_check_and_pkg_check_jsonl_roundtrip() -> Result<(), String> {
     assert!(
         bad_stdout.contains("\"verdict\":\"refuted\""),
         "got: {bad_stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn seam_requires_else_early_return_proves_body_skips_ensures_and_refutes_bad_fallback()
+-> Result<(), String> {
+    let src = "\
+pub fn safe_div(a: U64, b: U64) -> Option<U64> ! {} requires b != 0 else None {
+    Some(a / b)
+}
+
+pub fn guard_skips_ensures(x: U32) -> U32 ! {} requires x > 0 else 0 ensures result >= 1 {
+    x
+}
+
+pub fn bad_fallback_bounds(a: [U64; 4], i: U64) -> U64 ! {} requires i < 4 else a[i] {
+    a[i]
+}
+";
+    let report = verify_source("seam_guards.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    let sd = report.find_fn("safe_div").ok_or("missing safe_div")?;
+    assert_eq!(sd.verdict, VerifyVerdict::Proved, "got {sd:#?}");
+    assert!(sd.proved > 0, "expected proved division in {sd:#?}");
+
+    let gse = report
+        .find_fn("guard_skips_ensures")
+        .ok_or("missing guard_skips_ensures")?;
+    assert_eq!(gse.verdict, VerifyVerdict::Proved, "got {gse:#?}");
+
+    let bfb = report
+        .find_fn("bad_fallback_bounds")
+        .ok_or("missing bad_fallback_bounds")?;
+    assert_eq!(bfb.verdict, VerifyVerdict::Refuted, "got {bfb:#?}");
+    assert!(
+        bfb.cex.contains("index=4"),
+        "expected index=4 in {}",
+        bfb.cex
+    );
+    Ok(())
+}
+
+#[test]
+fn interprocedural_ensures_and_ok_return_summaries() -> Result<(), String> {
+    let src = "\
+fn clamp_idx(i: U32) -> U32 ! {} ensures result < 4 {
+    if i >= 4 {
+        return 3
+    }
+    i
+}
+
+pub fn read_clamped(a: [U64; 4], i: U32) -> U64 ! {} {
+    let k = clamp_idx(i)
+    a[k]
+}
+
+fn guarded_helper(x: U32) -> U32 ! {} requires x < 4 ensures result < 4 {
+    x
+}
+
+pub fn call_guarded_unproved(a: [U64; 4], i: U32) -> U64 ! {} {
+    let k = guarded_helper(i)
+    a[k]
+}
+";
+    let report = verify_source("interproc.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in ["clamp_idx", "read_clamped"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(rep.verdict, VerifyVerdict::Proved, "got {rep:#?}");
+        assert!(rep.proved > 0, "expected proved obligations in {rep:#?}");
+    }
+
+    let cgu = report
+        .find_fn("call_guarded_unproved")
+        .ok_or("missing call_guarded_unproved")?;
+    assert_eq!(
+        cgu.verdict,
+        VerifyVerdict::Unknown,
+        "must not trust callee ensures without proving plain requires; got {cgu:#?}"
     );
     Ok(())
 }

@@ -591,7 +591,8 @@ fn check_requires(
         steps: 0,
     };
     for ct in &func.contracts {
-        if ct.kind == ContractKind::Requires {
+        // Only plain `requires` (without `else <err>`) filter inputs.
+        if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
             match interp.eval_expr(&ct.expr) {
                 Ok(v) if v.as_bool() == Some(true) => {}
                 _ => return false,
@@ -660,6 +661,49 @@ fn run_one_input(
         steps: 0,
     };
     let inputs_str = format_inputs(func, input_env);
+    // Execute executable `requires ... else <err>` guards before the body.
+    for ct in &func.contracts {
+        if ct.kind != ContractKind::Requires {
+            continue;
+        }
+        let Some(fb) = &ct.fallback else {
+            continue;
+        };
+        match interp.eval_expr(&ct.expr) {
+            Ok(v) if v.as_bool() == Some(true) => {}
+            Ok(_) => match interp.eval_expr(fb) {
+                Ok(_) => return None,
+                Err(Flow::Fault(kind, line, col, detail)) => {
+                    let mut cex = format!("{kind} ({detail}) at {inputs_str}");
+                    cex = scrub_secret_text(&cex);
+                    if cex.len() > MAX_CEX_LEN {
+                        cex.truncate(MAX_CEX_LEN);
+                    }
+                    return Some(FalsificationHit {
+                        kind,
+                        line,
+                        col,
+                        cex,
+                    });
+                }
+                Err(_) => return None,
+            },
+            Err(Flow::Fault(kind, line, col, detail)) => {
+                let mut cex = format!("{kind} ({detail}) at {inputs_str}");
+                cex = scrub_secret_text(&cex);
+                if cex.len() > MAX_CEX_LEN {
+                    cex.truncate(MAX_CEX_LEN);
+                }
+                return Some(FalsificationHit {
+                    kind,
+                    line,
+                    col,
+                    cex,
+                });
+            }
+            Err(_) => return None,
+        }
+    }
     let ret = match interp.eval_block_val(&func.body) {
         Ok(v) => {
             if func.ret_ty == IrTy::Unit {
@@ -725,6 +769,9 @@ pub fn try_falsify(
     }
     for ct in &func.contracts {
         collect_expr_ints(&ct.expr, &mut extra_ints);
+        if let Some(fb) = &ct.fallback {
+            collect_expr_ints(fb, &mut extra_ints);
+        }
     }
 
     // 1. Deterministic boundary vectors for small scalar signatures.

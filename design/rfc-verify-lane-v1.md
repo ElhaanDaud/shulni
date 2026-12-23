@@ -48,6 +48,9 @@ flowchart LR
 
 The analyzer refines states along `if` branches, early `return` paths, and short-circuit `&&` or `||` expressions. Before `for` and `while` loops, it havocs every mutated variable so loop results remain sound.
 
+* **Seam guards (`requires ... else <err>`):** The analyzer checks guard and fallback obligations on the failing branch while skipping `` `ensures` ``, then refines the passing branch for the body.
+* **Interprocedural summaries:** For pure same-module callees, a non-recursive pass extracts proved `` `ensures` `` clauses and wraparound-checked `Ok(...)` or scalar return bounds, applied only when the caller proves every plain `requires`.
+
 ---
 
 ## Proof Obligations and Verdicts

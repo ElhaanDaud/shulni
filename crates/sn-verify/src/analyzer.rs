@@ -71,16 +71,34 @@ pub struct FnAnalysis {
     pub obligations: Vec<ObligationReport>,
 }
 
+#[derive(Clone, Debug, Default)]
+struct FnSummary {
+    direct_ret: Option<Interval>,
+    ok_ret: Option<Interval>,
+    proved_ensures: Vec<Expr>,
+    plain_requires: Vec<Expr>,
+    param_names: Vec<String>,
+}
+
 struct Analyzer<'a> {
     module: &'a ModuleIr,
     func: &'a FnIr,
     consts: BTreeMap<String, i128>,
     var_tys: BTreeMap<String, IrTy>,
     obligations: Vec<ObligationReport>,
+    summaries: &'a BTreeMap<String, FnSummary>,
+    direct_ret: Option<Interval>,
+    ok_ret: Option<Interval>,
+    direct_ret_seen: bool,
+    ok_ret_seen: bool,
 }
 
 impl<'a> Analyzer<'a> {
-    fn new(module: &'a ModuleIr, func: &'a FnIr) -> Self {
+    fn new(
+        module: &'a ModuleIr,
+        func: &'a FnIr,
+        summaries: &'a BTreeMap<String, FnSummary>,
+    ) -> Self {
         let mut consts = BTreeMap::new();
         for c in &module.consts {
             if let Some(v) = eval_const_i128(&c.value, &consts) {
@@ -93,6 +111,11 @@ impl<'a> Analyzer<'a> {
             consts,
             var_tys: BTreeMap::new(),
             obligations: Vec::new(),
+            summaries,
+            direct_ret: None,
+            ok_ret: None,
+            direct_ret_seen: false,
+            ok_ret_seen: false,
         }
     }
 
@@ -102,11 +125,143 @@ impl<'a> Analyzer<'a> {
             self.bind_ty_in_env(&mut env, pname, pty);
         }
         for ct in &self.func.contracts {
-            if ct.kind == ContractKind::Requires {
+            // Only plain `requires` (without `else <err>`) are assumed entry preconditions.
+            if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
                 env.refine_cond(&ct.expr, true, &self.consts);
             }
         }
         env
+    }
+
+    fn eval_requires_else_guards(&mut self, mut env: RelEnv) -> RelEnv {
+        for ct in &self.func.contracts {
+            if ct.kind != ContractKind::Requires {
+                continue;
+            }
+            let Some(fb) = &ct.fallback else {
+                continue;
+            };
+            if env.unreachable {
+                break;
+            }
+            let _ = self.eval_expr(&env, &ct.expr);
+            let mut fail_env = env.clone();
+            fail_env.refine_cond(&ct.expr, false, &self.consts);
+            if !fail_env.unreachable {
+                let _ = self.eval_expr(&fail_env, fb);
+                // Per rfc-seam-contracts.md: `ensures` skips on guard failure.
+                self.record_return_val(&fail_env, fb);
+            }
+            env.refine_cond(&ct.expr, true, &self.consts);
+        }
+        env
+    }
+
+    fn lookup_summary(&self, callee: &str) -> Option<&'a FnSummary> {
+        if let Some(s) = self.summaries.get(callee) {
+            return Some(s);
+        }
+        let mut matched: Option<&'a FnSummary> = None;
+        for (name, s) in self.summaries {
+            if name.ends_with(&format!("_{callee}")) || name.ends_with(&format!("::{callee}")) {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(s);
+            }
+        }
+        matched
+    }
+
+    fn callee_requires_proved(
+        &self,
+        env: &RelEnv,
+        summary: &FnSummary,
+        args: &[Expr],
+    ) -> Option<BTreeMap<String, Expr>> {
+        if summary.param_names.len() != args.len() {
+            return None;
+        }
+        let mut pmap = BTreeMap::new();
+        for (pname, arg) in summary.param_names.iter().zip(args.iter()) {
+            pmap.insert(pname.clone(), arg.clone());
+        }
+        for req in &summary.plain_requires {
+            let sub = subst_expr(req, &pmap, None)?;
+            if !env.proves_cond(&sub, &self.consts) {
+                return None;
+            }
+        }
+        Some(pmap)
+    }
+
+    fn apply_callee_ensures(&self, env: &mut RelEnv, bound_name: &str, value: &Expr) {
+        let call = match value {
+            Expr::Try(inner, _) => inner.as_ref(),
+            other => other,
+        };
+        let Expr::Call {
+            callee, args, span, ..
+        } = call
+        else {
+            return;
+        };
+        let Some(summary) = self.lookup_summary(callee) else {
+            return;
+        };
+        if summary.proved_ensures.is_empty() {
+            return;
+        }
+        let Some(pmap) = self.callee_requires_proved(env, summary, args) else {
+            return;
+        };
+        let res_ident = Expr::Ident(bound_name.to_owned(), *span);
+        for ens in &summary.proved_ensures {
+            if let Some(sub) = subst_expr(ens, &pmap, Some(&res_ident)) {
+                env.refine_cond(&sub, true, &self.consts);
+            }
+        }
+    }
+
+    fn record_return_val(&mut self, env: &RelEnv, ret_expr: &Expr) {
+        if env.unreachable {
+            return;
+        }
+        match &self.func.ret_ty {
+            IrTy::Result(ok_ty, _) => {
+                if let Expr::Call { callee, args, .. } = ret_expr
+                    && (callee == "Ok" || callee.ends_with("::Ok"))
+                    && args.len() == 1
+                {
+                    let (iv, _) = env.eval_interval(&args[0], &self.consts);
+                    let widened = widen_if_wraps(iv, ok_ty);
+                    self.ok_ret = Some(match (self.ok_ret, widened) {
+                        (None, w) => return self.set_ok_ret(w),
+                        (Some(prev), Some(w)) => prev.join(w),
+                        (Some(prev), None) => prev,
+                    });
+                    self.ok_ret_seen = true;
+                }
+            }
+            scalar_ty if Interval::from_ir_ty(scalar_ty).is_some() => {
+                let (iv, _) = env.eval_interval(ret_expr, &self.consts);
+                if let Some(w) = widen_if_wraps(iv, scalar_ty) {
+                    self.direct_ret = Some(match self.direct_ret {
+                        None => w,
+                        Some(prev) => prev.join(w),
+                    });
+                } else {
+                    self.direct_ret = Some(Interval::top());
+                }
+                self.direct_ret_seen = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn set_ok_ret(&mut self, widened: Option<Interval>) {
+        self.ok_ret = widened;
+        self.ok_ret_seen = true;
     }
 
     fn bind_ty_in_env(&mut self, env: &mut RelEnv, path: &str, ty: &IrTy) {
@@ -315,6 +470,7 @@ impl<'a> Analyzer<'a> {
                         self.var_tys.insert(name.clone(), inferred);
                     }
                     env.set_var(name, iv, form);
+                    self.apply_callee_ensures(&mut env, name, value);
                 }
                 Stmt::Assign {
                     name,
@@ -381,6 +537,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::Return { value, .. } => {
                     if let Some(rv) = value {
                         let _ = self.eval_expr(&env, rv);
+                        self.record_return_val(&env, rv);
                     }
                     self.check_ensures_at_return(&env, value.as_ref());
                     always_exits = true;
@@ -472,6 +629,7 @@ impl<'a> Analyzer<'a> {
                     } else {
                         let _ = self.eval_expr(&env, expr);
                         if check_tail_return && is_last && self.func.ret_ty != IrTy::Unit {
+                            self.record_return_val(&env, expr);
                             self.check_ensures_at_return(&env, Some(expr));
                             always_exits = true;
                         }
@@ -531,20 +689,50 @@ impl<'a> Analyzer<'a> {
                 let _ = self.eval_expr(env, inner);
                 env.eval_interval(expr, &self.consts)
             }
-            Expr::Call { args, .. } => {
+            Expr::Call { callee, args, .. } => {
                 for a in args {
                     let _ = self.eval_expr(env, a);
                 }
+                if let Some(summary) = self.lookup_summary(callee)
+                    && self.callee_requires_proved(env, summary, args).is_some()
+                    && let Some(ret_iv) = summary.direct_ret
+                {
+                    return (ret_iv, None);
+                }
                 (Interval::top(), None)
             }
-            Expr::MethodCall { receiver, args, .. } => {
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
                 let _ = self.eval_expr(env, receiver);
                 for a in args {
                     let _ = self.eval_expr(env, a);
                 }
+                if matches!(method.as_str(), "index" | "generation")
+                    && self
+                        .resolve_ty(receiver)
+                        .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
+                {
+                    return (Interval::new(0, i128::from(u32::MAX)), None);
+                }
                 (Interval::top(), None)
             }
             Expr::Try(inner, _) => {
+                if let Expr::Call { callee, args, .. } = inner.as_ref() {
+                    for a in args {
+                        let _ = self.eval_expr(env, a);
+                    }
+                    if let Some(summary) = self.lookup_summary(callee)
+                        && self.callee_requires_proved(env, summary, args).is_some()
+                        && let Some(ok_iv) = summary.ok_ret
+                    {
+                        return (ok_iv, None);
+                    }
+                    return (Interval::top(), None);
+                }
                 let _ = self.eval_expr(env, inner);
                 (Interval::top(), None)
             }
@@ -662,16 +850,136 @@ fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     }
 }
 
-/// Analyzes one lowered function under `Verify Lane V1`.
-pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
-    if func.attrs.is_crypto_leaf
+fn widen_if_wraps(iv: Interval, scalar_ty: &IrTy) -> Option<Interval> {
+    let ty_iv = Interval::from_ir_ty(scalar_ty)?;
+    if iv.is_empty() || iv.lo < ty_iv.lo || iv.hi > ty_iv.hi {
+        Some(ty_iv)
+    } else {
+        Some(iv)
+    }
+}
+
+fn subst_expr(
+    expr: &Expr,
+    pmap: &BTreeMap<String, Expr>,
+    result_expr: Option<&Expr>,
+) -> Option<Expr> {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => Some(expr.clone()),
+        Expr::Ident(name, _) => {
+            if name == "result" {
+                return result_expr.cloned();
+            }
+            if let Some(rep) = pmap.get(name) {
+                Some(rep.clone())
+            } else {
+                Some(expr.clone())
+            }
+        }
+        Expr::Field { target, name, span } => Some(Expr::Field {
+            target: Box::new(subst_expr(target, pmap, result_expr)?),
+            name: name.clone(),
+            span: *span,
+        }),
+        Expr::Index {
+            target,
+            index,
+            span,
+        } => Some(Expr::Index {
+            target: Box::new(subst_expr(target, pmap, result_expr)?),
+            index: Box::new(subst_expr(index, pmap, result_expr)?),
+            span: *span,
+        }),
+        Expr::Bin { op, lhs, rhs, span } => Some(Expr::Bin {
+            op: *op,
+            lhs: Box::new(subst_expr(lhs, pmap, result_expr)?),
+            rhs: Box::new(subst_expr(rhs, pmap, result_expr)?),
+            span: *span,
+        }),
+        Expr::Unary {
+            op,
+            expr: inner,
+            span,
+        } => Some(Expr::Unary {
+            op: *op,
+            expr: Box::new(subst_expr(inner, pmap, result_expr)?),
+            span: *span,
+        }),
+        _ => None,
+    }
+}
+
+fn is_opaque_secret_fn(func: &FnIr) -> bool {
+    func.attrs.is_crypto_leaf
         || func.ret_is_secret
         || matches!(func.ret_ty, IrTy::SecretHandle)
         || func
             .params
             .iter()
             .any(|(_, ty, is_sec)| *is_sec || matches!(ty, IrTy::SecretHandle))
-    {
+}
+
+fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
+    let empty = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for func in &module.functions {
+        if is_opaque_secret_fn(func)
+            || !func.declared_effects.is_empty()
+            || !func.inferred_effects.is_empty()
+        {
+            continue;
+        }
+        let mut analyzer = Analyzer::new(module, func, &empty);
+        let init_env = analyzer.init_env();
+        let body_env = analyzer.eval_requires_else_guards(init_env);
+        let _ = analyzer.eval_stmts(&func.body, body_env, true);
+
+        let all_ensures_proved = analyzer
+            .obligations
+            .iter()
+            .filter(|o| o.kind == ObligationKind::Ensures)
+            .all(|o| o.status == ObligationStatus::Proved);
+        let proved_ensures = if all_ensures_proved {
+            func.contracts
+                .iter()
+                .filter(|c| c.kind == ContractKind::Ensures)
+                .map(|c| c.expr.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let plain_requires = func
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+            .map(|c| c.expr.clone())
+            .collect();
+        let param_names = func.params.iter().map(|(n, _, _)| n.clone()).collect();
+        out.insert(
+            func.name.clone(),
+            FnSummary {
+                direct_ret: if analyzer.direct_ret_seen {
+                    analyzer.direct_ret
+                } else {
+                    None
+                },
+                ok_ret: if analyzer.ok_ret_seen {
+                    analyzer.ok_ret
+                } else {
+                    None
+                },
+                proved_ensures,
+                plain_requires,
+                param_names,
+            },
+        );
+    }
+    out
+}
+
+/// Analyzes one lowered function under `Verify Lane V1`.
+pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
+    if is_opaque_secret_fn(func) {
         return FnAnalysis {
             verdict: VerifyVerdict::Unsupported,
             proved: 0,
@@ -682,9 +990,11 @@ pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
         };
     }
 
-    let mut analyzer = Analyzer::new(module, func);
+    let summaries = build_summaries(module);
+    let mut analyzer = Analyzer::new(module, func, &summaries);
     let init_env = analyzer.init_env();
-    let _ = analyzer.eval_stmts(&func.body, init_env, true);
+    let body_env = analyzer.eval_requires_else_guards(init_env);
+    let _ = analyzer.eval_stmts(&func.body, body_env, true);
 
     let mut cex = String::new();
     let has_unknown = analyzer
