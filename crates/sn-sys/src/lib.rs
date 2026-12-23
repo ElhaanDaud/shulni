@@ -6,6 +6,7 @@
 pub mod digest;
 pub mod entropy;
 pub mod reactor;
+pub mod sha3;
 pub mod spsc;
 
 pub use digest::{
@@ -20,5 +21,10 @@ pub use entropy::{
 pub use reactor::{
     BlockFfiPools, BlockPoolKind, CoreReactor, IdleWaitMode, PERIODIC_IDLE_TIMERS, ReactorError,
     SQPOLL_ENABLED,
+};
+pub use sha3::{
+    SHA3_256_DIGEST_BYTES, SHA3_256_RATE_BYTES, SHA3_512_DIGEST_BYTES, SHA3_512_RATE_BYTES,
+    SHAKE256_RATE_BYTES, Sha3_256, Sha3_512, Shake256, Shake256Reader, sha3_256_digest,
+    sha3_512_digest, shake256_xof, xwing_combine,
 };
 pub use spsc::{RingFull, SpscRing};

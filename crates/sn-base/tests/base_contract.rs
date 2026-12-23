@@ -8,10 +8,13 @@ use sn_base::{
     COMPSIG_VK_BYTES, CryptoError, CryptoSuite, DomainTag, FrameArena, KemDecapKey, KeyHandle,
     KeyMeta, LeaseError, LeaseState, MCU_CRYPTO_ARENA_MAX_BYTES, MLDSA65_MAX_CTX_BYTES,
     MLDSA65_SIG_BYTES, MLDSA65_VK_BYTES, MLKEM768_CT_BYTES, MLKEM768_EK_BYTES, MLKEM768_SS_BYTES,
-    OID_MLDSA65_ED25519_SHA512, PqcEngine, PqcSuiteMeta, SRX_ABI_VERSION, SRX_PQC_ABI_VERSION,
-    Secret, Seed32, SharedSecret, SignKey, SlabPool, SliceError, TargetProfile, TrapKind,
-    X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES, XCHACHA20_NONCE_BYTES,
-    XCHACHA20_TAG_BYTES, XWING_CT_BYTES, XWING_LABEL, XWING_PK_BYTES, encode_compsig_m_prime,
+    OID_MLDSA65_ED25519_SHA512, PQC_ENVELOPE_HEADER_BYTES, PQC_ENVELOPE_MAGIC,
+    PQC_ENVELOPE_VERSION_V1, PqcEngine, PqcEnvelopeHeader, PqcSuiteMeta, SRX_ABI_VERSION,
+    SRX_PQC_ABI_VERSION, Secret, Seed32, SharedSecret, SignKey, SlabPool, SliceError,
+    TargetProfile, TrapKind, X25519MLKEM768_CLIENT_SHARE_BYTES, X25519MLKEM768_SERVER_SHARE_BYTES,
+    XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_COMBINER_INPUT_BYTES, XWING_CT_BYTES,
+    XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES,
+    XWING_SS_X_BYTES, ct_eq_bytes, encode_compsig_m_prime, encode_xwing_combiner_input,
     suite_metadata, trap_add_i64, trap_add_u64, trap_div_i64, trap_div_u64, trap_mul_i64,
     trap_mul_u64, trap_rem_i64, trap_rem_u64, trap_sub_i64, trap_sub_u64, validate_compsig_oid,
     validate_sign_suite, validate_suite_for_profile, validate_x25519_mlkem768_shares,
@@ -449,5 +452,90 @@ fn pqc_suite_metadata_oid_label_and_m_prime_framing_match_adr_0010() -> Result<(
         encode_compsig_m_prime(ctx, &r, &ph, &mut short),
         Err(CryptoError::BufferTooSmall)
     );
+    Ok(())
+}
+
+#[test]
+fn xwing_framing_envelope_v1_header_and_ct_eq_bytes() -> Result<(), CryptoError> {
+    assert_eq!(size_of::<PqcEnvelopeHeader>(), PQC_ENVELOPE_HEADER_BYTES);
+    assert_eq!(size_of::<PqcEnvelopeHeader>(), 24);
+    assert_eq!(offset_of!(PqcEnvelopeHeader, key_id), 8);
+    assert_eq!(XWING_COMBINER_INPUT_BYTES, 134);
+
+    let ss_m = [0x11u8; XWING_SS_M_BYTES];
+    let ss_x = [0x22u8; XWING_SS_X_BYTES];
+    let ct_x = [0x33u8; XWING_CT_X_BYTES];
+    let pk_x = [0x44u8; XWING_PK_X_BYTES];
+    let mut xbuf = [0u8; XWING_COMBINER_INPUT_BYTES];
+    let xlen = encode_xwing_combiner_input(&ss_m, &ss_x, &ct_x, &pk_x, &mut xbuf)?;
+    assert_eq!(xlen, 134);
+    assert_eq!(&xbuf[0..32], &ss_m);
+    assert_eq!(&xbuf[32..64], &ss_x);
+    assert_eq!(&xbuf[64..96], &ct_x);
+    assert_eq!(&xbuf[96..128], &pk_x);
+    assert_eq!(&xbuf[128..134], &XWING_LABEL);
+    assert_eq!(
+        encode_xwing_combiner_input(&ss_m, &ss_x, &ct_x, &pk_x, &mut [0u8; 133]),
+        Err(CryptoError::BufferTooSmall)
+    );
+
+    let hdr = PqcEnvelopeHeader::new(
+        CryptoSuite::XChaCha20Poly1305,
+        0x0102_0304_0506_0708,
+        12,
+        64,
+    );
+    assert_eq!(hdr.magic, PQC_ENVELOPE_MAGIC);
+    assert_eq!(hdr.version, PQC_ENVELOPE_VERSION_V1);
+    let mut wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
+    assert_eq!(hdr.encode(&mut wire)?, 24);
+    assert_eq!(PqcEnvelopeHeader::decode(&wire, TargetProfile::Host)?, hdr);
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&wire, TargetProfile::McuRp2350)?,
+        hdr
+    );
+    assert_eq!(hdr.encode(&mut [0u8; 23]), Err(CryptoError::BufferTooSmall));
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&wire[..23], TargetProfile::Host),
+        Err(CryptoError::BufferTooSmall)
+    );
+
+    let host_only = PqcEnvelopeHeader::new(CryptoSuite::Aes256GcmSivHostOnly, 9, 0, 32);
+    let mut host_wire = [0u8; PQC_ENVELOPE_HEADER_BYTES];
+    host_only.encode(&mut host_wire)?;
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&host_wire, TargetProfile::Host)?,
+        host_only
+    );
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&host_wire, TargetProfile::McuRp2350),
+        Err(CryptoError::McuSuiteForbidden)
+    );
+
+    let mut bad_magic = wire;
+    bad_magic[0] = b'X';
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&bad_magic, TargetProfile::Host),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
+    let mut bad_ver = wire;
+    bad_ver[4] = 2;
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&bad_ver, TargetProfile::Host),
+        Err(CryptoError::InvalidEnvelopeVersion)
+    );
+    let mut bad_suite = wire;
+    bad_suite[6] = 99;
+    assert_eq!(
+        PqcEnvelopeHeader::decode(&bad_suite, TargetProfile::Host),
+        Err(CryptoError::DowngradeRejected)
+    );
+
+    assert!(ct_eq_bytes(b"", b""));
+    assert!(ct_eq_bytes(b"shulni-pqc", b"shulni-pqc"));
+    assert!(!ct_eq_bytes(b"Xhulni-pqc", b"shulni-pqc"));
+    assert!(!ct_eq_bytes(b"shulXi-pqc", b"shulni-pqc"));
+    assert!(!ct_eq_bytes(b"shulni-pqX", b"shulni-pqc"));
+    assert!(!ct_eq_bytes(b"short", b"longer"));
     Ok(())
 }

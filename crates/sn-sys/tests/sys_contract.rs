@@ -2,14 +2,16 @@
 
 use sn_base::{
     COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError, LeaseError,
+    XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES, XWING_SS_M_BYTES, XWING_SS_X_BYTES,
 };
 use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind, ConditionedEntropy,
     CoreReactor, ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode,
     MAX_BYTES_PER_RESEED, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull,
-    SHA512_DIGEST_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, SiliconStepping, SpscRing,
-    compsig_prehash_m_prime, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha256_digest,
-    sha512_digest,
+    SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
+    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, compsig_prehash_m_prime,
+    hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha3_256_digest, sha3_512_digest,
+    sha256_digest, sha512_digest, shake256_xof, xwing_combine,
 };
 
 #[test]
@@ -346,4 +348,105 @@ fn compsig_prehash_m_prime_matches_adr_0010_wire_framing() -> Result<(), CryptoE
         Err(CryptoError::BufferTooSmall)
     );
     Ok(())
+}
+
+#[test]
+fn sha3_256_and_sha3_512_match_nist_fips_202_vectors() {
+    let sha3_256_empty = hex_decode::<SHA3_256_DIGEST_BYTES>(
+        "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a",
+    );
+    let sha3_256_abc = hex_decode::<SHA3_256_DIGEST_BYTES>(
+        "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
+    );
+    let sha3_256_56 = hex_decode::<SHA3_256_DIGEST_BYTES>(
+        "41c0dba2a9d6240849100376a8235e2c82e1b9998a999e21db32dd97496d3376",
+    );
+    assert_eq!(sha3_256_digest(b""), sha3_256_empty);
+    assert_eq!(sha3_256_digest(b"abc"), sha3_256_abc);
+    assert_eq!(
+        sha3_256_digest(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+        sha3_256_56
+    );
+
+    // Streaming chunking matches one-shot across rate-1 (135), rate (136), and multi-block (200).
+    for len in [135usize, 136usize, 200usize] {
+        let mut msg = vec![0u8; len];
+        for (i, slot) in msg.iter_mut().enumerate() {
+            *slot = (i as u8).wrapping_mul(13).wrapping_add(5);
+        }
+        let expected = sha3_256_digest(&msg);
+        let mut h = Sha3_256::new();
+        h.update(&msg[..17]);
+        h.update(&msg[17..65]);
+        h.update(&msg[65..]);
+        assert_eq!(h.finalize(), expected, "streaming mismatch for len={len}");
+    }
+
+    let sha3_512_empty = hex_decode::<SHA3_512_DIGEST_BYTES>(
+        "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a6\
+         15b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26",
+    );
+    let sha3_512_abc = hex_decode::<SHA3_512_DIGEST_BYTES>(
+        "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e\
+         10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0",
+    );
+    assert_eq!(sha3_512_digest(b""), sha3_512_empty);
+    assert_eq!(sha3_512_digest(b"abc"), sha3_512_abc);
+}
+
+#[test]
+fn shake256_xof_and_xwing_combiner_match_fips_202_and_adr_0010() {
+    let shake_empty_expected = hex_decode::<64>(
+        "46b9dd2b0ba88d13233b3feb743eeb243fcd52ea62b81b82b50c27646ed5762f\
+         d75dc4ddd8c0f200cb05019d67b592f6fc821c49479ab48640292eacb3b7c4be",
+    );
+    let shake_abc_expected = hex_decode::<64>(
+        "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739\
+         d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4",
+    );
+    let mut out64 = [0u8; 64];
+    shake256_xof(b"", &mut out64);
+    assert_eq!(out64, shake_empty_expected);
+    shake256_xof(b"abc", &mut out64);
+    assert_eq!(out64, shake_abc_expected);
+
+    // Multi-block streaming squeeze (200 B > 136 B rate) matches one-shot.
+    let mut one_shot = [0u8; 200];
+    shake256_xof(b"shulni-shake256-stream", &mut one_shot);
+    let mut xof = Shake256::new();
+    xof.update(b"shulni-");
+    xof.update(b"shake256-stream");
+    let mut reader = xof.finalize_xof();
+    let mut streamed = [0u8; 200];
+    reader.squeeze(&mut streamed[..7]);
+    reader.squeeze(&mut streamed[7..137]);
+    reader.squeeze(&mut streamed[137..200]);
+    assert_eq!(streamed, one_shot);
+
+    let ss_m = [0x11u8; XWING_SS_M_BYTES];
+    let ss_x = [0x22u8; XWING_SS_X_BYTES];
+    let ct_x = [0x33u8; XWING_CT_X_BYTES];
+    let pk_x = [0x44u8; XWING_PK_X_BYTES];
+    let mut raw = Vec::with_capacity(134);
+    raw.extend_from_slice(&ss_m);
+    raw.extend_from_slice(&ss_x);
+    raw.extend_from_slice(&ct_x);
+    raw.extend_from_slice(&pk_x);
+    raw.extend_from_slice(&XWING_LABEL);
+    let expected_combined = sha3_256_digest(&raw);
+    let got = xwing_combine(&ss_m, &ss_x, &ct_x, &pk_x);
+    assert_eq!(got, expected_combined);
+
+    let mut flip_m = ss_m;
+    flip_m[0] ^= 1;
+    assert_ne!(xwing_combine(&flip_m, &ss_x, &ct_x, &pk_x), got);
+    let mut flip_x = ss_x;
+    flip_x[31] ^= 0x80;
+    assert_ne!(xwing_combine(&ss_m, &flip_x, &ct_x, &pk_x), got);
+    let mut flip_c = ct_x;
+    flip_c[15] ^= 4;
+    assert_ne!(xwing_combine(&ss_m, &ss_x, &flip_c, &pk_x), got);
+    let mut flip_p = pk_x;
+    flip_p[8] ^= 2;
+    assert_ne!(xwing_combine(&ss_m, &ss_x, &ct_x, &flip_p), got);
 }

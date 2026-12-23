@@ -14,6 +14,12 @@ pub const MLDSA65_VK_BYTES: usize = 1952;
 pub const MLDSA65_SIG_BYTES: usize = 3309;
 pub const XWING_PK_BYTES: usize = 1216;
 pub const XWING_CT_BYTES: usize = 1120;
+pub const XWING_SS_M_BYTES: usize = 32;
+pub const XWING_SS_X_BYTES: usize = 32;
+pub const XWING_CT_X_BYTES: usize = 32;
+pub const XWING_PK_X_BYTES: usize = 32;
+pub const XWING_COMBINER_INPUT_BYTES: usize =
+    XWING_SS_M_BYTES + XWING_SS_X_BYTES + XWING_CT_X_BYTES + XWING_PK_X_BYTES + XWING_LABEL.len();
 pub const COMPSIG_VK_BYTES: usize = 1984;
 pub const COMPSIG_SIG_BYTES: usize = 3405;
 pub const XCHACHA20_NONCE_BYTES: usize = 24;
@@ -51,6 +57,7 @@ const _: () = {
     assert!(size_of::<PqcSuiteMeta>() == 24);
     assert!(core::mem::offset_of!(PqcSuiteMeta, xwing_label) == 16);
     assert!(COMPSIG_M_PRIME_FIXED_BYTES == 159);
+    assert!(XWING_COMBINER_INPUT_BYTES == 134);
 };
 
 /// Returns pinned `ADR-0010` suite metadata matching `srx_pqc_suite_metadata`.
@@ -143,6 +150,127 @@ pub fn encode_compsig_m_prime(
     Ok(pos)
 }
 
+/// Encodes `X-Wing` combiner input (`ss_m || ss_x || ct_x || pk_x || XWING_LABEL`, `134 B`).
+pub fn encode_xwing_combiner_input(
+    ss_m: &[u8; XWING_SS_M_BYTES],
+    ss_x: &[u8; XWING_SS_X_BYTES],
+    ct_x: &[u8; XWING_CT_X_BYTES],
+    pk_x: &[u8; XWING_PK_X_BYTES],
+    out: &mut [u8],
+) -> Result<usize, CryptoError> {
+    if out.len() < XWING_COMBINER_INPUT_BYTES {
+        return Err(CryptoError::BufferTooSmall);
+    }
+    let mut pos = 0usize;
+    out[pos..pos + XWING_SS_M_BYTES].copy_from_slice(ss_m);
+    pos += XWING_SS_M_BYTES;
+    out[pos..pos + XWING_SS_X_BYTES].copy_from_slice(ss_x);
+    pos += XWING_SS_X_BYTES;
+    out[pos..pos + XWING_CT_X_BYTES].copy_from_slice(ct_x);
+    pos += XWING_CT_X_BYTES;
+    out[pos..pos + XWING_PK_X_BYTES].copy_from_slice(pk_x);
+    pos += XWING_PK_X_BYTES;
+    out[pos..pos + XWING_LABEL.len()].copy_from_slice(&XWING_LABEL);
+    pos += XWING_LABEL.len();
+    Ok(pos)
+}
+
+/// Constant-time byte-slice equality (returns `false` on length mismatch).
+#[must_use]
+pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    let mut i = 0usize;
+    while i < a.len() {
+        diff |= a[i] ^ b[i];
+        i += 1;
+    }
+    diff == 0
+}
+
+pub const PQC_ENVELOPE_MAGIC: [u8; 4] = *b"SRXP";
+pub const PQC_ENVELOPE_VERSION_V1: u16 = 1;
+pub const PQC_ENVELOPE_HEADER_BYTES: usize = 24;
+
+/// Deterministic little-endian `ADR-0010` envelope v1 header (`24 B`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PqcEnvelopeHeader {
+    pub magic: [u8; 4],
+    pub version: u16,
+    pub suite_id: u16,
+    pub key_id: u64,
+    pub aad_len: u32,
+    pub ct_len: u32,
+}
+
+const _: () = {
+    assert!(size_of::<PqcEnvelopeHeader>() == PQC_ENVELOPE_HEADER_BYTES);
+    assert!(core::mem::offset_of!(PqcEnvelopeHeader, key_id) == 8);
+};
+
+impl PqcEnvelopeHeader {
+    /// Constructs a v1 header for `suite`.
+    #[must_use]
+    pub const fn new(suite: CryptoSuite, key_id: u64, aad_len: u32, ct_len: u32) -> Self {
+        Self {
+            magic: PQC_ENVELOPE_MAGIC,
+            version: PQC_ENVELOPE_VERSION_V1,
+            suite_id: suite.wire_id(),
+            key_id,
+            aad_len,
+            ct_len,
+        }
+    }
+
+    /// Encodes the header into 24 deterministic little-endian bytes.
+    pub fn encode(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if out.len() < PQC_ENVELOPE_HEADER_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[0..4].copy_from_slice(&self.magic);
+        out[4..6].copy_from_slice(&self.version.to_le_bytes());
+        out[6..8].copy_from_slice(&self.suite_id.to_le_bytes());
+        out[8..16].copy_from_slice(&self.key_id.to_le_bytes());
+        out[16..20].copy_from_slice(&self.aad_len.to_le_bytes());
+        out[20..24].copy_from_slice(&self.ct_len.to_le_bytes());
+        Ok(PQC_ENVELOPE_HEADER_BYTES)
+    }
+
+    /// Decodes and validates a v1 header against `profile`.
+    pub fn decode(bytes: &[u8], profile: TargetProfile) -> Result<Self, CryptoError> {
+        if bytes.len() < PQC_ENVELOPE_HEADER_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if magic != PQC_ENVELOPE_MAGIC {
+            return Err(CryptoError::InvalidEnvelopeVersion);
+        }
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        if version != PQC_ENVELOPE_VERSION_V1 {
+            return Err(CryptoError::InvalidEnvelopeVersion);
+        }
+        let suite_id = u16::from_le_bytes([bytes[6], bytes[7]]);
+        let suite = CryptoSuite::from_wire_id(suite_id)?;
+        validate_suite_for_profile(suite, profile)?;
+        let key_id = u64::from_le_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+        ]);
+        let aad_len = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let ct_len = u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        Ok(Self {
+            magic,
+            version,
+            suite_id,
+            key_id,
+            aad_len,
+            ct_len,
+        })
+    }
+}
+
 /// Zero-sized key class marker for KEM decapsulation keys.
 pub struct KemDecapKey;
 
@@ -213,6 +341,34 @@ pub enum CryptoSuite {
     SlhDsaVerifyOnly,
     XChaCha20Poly1305,
     Aes256GcmSivHostOnly,
+}
+
+impl CryptoSuite {
+    /// Returns the pinned `ADR-0010` wire identifier (`1..=6`).
+    #[must_use]
+    pub const fn wire_id(self) -> u16 {
+        match self {
+            Self::X25519MlKem768 => 1,
+            Self::XWing => 2,
+            Self::MlDsa65Ed25519Sha512 => 3,
+            Self::SlhDsaVerifyOnly => 4,
+            Self::XChaCha20Poly1305 => 5,
+            Self::Aes256GcmSivHostOnly => 6,
+        }
+    }
+
+    /// Parses a pinned `ADR-0010` wire identifier, rejecting unknown values.
+    pub const fn from_wire_id(id: u16) -> Result<Self, CryptoError> {
+        match id {
+            1 => Ok(Self::X25519MlKem768),
+            2 => Ok(Self::XWing),
+            3 => Ok(Self::MlDsa65Ed25519Sha512),
+            4 => Ok(Self::SlhDsaVerifyOnly),
+            5 => Ok(Self::XChaCha20Poly1305),
+            6 => Ok(Self::Aes256GcmSivHostOnly),
+            _ => Err(CryptoError::DowngradeRejected),
+        }
+    }
 }
 
 /// Execution target profile controlling suite eligibility.
