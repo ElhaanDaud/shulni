@@ -67,6 +67,70 @@ fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String>
             "expected at least one proved obligation in '{name}', got {fn_rep:#?}"
         );
     }
+
+    for needle in [
+        "inline_buf_push",
+        "inline_str_push_ascii",
+        "inline_str_push_utf8",
+    ] {
+        let matches: Vec<_> = report
+            .functions
+            .iter()
+            .filter(|f| f.name.contains(needle))
+            .collect();
+        for fn_rep in matches {
+            assert_eq!(
+                fn_rep.verdict,
+                VerifyVerdict::Proved,
+                "expected monomorphized '{}' to be proved, got {fn_rep:#?}",
+                fn_rep.name
+            );
+            assert!(
+                fn_rep.proved > 0,
+                "expected at least one proved obligation in '{}', got {fn_rep:#?}",
+                fn_rep.name
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "../../stdlib/sn-base/sn.toml",
+        "../../stdlib/sn-sys/sn.toml",
+        "../../stdlib/prangri-core/sn.toml",
+        "../../stdlib/sharbh-core/sn.toml",
+    ] {
+        let manifest = manifest_dir.join(rel);
+        let report = verify_package(&manifest, &VerifyConfig::default())
+            .map_err(|diags| format!("pkg check failed for {rel}: {diags:?}"))?;
+        let refuted: Vec<_> = report
+            .functions
+            .iter()
+            .filter(|f| f.verdict == VerifyVerdict::Refuted)
+            .collect();
+        assert!(
+            refuted.is_empty(),
+            "unexpected refuted functions in {rel}: {refuted:#?}"
+        );
+        if rel.contains("sn-sys") {
+            let sweep = report
+                .find_fn("reactor_sweep_stuck_drains")
+                .ok_or("missing reactor_sweep_stuck_drains in stdlib/sn-sys")?;
+            assert_eq!(
+                sweep.verdict,
+                VerifyVerdict::Proved,
+                "expected reactor_sweep_stuck_drains proved, got {sweep:#?}"
+            );
+            assert!(
+                sweep.proved > 0,
+                "expected proved obligations in reactor_sweep_stuck_drains, got {sweep:#?}"
+            );
+        }
+    }
     Ok(())
 }
 

@@ -638,6 +638,74 @@ impl RelEnv {
             }
         }
 
+        // Handle `(C - x) >= K`, `(C - x) > K`, `K <= (C - x)`, and `K < (C - x)`.
+        if let Expr::Bin {
+            op: BinOp::Sub,
+            lhs: sub_l,
+            rhs: sub_r,
+            ..
+        } = lhs
+            && let (ci, None) = self.eval_interval(sub_l, consts)
+            && ci.lo == ci.hi
+            && let Some(x) = expr_to_path(sub_r)
+            && !consts.contains_key(&x)
+            && let (ki, None) = self.eval_interval(rhs, consts)
+            && ki.lo == ki.hi
+        {
+            match op {
+                BinOp::Ge => {
+                    let cap = ci.lo.saturating_sub(ki.lo);
+                    self.tighten(&x, Interval::new(i128::MIN / 4, cap));
+                    if ci.lo >= 0 && ki.lo >= 0 {
+                        self.tighten(&x, Interval::new(i128::MIN / 4, ci.lo));
+                    }
+                    return;
+                }
+                BinOp::Gt => {
+                    let cap = ci.lo.saturating_sub(ki.lo).saturating_sub(1);
+                    self.tighten(&x, Interval::new(i128::MIN / 4, cap));
+                    if ci.lo >= 0 && ki.lo >= 0 {
+                        self.tighten(&x, Interval::new(i128::MIN / 4, ci.lo));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Expr::Bin {
+            op: BinOp::Sub,
+            lhs: sub_l,
+            rhs: sub_r,
+            ..
+        } = rhs
+            && let (ci, None) = self.eval_interval(sub_l, consts)
+            && ci.lo == ci.hi
+            && let Some(x) = expr_to_path(sub_r)
+            && !consts.contains_key(&x)
+            && let (ki, None) = self.eval_interval(lhs, consts)
+            && ki.lo == ki.hi
+        {
+            match op {
+                BinOp::Le => {
+                    let cap = ci.lo.saturating_sub(ki.lo);
+                    self.tighten(&x, Interval::new(i128::MIN / 4, cap));
+                    if ci.lo >= 0 && ki.lo >= 0 {
+                        self.tighten(&x, Interval::new(i128::MIN / 4, ci.lo));
+                    }
+                    return;
+                }
+                BinOp::Lt => {
+                    let cap = ci.lo.saturating_sub(ki.lo).saturating_sub(1);
+                    self.tighten(&x, Interval::new(i128::MIN / 4, cap));
+                    if ci.lo >= 0 && ki.lo >= 0 {
+                        self.tighten(&x, Interval::new(i128::MIN / 4, ci.lo));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
         let (li, _) = self.eval_interval(lhs, consts);
         let (ri, _) = self.eval_interval(rhs, consts);
         let lpath = expr_to_path(lhs).filter(|p| !consts.contains_key(p));

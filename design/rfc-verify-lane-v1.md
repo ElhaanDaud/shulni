@@ -74,7 +74,7 @@ Each function receives one honest verdict:
 
 When static analysis leaves an obligation `unknown`, `falsify.rs` executes a pure-Rust bounded interpreter on scalar, fixed-array, and plain-struct inputs. It applies deterministic boundary vectors plus seeded PRNG samples under a `4,096`-step limit per input.
 
-The falsifier skips inputs that fail `requires`. It reports concrete bounds, division, shift, or `` `ensures` `` failures as `refuted`.
+The falsifier skips inputs that fail `requires`. It skips unconstrained synthesis for borrowed struct parameters to prevent false refutations on unencoded struct invariants. It reports concrete bounds, division, shift, or `` `ensures` `` failures as `refuted`.
 
 ---
 

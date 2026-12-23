@@ -602,6 +602,8 @@ impl<'a> Analyzer<'a> {
 
     fn infer_expr_ty(&self, expr: &Expr) -> Option<IrTy> {
         match expr {
+            Expr::Int(_, _) => Some(IrTy::U64),
+            Expr::Bool(_, _) => Some(IrTy::Bool),
             Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(expr),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             _ => None,

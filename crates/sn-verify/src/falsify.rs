@@ -541,7 +541,13 @@ fn gen_val(module: &ModuleIr, ty: &IrTy, rng: &mut u64) -> Option<Val> {
             }
             Some(Val::Arr(items))
         }
-        IrTy::Ref { inner, .. } => gen_val(module, inner, rng),
+        IrTy::Ref { inner, .. } => {
+            if matches!(inner.as_ref(), IrTy::Named(_)) {
+                None
+            } else {
+                gen_val(module, inner, rng)
+            }
+        }
         IrTy::Named(n) => {
             let st = module.structs.iter().find(|s| &s.name == n)?;
             let mut map = BTreeMap::new();
