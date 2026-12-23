@@ -1,0 +1,801 @@
+//! Deterministic bounded concrete falsifier for `Verify Lane V1`.
+
+use srx_sn::frontend::{AssignOp, BinOp, Expr, Stmt, UnOp};
+use srx_sn::inspect::scrub_secret_text;
+use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
+use std::collections::BTreeMap;
+
+const STEP_BUDGET: usize = 4_096;
+const PRNG_SAMPLES: usize = 256;
+const PRNG_SEED: u64 = 0x5EED_CAFE_0001;
+const MAX_CEX_LEN: usize = 160;
+
+#[derive(Clone, Debug)]
+pub struct FalsificationHit {
+    pub kind: &'static str,
+    pub line: usize,
+    pub col: usize,
+    pub cex: String,
+}
+
+#[derive(Clone, Debug)]
+enum Val {
+    Int(i128),
+    Bool(bool),
+    Arr(Vec<Val>),
+    Struct(BTreeMap<String, Val>),
+}
+
+impl Val {
+    fn as_i128(&self) -> Option<i128> {
+        match self {
+            Self::Int(v) => Some(*v),
+            Self::Bool(b) => Some(i128::from(*b)),
+            _ => None,
+        }
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            Self::Int(v) => Some(*v != 0),
+            _ => None,
+        }
+    }
+
+    fn fmt_short(&self) -> String {
+        match self {
+            Self::Int(v) => v.to_string(),
+            Self::Bool(b) => b.to_string(),
+            Self::Arr(items) => {
+                let inner: Vec<String> = items.iter().take(6).map(Self::fmt_short).collect();
+                if items.len() > 6 {
+                    format!("[{},..]", inner.join(","))
+                } else {
+                    format!("[{}]", inner.join(","))
+                }
+            }
+            Self::Struct(fields) => {
+                let inner: Vec<String> = fields
+                    .iter()
+                    .take(4)
+                    .map(|(k, v)| format!("{k}:{}", v.fmt_short()))
+                    .collect();
+                format!("{{{}}}", inner.join(","))
+            }
+        }
+    }
+}
+
+enum Flow {
+    Return(Option<Val>),
+    Break,
+    Continue,
+    Fault(&'static str, usize, usize, String),
+    Abort,
+}
+
+struct Interp<'a> {
+    consts: &'a BTreeMap<String, i128>,
+    env: BTreeMap<String, Val>,
+    steps: usize,
+}
+
+impl<'a> Interp<'a> {
+    fn tick(&mut self) -> bool {
+        self.steps += 1;
+        self.steps <= STEP_BUDGET
+    }
+
+    fn eval_expr(&mut self, expr: &Expr) -> Result<Val, Flow> {
+        if !self.tick() {
+            return Err(Flow::Abort);
+        }
+        match expr {
+            Expr::Int(v, _) => Ok(Val::Int(i128::from(*v))),
+            Expr::Bool(b, _) => Ok(Val::Bool(*b)),
+            Expr::Ident(n, _) => {
+                if let Some(c) = self.consts.get(n) {
+                    Ok(Val::Int(*c))
+                } else if let Some(v) = self.env.get(n) {
+                    Ok(v.clone())
+                } else {
+                    Err(Flow::Abort)
+                }
+            }
+            Expr::Field { target, name, .. } => {
+                let base = self.eval_expr(target)?;
+                if let Val::Struct(fields) = base
+                    && let Some(v) = fields.get(name)
+                {
+                    Ok(v.clone())
+                } else {
+                    Err(Flow::Abort)
+                }
+            }
+            Expr::Index {
+                target,
+                index,
+                span,
+            } => {
+                let arr = self.eval_expr(target)?;
+                let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
+                let Val::Arr(items) = arr else {
+                    return Err(Flow::Abort);
+                };
+                if idx < 0 || usize::try_from(idx).ok().is_none_or(|i| i >= items.len()) {
+                    return Err(Flow::Fault(
+                        "OBL_BOUNDS",
+                        span.line,
+                        span.col,
+                        format!("index={idx} len={}", items.len()),
+                    ));
+                }
+                let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
+                Ok(items[ui].clone())
+            }
+            Expr::ArrayLit(items, _) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    out.push(self.eval_expr(it)?);
+                }
+                Ok(Val::Arr(out))
+            }
+            Expr::ArrayRepeat { value, len, .. } => {
+                let v = self.eval_expr(value)?;
+                Ok(Val::Arr(vec![v; *len]))
+            }
+            Expr::StructLit { fields, .. } => {
+                let mut map = BTreeMap::new();
+                for (fname, fexpr) in fields {
+                    map.insert(fname.clone(), self.eval_expr(fexpr)?);
+                }
+                Ok(Val::Struct(map))
+            }
+            Expr::Unary {
+                op, expr: inner, ..
+            } => {
+                let v = self.eval_expr(inner)?;
+                match op {
+                    UnOp::Not => Ok(Val::Bool(!v.as_bool().ok_or(Flow::Abort)?)),
+                    UnOp::Neg => Ok(Val::Int(v.as_i128().ok_or(Flow::Abort)?.wrapping_neg())),
+                    UnOp::BitNot => Ok(Val::Int(!v.as_i128().ok_or(Flow::Abort)?)),
+                }
+            }
+            Expr::Bin { op, lhs, rhs, span } => {
+                if matches!(op, BinOp::And) {
+                    let lb = self.eval_expr(lhs)?.as_bool().ok_or(Flow::Abort)?;
+                    if !lb {
+                        return Ok(Val::Bool(false));
+                    }
+                    let rb = self.eval_expr(rhs)?.as_bool().ok_or(Flow::Abort)?;
+                    return Ok(Val::Bool(rb));
+                }
+                if matches!(op, BinOp::Or) {
+                    let lb = self.eval_expr(lhs)?.as_bool().ok_or(Flow::Abort)?;
+                    if lb {
+                        return Ok(Val::Bool(true));
+                    }
+                    let rb = self.eval_expr(rhs)?.as_bool().ok_or(Flow::Abort)?;
+                    return Ok(Val::Bool(rb));
+                }
+                let lv = self.eval_expr(lhs)?;
+                let rv = self.eval_expr(rhs)?;
+                let li = lv.as_i128().ok_or(Flow::Abort)?;
+                let ri = rv.as_i128().ok_or(Flow::Abort)?;
+                match op {
+                    BinOp::Add => Ok(Val::Int(li.wrapping_add(ri))),
+                    BinOp::Sub => Ok(Val::Int(li.wrapping_sub(ri))),
+                    BinOp::Mul => Ok(Val::Int(li.wrapping_mul(ri))),
+                    BinOp::Div => {
+                        if ri == 0 {
+                            return Err(Flow::Fault(
+                                "OBL_DIV",
+                                span.line,
+                                span.col,
+                                "div_by_zero".to_owned(),
+                            ));
+                        }
+                        Ok(Val::Int(li.checked_div(ri).ok_or(Flow::Abort)?))
+                    }
+                    BinOp::Rem => {
+                        if ri == 0 {
+                            return Err(Flow::Fault(
+                                "OBL_DIV",
+                                span.line,
+                                span.col,
+                                "rem_by_zero".to_owned(),
+                            ));
+                        }
+                        Ok(Val::Int(li.checked_rem(ri).ok_or(Flow::Abort)?))
+                    }
+                    BinOp::BitAnd => Ok(Val::Int(li & ri)),
+                    BinOp::BitOr => Ok(Val::Int(li | ri)),
+                    BinOp::BitXor => Ok(Val::Int(li ^ ri)),
+                    BinOp::Shl => {
+                        if !(0..64).contains(&ri) {
+                            return Err(Flow::Fault(
+                                "OBL_SHIFT",
+                                span.line,
+                                span.col,
+                                format!("shift={ri}"),
+                            ));
+                        }
+                        let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
+                        Ok(Val::Int(li.wrapping_shl(sh)))
+                    }
+                    BinOp::Shr => {
+                        if !(0..64).contains(&ri) {
+                            return Err(Flow::Fault(
+                                "OBL_SHIFT",
+                                span.line,
+                                span.col,
+                                format!("shift={ri}"),
+                            ));
+                        }
+                        let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
+                        Ok(Val::Int(li.wrapping_shr(sh)))
+                    }
+                    BinOp::Eq => Ok(Val::Bool(li == ri)),
+                    BinOp::Ne => Ok(Val::Bool(li != ri)),
+                    BinOp::Lt => Ok(Val::Bool(li < ri)),
+                    BinOp::Le => Ok(Val::Bool(li <= ri)),
+                    BinOp::Gt => Ok(Val::Bool(li > ri)),
+                    BinOp::Ge => Ok(Val::Bool(li >= ri)),
+                    BinOp::And | BinOp::Or => Err(Flow::Abort),
+                }
+            }
+            Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let c = self.eval_expr(cond)?.as_bool().ok_or(Flow::Abort)?;
+                let body = if c { then_body } else { else_body };
+                self.eval_block_val(body)
+            }
+            _ => Err(Flow::Abort),
+        }
+    }
+
+    fn eval_block_val(&mut self, stmts: &[Stmt]) -> Result<Val, Flow> {
+        let mut last = Val::Int(0);
+        for stmt in stmts {
+            match self.exec_stmt(stmt) {
+                Ok(Some(v)) => last = v,
+                Ok(None) => {}
+                Err(f) => return Err(f),
+            }
+        }
+        Ok(last)
+    }
+
+    fn exec_stmt(&mut self, stmt: &Stmt) -> Result<Option<Val>, Flow> {
+        if !self.tick() {
+            return Err(Flow::Abort);
+        }
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let v = self.eval_expr(value)?;
+                self.env.insert(name.clone(), v);
+                Ok(None)
+            }
+            Stmt::Assign {
+                name,
+                fields,
+                op,
+                value,
+                span,
+            } => {
+                let rhs = self.eval_expr(value)?;
+                let next = match op.to_bin_op() {
+                    None => rhs,
+                    Some(bop) => {
+                        let cur = get_nested(&self.env, name, fields).ok_or(Flow::Abort)?;
+                        apply_assign_bin(bop, &cur, &rhs, span.line, span.col)?
+                    }
+                };
+                set_nested(&mut self.env, name, fields, next).ok_or(Flow::Abort)?;
+                Ok(None)
+            }
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                op,
+                value,
+                span,
+            } => {
+                let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
+                let rhs = self.eval_expr(value)?;
+                let cur_arr = get_nested(&self.env, name, fields).ok_or(Flow::Abort)?;
+                let Val::Arr(mut items) = cur_arr else {
+                    return Err(Flow::Abort);
+                };
+                if idx < 0 || usize::try_from(idx).ok().is_none_or(|i| i >= items.len()) {
+                    return Err(Flow::Fault(
+                        "OBL_BOUNDS",
+                        span.line,
+                        span.col,
+                        format!("index={idx} len={}", items.len()),
+                    ));
+                }
+                let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
+                let next = match op.to_bin_op() {
+                    None => rhs,
+                    Some(bop) => apply_assign_bin(bop, &items[ui], &rhs, span.line, span.col)?,
+                };
+                items[ui] = next;
+                set_nested(&mut self.env, name, fields, Val::Arr(items)).ok_or(Flow::Abort)?;
+                Ok(None)
+            }
+            Stmt::Return { value, .. } => {
+                let rv = match value {
+                    Some(e) => Some(self.eval_expr(e)?),
+                    None => None,
+                };
+                Err(Flow::Return(rv))
+            }
+            Stmt::Break(_) => Err(Flow::Break),
+            Stmt::Continue(_) => Err(Flow::Continue),
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                let lo = self.eval_expr(start)?.as_i128().ok_or(Flow::Abort)?;
+                let hi = self.eval_expr(end)?.as_i128().ok_or(Flow::Abort)?;
+                let mut cur = lo;
+                while cur < hi {
+                    if !self.tick() {
+                        return Err(Flow::Abort);
+                    }
+                    self.env.insert(var.clone(), Val::Int(cur));
+                    match self.eval_block_val(body) {
+                        Ok(_) | Err(Flow::Continue) => {}
+                        Err(Flow::Break) => break,
+                        Err(other) => return Err(other),
+                    }
+                    cur = cur.saturating_add(1);
+                }
+                Ok(None)
+            }
+            Stmt::While { cond, body, .. } => {
+                loop {
+                    if !self.tick() {
+                        return Err(Flow::Abort);
+                    }
+                    let c = self.eval_expr(cond)?.as_bool().ok_or(Flow::Abort)?;
+                    if !c {
+                        break;
+                    }
+                    match self.eval_block_val(body) {
+                        Ok(_) | Err(Flow::Continue) => {}
+                        Err(Flow::Break) => break,
+                        Err(other) => return Err(other),
+                    }
+                }
+                Ok(None)
+            }
+            Stmt::Expr(e) => Ok(Some(self.eval_expr(e)?)),
+        }
+    }
+}
+
+fn apply_assign_bin(op: BinOp, lhs: &Val, rhs: &Val, line: usize, col: usize) -> Result<Val, Flow> {
+    let li = lhs.as_i128().ok_or(Flow::Abort)?;
+    let ri = rhs.as_i128().ok_or(Flow::Abort)?;
+    match op {
+        BinOp::Add => Ok(Val::Int(li.wrapping_add(ri))),
+        BinOp::Sub => Ok(Val::Int(li.wrapping_sub(ri))),
+        BinOp::Mul => Ok(Val::Int(li.wrapping_mul(ri))),
+        BinOp::Div => {
+            if ri == 0 {
+                return Err(Flow::Fault("OBL_DIV", line, col, "div_by_zero".to_owned()));
+            }
+            Ok(Val::Int(li.checked_div(ri).ok_or(Flow::Abort)?))
+        }
+        BinOp::Rem => {
+            if ri == 0 {
+                return Err(Flow::Fault("OBL_DIV", line, col, "rem_by_zero".to_owned()));
+            }
+            Ok(Val::Int(li.checked_rem(ri).ok_or(Flow::Abort)?))
+        }
+        BinOp::BitAnd => Ok(Val::Int(li & ri)),
+        BinOp::BitOr => Ok(Val::Int(li | ri)),
+        BinOp::BitXor => Ok(Val::Int(li ^ ri)),
+        BinOp::Shl => {
+            if !(0..64).contains(&ri) {
+                return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
+            }
+            let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
+            Ok(Val::Int(li.wrapping_shl(sh)))
+        }
+        BinOp::Shr => {
+            if !(0..64).contains(&ri) {
+                return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
+            }
+            let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
+            Ok(Val::Int(li.wrapping_shr(sh)))
+        }
+        _ => Err(Flow::Abort),
+    }
+}
+
+fn get_nested(env: &BTreeMap<String, Val>, root: &str, fields: &[String]) -> Option<Val> {
+    let mut cur = env.get(root)?;
+    for f in fields {
+        let Val::Struct(map) = cur else {
+            return None;
+        };
+        cur = map.get(f)?;
+    }
+    Some(cur.clone())
+}
+
+fn set_nested(
+    env: &mut BTreeMap<String, Val>,
+    root: &str,
+    fields: &[String],
+    val: Val,
+) -> Option<()> {
+    if fields.is_empty() {
+        env.insert(root.to_owned(), val);
+        return Some(());
+    }
+    let mut cur = env.get_mut(root)?;
+    for f in &fields[..fields.len() - 1] {
+        let Val::Struct(map) = cur else {
+            return None;
+        };
+        cur = map.get_mut(f)?;
+    }
+    let Val::Struct(map) = cur else {
+        return None;
+    };
+    let last = fields.last()?;
+    map.insert(last.clone(), val);
+    Some(())
+}
+
+fn _assign_op_unused(_: AssignOp) {}
+
+fn rng_next(state: &mut u64) -> u64 {
+    let mut x = *state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    x.wrapping_mul(2_685_821_657_736_338_717)
+}
+
+fn collect_expr_ints(expr: &Expr, out: &mut Vec<i128>) {
+    match expr {
+        Expr::Int(v, _) => {
+            let iv = i128::from(*v);
+            for cand in [iv.saturating_sub(1), iv, iv.saturating_add(1)] {
+                if cand >= 0 && !out.contains(&cand) && out.len() < 48 {
+                    out.push(cand);
+                }
+            }
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_ints(lhs, out);
+            collect_expr_ints(rhs, out);
+        }
+        Expr::Unary { expr: inner, .. } => collect_expr_ints(inner, out),
+        _ => {}
+    }
+}
+
+fn gen_boundary_ints(ty: &IrTy, extra_vals: &[i128]) -> Vec<i128> {
+    let mut out = match ty {
+        IrTy::Bool => vec![0, 1],
+        IrTy::U8 => vec![0, 1, 2, 254, 255],
+        IrTy::U16 => vec![0, 1, 2, 65_534, 65_535],
+        IrTy::U32 => vec![0, 1, 2, i128::from(u32::MAX) - 1, i128::from(u32::MAX)],
+        IrTy::U64 => vec![0, 1, 2, i128::from(u64::MAX) - 1, i128::from(u64::MAX)],
+        IrTy::I8 => vec![-128, -1, 0, 1, 127],
+        IrTy::I16 => vec![-32_768, -1, 0, 1, 32_767],
+        IrTy::I32 => vec![i128::from(i32::MIN), -1, 0, 1, i128::from(i32::MAX)],
+        IrTy::I64 => vec![i128::from(i64::MIN), -1, 0, 1, i128::from(i64::MAX)],
+        _ => vec![],
+    };
+    for &cand in extra_vals {
+        if !out.contains(&cand)
+            && crate::domain::Interval::from_ir_ty(ty).is_some_and(|iv| iv.contains(cand))
+        {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+fn gen_val(module: &ModuleIr, ty: &IrTy, rng: &mut u64) -> Option<Val> {
+    match ty {
+        IrTy::Bool => Some(Val::Bool((rng_next(rng) & 1) == 1)),
+        IrTy::U8 => Some(Val::Int(i128::from(rng_next(rng) & 0xff))),
+        IrTy::U16 => Some(Val::Int(i128::from(rng_next(rng) & 0xffff))),
+        IrTy::U32 => Some(Val::Int(i128::from(rng_next(rng) & 0xffff_ffff))),
+        IrTy::U64 => Some(Val::Int(i128::from(rng_next(rng)))),
+        IrTy::I8 => {
+            let v = (rng_next(rng) & 0xff) as u8 as i8;
+            Some(Val::Int(i128::from(v)))
+        }
+        IrTy::I16 => {
+            let v = (rng_next(rng) & 0xffff) as u16 as i16;
+            Some(Val::Int(i128::from(v)))
+        }
+        IrTy::I32 => {
+            let v = (rng_next(rng) & 0xffff_ffff) as u32 as i32;
+            Some(Val::Int(i128::from(v)))
+        }
+        IrTy::I64 => Some(Val::Int(i128::from(rng_next(rng) as i64))),
+        IrTy::Array(inner, len) if *len <= 64 => {
+            let mut items = Vec::with_capacity(*len);
+            for _ in 0..*len {
+                items.push(gen_val(module, inner, rng)?);
+            }
+            Some(Val::Arr(items))
+        }
+        IrTy::Ref { inner, .. } => gen_val(module, inner, rng),
+        IrTy::Named(n) => {
+            let st = module.structs.iter().find(|s| &s.name == n)?;
+            let mut map = BTreeMap::new();
+            for f in &st.fields {
+                map.insert(f.name.clone(), gen_val(module, &f.ty, rng)?);
+            }
+            Some(Val::Struct(map))
+        }
+        _ => None,
+    }
+}
+
+fn collect_array_lens(module: &ModuleIr, ty: &IrTy, out: &mut Vec<usize>) {
+    match ty {
+        IrTy::Array(inner, len) => {
+            if !out.contains(len) {
+                out.push(*len);
+            }
+            collect_array_lens(module, inner, out);
+        }
+        IrTy::Ref { inner, .. } => collect_array_lens(module, inner, out),
+        IrTy::Named(n) => {
+            if let Some(st) = module.structs.iter().find(|s| &s.name == n) {
+                for f in &st.fields {
+                    collect_array_lens(module, &f.ty, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_requires(
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+    env: &BTreeMap<String, Val>,
+) -> bool {
+    let mut interp = Interp {
+        consts,
+        env: env.clone(),
+        steps: 0,
+    };
+    for ct in &func.contracts {
+        if ct.kind == ContractKind::Requires {
+            match interp.eval_expr(&ct.expr) {
+                Ok(v) if v.as_bool() == Some(true) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+fn check_ensures(
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+    env: &BTreeMap<String, Val>,
+    ret_val: Option<&Val>,
+) -> Option<FalsificationHit> {
+    let mut interp = Interp {
+        consts,
+        env: env.clone(),
+        steps: 0,
+    };
+    if let Some(rv) = ret_val {
+        interp.env.insert("result".to_owned(), rv.clone());
+    }
+    for ct in &func.contracts {
+        if ct.kind == ContractKind::Ensures {
+            match interp.eval_expr(&ct.expr) {
+                Ok(v) if v.as_bool() == Some(true) => {}
+                Ok(_) => {
+                    return Some(FalsificationHit {
+                        kind: "OBL_ENSURES",
+                        line: ct.span.line,
+                        col: ct.span.col,
+                        cex: format!(
+                            "ensures violated with result={}",
+                            ret_val.map_or_else(|| "()".to_owned(), Val::fmt_short)
+                        ),
+                    });
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+    None
+}
+
+fn format_inputs(func: &FnIr, env: &BTreeMap<String, Val>) -> String {
+    let parts: Vec<String> = func
+        .params
+        .iter()
+        .filter_map(|(n, _, _)| env.get(n).map(|v| format!("{n}={}", v.fmt_short())))
+        .collect();
+    parts.join(", ")
+}
+
+fn run_one_input(
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+    input_env: &BTreeMap<String, Val>,
+) -> Option<FalsificationHit> {
+    if !check_requires(func, consts, input_env) {
+        return None;
+    }
+    let mut interp = Interp {
+        consts,
+        env: input_env.clone(),
+        steps: 0,
+    };
+    let inputs_str = format_inputs(func, input_env);
+    let ret = match interp.eval_block_val(&func.body) {
+        Ok(v) => {
+            if func.ret_ty == IrTy::Unit {
+                None
+            } else {
+                Some(v)
+            }
+        }
+        Err(Flow::Return(rv)) => rv,
+        Err(Flow::Fault(kind, line, col, detail)) => {
+            let mut cex = format!("{kind} ({detail}) at {inputs_str}");
+            cex = scrub_secret_text(&cex);
+            if cex.len() > MAX_CEX_LEN {
+                cex.truncate(MAX_CEX_LEN);
+            }
+            return Some(FalsificationHit {
+                kind,
+                line,
+                col,
+                cex,
+            });
+        }
+        Err(_) => return None,
+    };
+    if let Some(mut hit) = check_ensures(func, consts, input_env, ret.as_ref()) {
+        let mut cex = format!("{} at {inputs_str}", hit.cex);
+        cex = scrub_secret_text(&cex);
+        if cex.len() > MAX_CEX_LEN {
+            cex.truncate(MAX_CEX_LEN);
+        }
+        hit.cex = cex;
+        return Some(hit);
+    }
+    None
+}
+
+/// Attempts bounded concrete falsification on a pure function.
+pub fn try_falsify(
+    module: &ModuleIr,
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+) -> Option<FalsificationHit> {
+    if !func.declared_effects.is_empty() || !func.inferred_effects.is_empty() {
+        return None;
+    }
+    if func.params.is_empty() {
+        return run_one_input(func, consts, &BTreeMap::new());
+    }
+
+    let mut extra_lens = Vec::new();
+    for (_, ty, _) in &func.params {
+        collect_array_lens(module, ty, &mut extra_lens);
+    }
+    let mut extra_ints = Vec::new();
+    for &n in &extra_lens {
+        if let Ok(len_i) = i128::try_from(n) {
+            for cand in [len_i.saturating_sub(1), len_i, len_i.saturating_add(1)] {
+                if cand >= 0 && !extra_ints.contains(&cand) {
+                    extra_ints.push(cand);
+                }
+            }
+        }
+    }
+    for ct in &func.contracts {
+        collect_expr_ints(&ct.expr, &mut extra_ints);
+    }
+
+    // 1. Deterministic boundary vectors for small scalar signatures.
+    if func.params.len() <= 3
+        && func
+            .params
+            .iter()
+            .all(|(_, ty, _)| crate::domain::Interval::from_ir_ty(ty).is_some())
+    {
+        let mut envs: Vec<BTreeMap<String, Val>> = vec![BTreeMap::new()];
+        for (pname, pty, _) in &func.params {
+            let vals = gen_boundary_ints(pty, &extra_ints);
+            let mut next = Vec::new();
+            for base in &envs {
+                for &v in &vals {
+                    if next.len() >= 192 {
+                        break;
+                    }
+                    let mut e = base.clone();
+                    let val = if *pty == IrTy::Bool {
+                        Val::Bool(v != 0)
+                    } else {
+                        Val::Int(v)
+                    };
+                    e.insert(pname.clone(), val);
+                    next.push(e);
+                }
+            }
+            envs = next;
+        }
+        for e in &envs {
+            if let Some(hit) = run_one_input(func, consts, e) {
+                return Some(hit);
+            }
+        }
+    }
+
+    // 2. Targeted mixed-type boundary samples (non-scalar params paired with interesting ints).
+    if !extra_ints.is_empty() && func.params.len() <= 4 {
+        let mut rng_m = PRNG_SEED ^ 0xA5A5;
+        for &cand in &extra_ints {
+            let mut env = BTreeMap::new();
+            let mut ok = true;
+            for (pname, pty, _) in &func.params {
+                if let Some(iv) = crate::domain::Interval::from_ir_ty(pty)
+                    && iv.contains(cand)
+                {
+                    let val = if *pty == IrTy::Bool {
+                        Val::Bool(cand != 0)
+                    } else {
+                        Val::Int(cand)
+                    };
+                    env.insert(pname.clone(), val);
+                } else if let Some(v) = gen_val(module, pty, &mut rng_m) {
+                    env.insert(pname.clone(), v);
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && let Some(hit) = run_one_input(func, consts, &env) {
+                return Some(hit);
+            }
+        }
+    }
+
+    // 3. Seeded deterministic PRNG samples.
+    let mut rng = PRNG_SEED;
+    for _ in 0..PRNG_SAMPLES {
+        let mut env = BTreeMap::new();
+        for (pname, pty, _) in &func.params {
+            let v = gen_val(module, pty, &mut rng)?;
+            env.insert(pname.clone(), v);
+        }
+        if let Some(hit) = run_one_input(func, consts, &env) {
+            return Some(hit);
+        }
+    }
+    None
+}

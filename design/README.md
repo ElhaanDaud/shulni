@@ -26,6 +26,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [arcade.md](./arcade.md) | Proposed | Standalone procedural 3D WebGL2 arcade (`sn-arcade`) and `EFFECT: BREAKER` design. |
 | [rfc-blood-matrix.md](./rfc-blood-matrix.md) | Draft | Pre-freeze Shulni vs. `anomalyco/blood` divergence matrix, Stage 0 repairs, `G0`/`G2` protocols, and `v0.3.0` `wasm32` boundaries. |
 | [rfc-contracts-verify.md](./rfc-contracts-verify.md) | Implemented | Opt-in `requires`/`ensures` `Check Tier 0` hardening, `edit-CAS --lock-contracts`, and stateless `cargo xtask sn-diff`. |
+| [rfc-verify-lane-v1.md](./rfc-verify-lane-v1.md) | Implemented | Isolated pure-Rust `Verify Lane V1` interval and difference-bound prover (`crates/sn-verify`). |
 
 ## Related Directories
 

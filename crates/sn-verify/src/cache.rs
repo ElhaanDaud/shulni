@@ -1,0 +1,82 @@
+//! Opt-in SHA-256 content-addressed provenance cache for `sn-verify`.
+
+use srx_sn::inspect::scrub_secret_text;
+use srx_sn::sha256::sha256_hex;
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.0";
+
+/// Multi-input provenance record stored per cached function verdict.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedVerdict {
+    pub verdict: String,
+    pub proved: usize,
+    pub refuted: usize,
+    pub unknown: usize,
+    pub cex: String,
+}
+
+/// Computes the deterministic SHA-256 provenance cache key for one function.
+pub fn provenance_key(
+    source_hash: &str,
+    sig_hash: &str,
+    contract_hash: &str,
+    body_hash: &str,
+    dep_env_hash: &str,
+) -> String {
+    let payload = format!(
+        "{VERIFIER_VERSION}\n{source_hash}\n{sig_hash}\n{contract_hash}\n{body_hash}\n{dep_env_hash}"
+    );
+    sha256_hex(payload.as_bytes())
+}
+
+pub fn load(cache_dir: &Path, key: &str) -> Option<CachedVerdict> {
+    let path = cache_dir.join(format!("{key}.v1"));
+    let text = fs::read_to_string(path).ok()?;
+    let mut verdict: Option<String> = None;
+    let mut proved = 0usize;
+    let mut refuted = 0usize;
+    let mut unknown = 0usize;
+    let mut cex = String::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("verdict=") {
+            verdict = Some(v.to_owned());
+        } else if let Some(v) = line.strip_prefix("proved=") {
+            proved = v.parse::<usize>().ok()?;
+        } else if let Some(v) = line.strip_prefix("refuted=") {
+            refuted = v.parse::<usize>().ok()?;
+        } else if let Some(v) = line.strip_prefix("unknown=") {
+            unknown = v.parse::<usize>().ok()?;
+        } else if let Some(v) = line.strip_prefix("cex=") {
+            cex = v.to_owned();
+        }
+    }
+    Some(CachedVerdict {
+        verdict: verdict?,
+        proved,
+        refuted,
+        unknown,
+        cex,
+    })
+}
+
+pub fn store(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<(), String> {
+    fs::create_dir_all(cache_dir)
+        .map_err(|e| format!("failed creating cache dir '{}': {e}", cache_dir.display()))?;
+    let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
+    let body = format!(
+        "verdict={}\nproved={}\nrefuted={}\nunknown={}\ncex={safe_cex}\n",
+        entry.verdict, entry.proved, entry.refuted, entry.unknown
+    );
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = cache_dir.join(format!("{key}.{}.{nanos}.tmp", std::process::id()));
+    let dst = cache_dir.join(format!("{key}.v1"));
+    fs::write(&tmp, body).map_err(|e| format!("failed writing cache temp file: {e}"))?;
+    fs::rename(&tmp, &dst).map_err(|e| format!("failed renaming cache file: {e}"))?;
+    Ok(())
+}

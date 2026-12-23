@@ -1,0 +1,769 @@
+//! Sound `i128` interval, non-zero, difference-bound, and sum-upper-bound domain.
+
+use srx_sn::frontend::{BinOp, Expr, UnOp};
+use srx_sn::ir::IrTy;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_REL_ENTRIES: usize = 128;
+
+/// Closed integer interval `[lo, hi]` over `i128`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub lo: i128,
+    pub hi: i128,
+}
+
+impl Interval {
+    pub const fn new(lo: i128, hi: i128) -> Self {
+        Self { lo, hi }
+    }
+
+    pub const fn bottom() -> Self {
+        Self { lo: 1, hi: 0 }
+    }
+
+    pub const fn top() -> Self {
+        Self {
+            lo: i128::MIN / 4,
+            hi: i128::MAX / 4,
+        }
+    }
+
+    pub const fn singleton(v: i128) -> Self {
+        Self { lo: v, hi: v }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.lo > self.hi
+    }
+
+    pub const fn contains(self, v: i128) -> bool {
+        !self.is_empty() && v >= self.lo && v <= self.hi
+    }
+
+    pub fn from_ir_ty(ty: &IrTy) -> Option<Self> {
+        match ty {
+            IrTy::Bool => Some(Self::new(0, 1)),
+            IrTy::U8 => Some(Self::new(0, i128::from(u8::MAX))),
+            IrTy::U16 => Some(Self::new(0, i128::from(u16::MAX))),
+            IrTy::U32 => Some(Self::new(0, i128::from(u32::MAX))),
+            IrTy::U64 => Some(Self::new(0, i128::from(u64::MAX))),
+            IrTy::I8 => Some(Self::new(i128::from(i8::MIN), i128::from(i8::MAX))),
+            IrTy::I16 => Some(Self::new(i128::from(i16::MIN), i128::from(i16::MAX))),
+            IrTy::I32 => Some(Self::new(i128::from(i32::MIN), i128::from(i32::MAX))),
+            IrTy::I64 => Some(Self::new(i128::from(i64::MIN), i128::from(i64::MAX))),
+            _ => None,
+        }
+    }
+
+    pub fn intersect(self, other: Self) -> Self {
+        let lo = self.lo.max(other.lo);
+        let hi = self.hi.min(other.hi);
+        if lo > hi {
+            Self::bottom()
+        } else {
+            Self { lo, hi }
+        }
+    }
+
+    pub fn join(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+        }
+    }
+
+    pub fn iv_add(self, other: Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return Self::bottom();
+        }
+        Self::new(
+            self.lo.saturating_add(other.lo),
+            self.hi.saturating_add(other.hi),
+        )
+    }
+
+    pub fn iv_sub(self, other: Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return Self::bottom();
+        }
+        Self::new(
+            self.lo.saturating_sub(other.hi),
+            self.hi.saturating_sub(other.lo),
+        )
+    }
+
+    pub fn iv_neg(self) -> Self {
+        if self.is_empty() {
+            return Self::bottom();
+        }
+        Self::new(self.hi.saturating_neg(), self.lo.saturating_neg())
+    }
+
+    pub fn iv_mul(self, other: Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return Self::bottom();
+        }
+        let p1 = self.lo.saturating_mul(other.lo);
+        let p2 = self.lo.saturating_mul(other.hi);
+        let p3 = self.hi.saturating_mul(other.lo);
+        let p4 = self.hi.saturating_mul(other.hi);
+        let lo = p1.min(p2).min(p3).min(p4);
+        let hi = p1.max(p2).max(p3).max(p4);
+        Self::new(lo, hi)
+    }
+
+    pub fn iv_div(self, other: Self) -> Self {
+        if self.is_empty() || other.is_empty() || other.contains(0) {
+            return Self::top();
+        }
+        let qs = [
+            self.lo.checked_div(other.lo),
+            self.lo.checked_div(other.hi),
+            self.hi.checked_div(other.lo),
+            self.hi.checked_div(other.hi),
+        ];
+        let mut lo: Option<i128> = None;
+        let mut hi: Option<i128> = None;
+        for q in qs.into_iter().flatten() {
+            lo = Some(lo.map_or(q, |v| v.min(q)));
+            hi = Some(hi.map_or(q, |v| v.max(q)));
+        }
+        match (lo, hi) {
+            (Some(l), Some(h)) => Self::new(l, h),
+            _ => Self::top(),
+        }
+    }
+
+    pub fn iv_rem(self, other: Self) -> Self {
+        if self.is_empty() || other.is_empty() || other.contains(0) {
+            return Self::top();
+        }
+        let max_abs = other
+            .lo
+            .saturating_abs()
+            .max(other.hi.saturating_abs())
+            .saturating_sub(1);
+        if self.lo >= 0 {
+            Self::new(0, max_abs.min(self.hi))
+        } else {
+            Self::new(max_abs.saturating_neg(), max_abs)
+        }
+    }
+
+    pub fn iv_bitand(self, other: Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return Self::bottom();
+        }
+        if self.lo >= 0 && other.lo >= 0 {
+            Self::new(0, self.hi.min(other.hi))
+        } else if other.lo == other.hi && other.lo >= 0 {
+            Self::new(0, other.lo)
+        } else if self.lo == self.hi && self.lo >= 0 {
+            Self::new(0, self.lo)
+        } else {
+            Self::top()
+        }
+    }
+
+    pub fn iv_shl(self, rhs: Self) -> Self {
+        if self.is_empty() || rhs.is_empty() || rhs.lo < 0 || rhs.hi > 63 {
+            return Self::top();
+        }
+        if self.lo >= 0 {
+            let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
+            let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
+            let lo = self.lo.checked_shl(s_lo).unwrap_or(0);
+            let hi = self.hi.checked_shl(s_hi).unwrap_or(i128::MAX / 4);
+            if lo <= hi {
+                return Self::new(lo, hi);
+            }
+        }
+        Self::top()
+    }
+
+    pub fn iv_shr(self, rhs: Self) -> Self {
+        if self.is_empty() || rhs.is_empty() || rhs.lo < 0 || rhs.hi > 63 {
+            return Self::top();
+        }
+        if self.lo >= 0 {
+            let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
+            let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
+            let lo = self.lo.checked_shr(s_hi).unwrap_or(0);
+            let hi = self.hi.checked_shr(s_lo).unwrap_or(self.hi);
+            if lo <= hi {
+                return Self::new(lo, hi);
+            }
+        }
+        Self::top()
+    }
+}
+
+/// Optional exact linear alias tracked for local `let` bindings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinearForm {
+    Alias(String),
+    AddConst(String, i128),
+    AddVars(String, String),
+}
+
+/// Relational abstract state combining intervals, non-zero marks, difference bounds,
+/// sum upper bounds, and linear aliases.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RelEnv {
+    pub unreachable: bool,
+    pub vars: BTreeMap<String, Interval>,
+    pub non_zero: BTreeSet<String>,
+    /// `(a, b) -> c` encodes `a - b <= c`.
+    pub diffs: BTreeMap<(String, String), i128>,
+    /// Canonical `(min(a, b), max(a, b)) -> c` encodes `a + b <= c`.
+    pub sum_upper: BTreeMap<(String, String), i128>,
+    pub exact_exprs: BTreeMap<String, LinearForm>,
+}
+
+impl RelEnv {
+    pub fn unreachable() -> Self {
+        Self {
+            unreachable: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn interval_of(&self, name: &str) -> Interval {
+        let mut iv = self.vars.get(name).copied().unwrap_or_else(Interval::top);
+        if let Some(form) = self.exact_exprs.get(name) {
+            match form {
+                LinearForm::Alias(src) => {
+                    iv = iv.intersect(self.interval_of_raw(src));
+                }
+                LinearForm::AddConst(src, k) => {
+                    iv = iv.intersect(self.interval_of_raw(src).iv_add(Interval::singleton(*k)));
+                }
+                LinearForm::AddVars(a, b) => {
+                    let mut sum_iv = self.interval_of_raw(a).iv_add(self.interval_of_raw(b));
+                    if let Some(cap) = self.get_sum_upper(a, b) {
+                        sum_iv = sum_iv.intersect(Interval::new(i128::MIN / 4, cap));
+                    }
+                    iv = iv.intersect(sum_iv);
+                }
+            }
+        }
+        iv
+    }
+
+    fn interval_of_raw(&self, name: &str) -> Interval {
+        self.vars.get(name).copied().unwrap_or_else(Interval::top)
+    }
+
+    pub fn is_non_zero(&self, name: &str) -> bool {
+        if self.non_zero.contains(name) {
+            return true;
+        }
+        !self.interval_of(name).contains(0)
+    }
+
+    pub fn get_sum_upper(&self, a: &str, b: &str) -> Option<i128> {
+        let key = canonical_pair(a, b);
+        self.sum_upper.get(&key).copied()
+    }
+
+    pub fn add_sum_upper(&mut self, a: &str, b: &str, cap: i128) {
+        if self.sum_upper.len() >= MAX_REL_ENTRIES
+            && !self.sum_upper.contains_key(&canonical_pair(a, b))
+        {
+            return;
+        }
+        let key = canonical_pair(a, b);
+        let entry = self.sum_upper.entry(key).or_insert(cap);
+        if cap < *entry {
+            *entry = cap;
+        }
+        // Sound single-variable tightening when the sibling is known non-negative.
+        let ia = self.interval_of(a);
+        let ib = self.interval_of(b);
+        if ib.lo >= 0 {
+            self.tighten(a, Interval::new(i128::MIN / 4, cap.saturating_sub(ib.lo)));
+        }
+        if ia.lo >= 0 {
+            self.tighten(b, Interval::new(i128::MIN / 4, cap.saturating_sub(ia.lo)));
+        }
+    }
+
+    pub fn add_diff(&mut self, a: &str, b: &str, c: i128) {
+        if a == b {
+            if c < 0 {
+                self.unreachable = true;
+            }
+            return;
+        }
+        if self.diffs.len() >= MAX_REL_ENTRIES
+            && !self.diffs.contains_key(&(a.to_owned(), b.to_owned()))
+        {
+            return;
+        }
+        let key = (a.to_owned(), b.to_owned());
+        let entry = self.diffs.entry(key).or_insert(c);
+        if c < *entry {
+            *entry = c;
+        }
+        // Propagate bounds from `b` to `a` and from `a` to `b`.
+        let ia = self.interval_of_raw(a);
+        let ib = self.interval_of_raw(b);
+        self.tighten(a, Interval::new(i128::MIN / 4, ib.hi.saturating_add(c)));
+        self.tighten(b, Interval::new(ia.lo.saturating_sub(c), i128::MAX / 4));
+    }
+
+    pub fn tighten(&mut self, name: &str, bound: Interval) {
+        let cur = self.vars.get(name).copied().unwrap_or_else(Interval::top);
+        let next = cur.intersect(bound);
+        if next.is_empty() {
+            self.unreachable = true;
+            return;
+        }
+        self.vars.insert(name.to_owned(), next);
+        if !next.contains(0) {
+            self.non_zero.insert(name.to_owned());
+        } else if self.non_zero.contains(name) && next.lo == 0 && next.hi == 0 {
+            self.unreachable = true;
+        }
+    }
+
+    pub fn set_var(&mut self, name: &str, iv: Interval, form: Option<LinearForm>) {
+        self.invalidate_var(name);
+        if iv.is_empty() {
+            self.unreachable = true;
+            return;
+        }
+        self.vars.insert(name.to_owned(), iv);
+        if !iv.contains(0) {
+            self.non_zero.insert(name.to_owned());
+        }
+        if let Some(f) = form {
+            match &f {
+                LinearForm::Alias(src) => {
+                    self.add_diff(name, src, 0);
+                    self.add_diff(src, name, 0);
+                    if self.non_zero.contains(src) {
+                        self.non_zero.insert(name.to_owned());
+                    }
+                    let related: Vec<(String, i128)> = self
+                        .sum_upper
+                        .iter()
+                        .filter_map(|((x, y), cap)| {
+                            if x == src && y != name {
+                                Some((y.clone(), *cap))
+                            } else if y == src && x != name {
+                                Some((x.clone(), *cap))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for (other, cap) in related {
+                        self.add_sum_upper(name, &other, cap);
+                    }
+                }
+                LinearForm::AddConst(src, k) => {
+                    self.add_diff(name, src, *k);
+                    self.add_diff(src, name, k.saturating_neg());
+                }
+                LinearForm::AddVars(a, b) => {
+                    if let Some(cap) = self.get_sum_upper(a, b) {
+                        self.tighten(name, Interval::new(i128::MIN / 4, cap));
+                    }
+                }
+            }
+            self.exact_exprs.insert(name.to_owned(), f);
+        }
+    }
+
+    pub fn invalidate_var(&mut self, prefix: &str) {
+        let dot_prefix = format!("{prefix}.");
+        let matches = |k: &str| k == prefix || k.starts_with(&dot_prefix);
+        self.vars.retain(|k, _| !matches(k));
+        self.non_zero.retain(|k| !matches(k));
+        self.diffs.retain(|(a, b), _| !matches(a) && !matches(b));
+        self.sum_upper
+            .retain(|(a, b), _| !matches(a) && !matches(b));
+        self.exact_exprs.retain(|k, form| {
+            if matches(k) {
+                return false;
+            }
+            match form {
+                LinearForm::Alias(s) | LinearForm::AddConst(s, _) => !matches(s),
+                LinearForm::AddVars(a, b) => !matches(a) && !matches(b),
+            }
+        });
+    }
+
+    pub fn join(&self, other: &Self) -> Self {
+        if self.unreachable {
+            return other.clone();
+        }
+        if other.unreachable {
+            return self.clone();
+        }
+        let mut vars = BTreeMap::new();
+        for (k, v1) in &self.vars {
+            if let Some(v2) = other.vars.get(k) {
+                vars.insert(k.clone(), v1.join(*v2));
+            }
+        }
+        let non_zero: BTreeSet<String> = self
+            .non_zero
+            .intersection(&other.non_zero)
+            .cloned()
+            .collect();
+        let mut diffs = BTreeMap::new();
+        for (k, c1) in &self.diffs {
+            if let Some(c2) = other.diffs.get(k) {
+                diffs.insert(k.clone(), (*c1).max(*c2));
+            }
+        }
+        let mut sum_upper = BTreeMap::new();
+        for (k, c1) in &self.sum_upper {
+            if let Some(c2) = other.sum_upper.get(k) {
+                sum_upper.insert(k.clone(), (*c1).max(*c2));
+            }
+        }
+        let mut exact_exprs = BTreeMap::new();
+        for (k, f1) in &self.exact_exprs {
+            if other.exact_exprs.get(k) == Some(f1) {
+                exact_exprs.insert(k.clone(), f1.clone());
+            }
+        }
+        Self {
+            unreachable: false,
+            vars,
+            non_zero,
+            diffs,
+            sum_upper,
+            exact_exprs,
+        }
+    }
+
+    /// Evaluates a pure expression to an interval and optional linear form.
+    pub fn eval_interval(
+        &self,
+        expr: &Expr,
+        consts: &BTreeMap<String, i128>,
+    ) -> (Interval, Option<LinearForm>) {
+        match expr {
+            Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None),
+            Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None),
+            Expr::Ident(name, _) => {
+                if let Some(c) = consts.get(name) {
+                    (Interval::singleton(*c), None)
+                } else {
+                    (
+                        self.interval_of(name),
+                        Some(LinearForm::Alias(name.clone())),
+                    )
+                }
+            }
+            Expr::Field { .. } => {
+                if let Some(path) = expr_to_path(expr) {
+                    (self.interval_of(&path), Some(LinearForm::Alias(path)))
+                } else {
+                    (Interval::top(), None)
+                }
+            }
+            Expr::Unary {
+                op, expr: inner, ..
+            } => {
+                let (iv, _) = self.eval_interval(inner, consts);
+                let out = match op {
+                    UnOp::Neg => iv.iv_neg(),
+                    UnOp::Not => {
+                        if iv == Interval::singleton(0) {
+                            Interval::singleton(1)
+                        } else if iv == Interval::singleton(1) {
+                            Interval::singleton(0)
+                        } else {
+                            Interval::new(0, 1)
+                        }
+                    }
+                    UnOp::BitNot => Interval::top(),
+                };
+                (out, None)
+            }
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let (li, lf) = self.eval_interval(lhs, consts);
+                let (ri, rf) = self.eval_interval(rhs, consts);
+                let form = match op {
+                    BinOp::Add => match (lf, rf) {
+                        (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) => {
+                            Some(LinearForm::AddVars(a, b))
+                        }
+                        (Some(LinearForm::Alias(a)), None) if ri.lo == ri.hi => {
+                            Some(LinearForm::AddConst(a, ri.lo))
+                        }
+                        (None, Some(LinearForm::Alias(b))) if li.lo == li.hi => {
+                            Some(LinearForm::AddConst(b, li.lo))
+                        }
+                        _ => None,
+                    },
+                    BinOp::Sub => match (lf, rf) {
+                        (Some(LinearForm::Alias(a)), None) if ri.lo == ri.hi => {
+                            Some(LinearForm::AddConst(a, ri.lo.saturating_neg()))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let mut iv = match op {
+                    BinOp::Add => li.iv_add(ri),
+                    BinOp::Sub => li.iv_sub(ri),
+                    BinOp::Mul => li.iv_mul(ri),
+                    BinOp::Div => li.iv_div(ri),
+                    BinOp::Rem => li.iv_rem(ri),
+                    BinOp::BitAnd => li.iv_bitand(ri),
+                    BinOp::Shl => li.iv_shl(ri),
+                    BinOp::Shr => li.iv_shr(ri),
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or => Interval::new(0, 1),
+                    BinOp::BitOr | BinOp::BitXor => Interval::top(),
+                };
+                if matches!(op, BinOp::Add)
+                    && let Some(LinearForm::AddVars(a, b)) = &form
+                    && let Some(cap) = self.get_sum_upper(a, b)
+                {
+                    iv = iv.intersect(Interval::new(i128::MIN / 4, cap));
+                }
+                (iv, form)
+            }
+            _ => (Interval::top(), None),
+        }
+    }
+
+    /// Refines `self` assuming `expr` evaluates to `truth`.
+    pub fn refine_cond(&mut self, expr: &Expr, truth: bool, consts: &BTreeMap<String, i128>) {
+        if self.unreachable {
+            return;
+        }
+        match expr {
+            Expr::Bool(b, _) => {
+                if *b != truth {
+                    self.unreachable = true;
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Not,
+                expr: inner,
+                ..
+            } => {
+                self.refine_cond(inner, !truth, consts);
+            }
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
+                if truth {
+                    self.refine_cond(lhs, true, consts);
+                    self.refine_cond(rhs, true, consts);
+                } else {
+                    let mut left_false = self.clone();
+                    left_false.refine_cond(lhs, false, consts);
+                    let mut right_false = self.clone();
+                    right_false.refine_cond(lhs, true, consts);
+                    right_false.refine_cond(rhs, false, consts);
+                    *self = left_false.join(&right_false);
+                }
+            }
+            Expr::Bin {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                if !truth {
+                    self.refine_cond(lhs, false, consts);
+                    self.refine_cond(rhs, false, consts);
+                } else {
+                    let mut left_true = self.clone();
+                    left_true.refine_cond(lhs, true, consts);
+                    let mut right_true = self.clone();
+                    right_true.refine_cond(lhs, false, consts);
+                    right_true.refine_cond(rhs, true, consts);
+                    *self = left_true.join(&right_true);
+                }
+            }
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let eff_op = if truth { Some(*op) } else { negate_cmp(*op) };
+                if let Some(cmp_op) = eff_op {
+                    self.refine_cmp(cmp_op, lhs, rhs, consts);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn refine_cmp(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, consts: &BTreeMap<String, i128>) {
+        // Handle `x <= C - y` and `x < C - y` sum-bound forms before generic interval narrowing.
+        if let Some(lx) = expr_to_path(lhs)
+            && let Expr::Bin {
+                op: BinOp::Sub,
+                lhs: sub_l,
+                rhs: sub_r,
+                ..
+            } = rhs
+            && let (li, None) = self.eval_interval(sub_l, consts)
+            && li.lo == li.hi
+            && let Some(ry) = expr_to_path(sub_r)
+        {
+            match op {
+                BinOp::Le => {
+                    self.add_sum_upper(&lx, &ry, li.lo);
+                    return;
+                }
+                BinOp::Lt => {
+                    self.add_sum_upper(&lx, &ry, li.lo.saturating_sub(1));
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let (li, _) = self.eval_interval(lhs, consts);
+        let (ri, _) = self.eval_interval(rhs, consts);
+        let lpath = expr_to_path(lhs).filter(|p| !consts.contains_key(p));
+        let rpath = expr_to_path(rhs).filter(|p| !consts.contains_key(p));
+
+        match op {
+            BinOp::Eq => {
+                let both = li.intersect(ri);
+                if both.is_empty() {
+                    self.unreachable = true;
+                    return;
+                }
+                if let Some(lp) = &lpath {
+                    self.tighten(lp, both);
+                }
+                if let Some(rp) = &rpath {
+                    self.tighten(rp, both);
+                }
+                if let (Some(lp), Some(rp)) = (&lpath, &rpath) {
+                    self.add_diff(lp, rp, 0);
+                    self.add_diff(rp, lp, 0);
+                }
+            }
+            BinOp::Ne => {
+                if let (Some(lp), _) = (&lpath, &rpath)
+                    && ri.lo == ri.hi
+                {
+                    if ri.lo == 0 {
+                        self.non_zero.insert(lp.clone());
+                        if li.lo == 0 {
+                            self.tighten(lp, Interval::new(1, li.hi));
+                        }
+                        if li.hi == 0 {
+                            self.tighten(lp, Interval::new(li.lo, -1));
+                        }
+                    } else if li.lo == ri.lo {
+                        self.tighten(lp, Interval::new(li.lo.saturating_add(1), li.hi));
+                    } else if li.hi == ri.lo {
+                        self.tighten(lp, Interval::new(li.lo, li.hi.saturating_sub(1)));
+                    }
+                }
+                if let (_, Some(rp)) = (&lpath, &rpath)
+                    && li.lo == li.hi
+                {
+                    if li.lo == 0 {
+                        self.non_zero.insert(rp.clone());
+                        if ri.lo == 0 {
+                            self.tighten(rp, Interval::new(1, ri.hi));
+                        }
+                        if ri.hi == 0 {
+                            self.tighten(rp, Interval::new(ri.lo, -1));
+                        }
+                    } else if ri.lo == li.lo {
+                        self.tighten(rp, Interval::new(ri.lo.saturating_add(1), ri.hi));
+                    } else if ri.hi == li.lo {
+                        self.tighten(rp, Interval::new(ri.lo, ri.hi.saturating_sub(1)));
+                    }
+                }
+            }
+            BinOp::Le => {
+                if let Some(lp) = &lpath {
+                    self.tighten(lp, Interval::new(i128::MIN / 4, ri.hi));
+                }
+                if let Some(rp) = &rpath {
+                    self.tighten(rp, Interval::new(li.lo, i128::MAX / 4));
+                }
+                if let (Some(lp), Some(rp)) = (&lpath, &rpath) {
+                    self.add_diff(lp, rp, 0);
+                }
+            }
+            BinOp::Lt => {
+                if let Some(lp) = &lpath {
+                    self.tighten(lp, Interval::new(i128::MIN / 4, ri.hi.saturating_sub(1)));
+                }
+                if let Some(rp) = &rpath {
+                    self.tighten(rp, Interval::new(li.lo.saturating_add(1), i128::MAX / 4));
+                }
+                if let (Some(lp), Some(rp)) = (&lpath, &rpath) {
+                    self.add_diff(lp, rp, -1);
+                }
+            }
+            BinOp::Ge => self.refine_cmp(BinOp::Le, rhs, lhs, consts),
+            BinOp::Gt => self.refine_cmp(BinOp::Lt, rhs, lhs, consts),
+            _ => {}
+        }
+    }
+
+    /// Returns `true` when `expr` is definitely satisfied under `self`.
+    pub fn proves_cond(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> bool {
+        if self.unreachable {
+            return true;
+        }
+        let mut negated = self.clone();
+        negated.refine_cond(expr, false, consts);
+        negated.unreachable
+    }
+}
+
+fn canonical_pair(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_owned(), b.to_owned())
+    } else {
+        (b.to_owned(), a.to_owned())
+    }
+}
+
+fn negate_cmp(op: BinOp) -> Option<BinOp> {
+    match op {
+        BinOp::Eq => Some(BinOp::Ne),
+        BinOp::Ne => Some(BinOp::Eq),
+        BinOp::Lt => Some(BinOp::Ge),
+        BinOp::Le => Some(BinOp::Gt),
+        BinOp::Gt => Some(BinOp::Le),
+        BinOp::Ge => Some(BinOp::Lt),
+        _ => None,
+    }
+}
+
+/// Flattens `Ident` and nested `Field` expressions into a dotted path key.
+pub fn expr_to_path(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Ident(n, _) => Some(n.clone()),
+        Expr::Field { target, name, .. } => {
+            let base = expr_to_path(target)?;
+            Some(format!("{base}.{name}"))
+        }
+        _ => None,
+    }
+}

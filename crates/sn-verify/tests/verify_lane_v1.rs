@@ -1,0 +1,255 @@
+//! Integration tests for `Verify Lane V1` (`crates/sn-verify`).
+
+use sn_verify::{VerifyConfig, VerifyVerdict, verify_package, verify_source};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shulni-sn-verify-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String> {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/sn.toml");
+    let report = verify_package(&manifest, &VerifyConfig::default())
+        .map_err(|diags| format!("pkg check failed: {diags:?}"))?;
+
+    assert!(
+        !report.has_refuted(),
+        "unexpected refuted function in stdlib/sn-base: {:#?}",
+        report
+            .functions
+            .iter()
+            .filter(|f| f.verdict == VerifyVerdict::Refuted)
+            .collect::<Vec<_>>()
+    );
+
+    for name in [
+        "trap_mul_u64",
+        "trap_div_u64",
+        "trap_rem_u64",
+        "arena_alloc_zeroed",
+        "slab_acquire",
+    ] {
+        let fn_rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing function '{name}' in stdlib/sn-base report"))?;
+        assert_eq!(
+            fn_rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' to be proved, got {fn_rep:#?}"
+        );
+        assert!(
+            fn_rep.proved > 0,
+            "expected at least one proved obligation in '{name}', got {fn_rep:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn contracts_requires_ensures_div_shift_and_arena_bounds() -> Result<(), String> {
+    let src = "\
+pub struct MiniArena {
+    cursor: U32,
+    buf: [U8; 256],
+}
+
+pub fn doubled(x: U32) -> U32 ! {} requires x >= 1 && x <= 100 ensures result >= 2 && result <= 200 {
+    x + x
+}
+
+pub fn safe_div_shift(a: U64, b: U64, s: U64) -> U64 ! {} requires b != 0 && s < 64 {
+    (a / b) >> s
+}
+
+pub fn arena_peek(a: &MiniArena, idx: U32) -> U8 ! {} requires a.cursor <= 256 && idx < a.cursor {
+    a.buf[idx]
+}
+";
+    let report = verify_source("contracts.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["doubled", "safe_div_shift", "arena_peek"] {
+        let fn_rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing '{name}'"))?;
+        assert_eq!(
+            fn_rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' proved, got {fn_rep:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bounded_falsifier_refutes_bounds_div_and_ensures_with_scrubbed_cex() -> Result<(), String> {
+    let src = "\
+pub fn bad_index(a: [U64; 4], i: U64) -> U64 ! {} requires i <= 4 {
+    a[i]
+}
+
+pub fn bad_div(a: U64, b: U64) -> U64 ! {} {
+    a / b
+}
+
+pub fn bad_ensures(x: U64) -> U64 ! {} requires x <= 10 ensures result > 10 {
+    x
+}
+";
+    let report = verify_source("bad.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    let bi = report.find_fn("bad_index").ok_or("missing bad_index")?;
+    assert_eq!(bi.verdict, VerifyVerdict::Refuted, "got {bi:#?}");
+    assert!(bi.cex.contains("index=4"), "expected index=4 in {}", bi.cex);
+
+    let bd = report.find_fn("bad_div").ok_or("missing bad_div")?;
+    assert_eq!(bd.verdict, VerifyVerdict::Refuted, "got {bd:#?}");
+    assert!(bd.cex.contains("b=0"), "expected b=0 in {}", bd.cex);
+
+    let be = report.find_fn("bad_ensures").ok_or("missing bad_ensures")?;
+    assert_eq!(be.verdict, VerifyVerdict::Refuted, "got {be:#?}");
+    assert!(
+        !be.cex.is_empty() && !be.cex.contains("/Users/"),
+        "unexpected cex: {}",
+        be.cex
+    );
+    Ok(())
+}
+
+#[test]
+fn sn_inv_01_marks_crypto_leaf_and_secret_unsupported() -> Result<(), String> {
+    let src = "\
+@crypto_leaf
+pub fn leaf_op(x: U64) -> U64 ! {} {
+    x
+}
+
+pub fn touch_secret(k: Secret<Bytes>) -> U64 ! {} {
+    0
+}
+";
+    let report = verify_source("sec.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let leaf = report.find_fn("leaf_op").ok_or("missing leaf_op")?;
+    assert_eq!(leaf.verdict, VerifyVerdict::Unsupported);
+    let sec = report
+        .find_fn("touch_secret")
+        .ok_or("missing touch_secret")?;
+    assert_eq!(sec.verdict, VerifyVerdict::Unsupported);
+    Ok(())
+}
+
+#[test]
+fn opaque_callee_reports_unknown_not_proved() -> Result<(), String> {
+    let src = "\
+fn mystery(x: U64) -> U64 {
+    x + 1
+}
+
+pub fn uses_mystery(x: U64) -> U64 ! {} ensures result > 0 {
+    mystery(x)
+}
+";
+    let report = verify_source("unknown.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let fn_rep = report
+        .find_fn("uses_mystery")
+        .ok_or("missing uses_mystery")?;
+    assert_eq!(fn_rep.verdict, VerifyVerdict::Unknown, "got {fn_rep:#?}");
+    Ok(())
+}
+
+#[test]
+fn provenance_cache_hits_and_invalidates_on_body_change() -> Result<(), String> {
+    let tmp = TempDir::new("cache")?;
+    let cfg = VerifyConfig {
+        cache_dir: Some(tmp.path.clone()),
+        ..VerifyConfig::default()
+    };
+    let src_v1 =
+        "pub fn safe_id(x: U32) -> U32 ! {} requires x <= 10 ensures result <= 10 {\n    x\n}\n";
+    let src_v2 = "pub fn safe_id(x: U32) -> U32 ! {} requires x <= 10 ensures result <= 10 {\n    x + 1\n}\n";
+
+    let r1 = verify_source("c.sn", src_v1, &cfg).map_err(|d| format!("{d:?}"))?;
+    assert!(!r1.functions[0].cache_hit);
+    assert_eq!(r1.functions[0].verdict, VerifyVerdict::Proved);
+
+    let r2 = verify_source("c.sn", src_v1, &cfg).map_err(|d| format!("{d:?}"))?;
+    assert!(r2.functions[0].cache_hit);
+    assert_eq!(r2.functions[0].verdict, VerifyVerdict::Proved);
+
+    let r3 = verify_source("c.sn", src_v2, &cfg).map_err(|d| format!("{d:?}"))?;
+    assert!(!r3.functions[0].cache_hit);
+    assert_eq!(r3.functions[0].verdict, VerifyVerdict::Refuted);
+    Ok(())
+}
+
+#[test]
+fn cli_binary_check_and_pkg_check_jsonl_roundtrip() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/sn.toml");
+    let out = Command::new(bin)
+        .args(["pkg-check"])
+        .arg(&manifest)
+        .arg("--json")
+        .output()
+        .map_err(|e| format!("failed running sn-verify: {e}"))?;
+    assert!(
+        out.status.success(),
+        "expected exit 0 for stdlib/sn-base: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"verdict\":\"proved\""), "got: {stdout}");
+    assert!(stdout.contains("\"fn\""), "got: {stdout}");
+    assert!(
+        !stdout.contains("/Users/"),
+        "host path leaked in JSONL: {stdout}"
+    );
+
+    let tmp = TempDir::new("cli")?;
+    let bad = tmp.path.join("bad.sn");
+    fs::write(
+        &bad,
+        "pub fn boom(a: U64, b: U64) -> U64 ! {} {\n    a / b\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let out_bad = Command::new(bin)
+        .args(["check"])
+        .arg(&bad)
+        .arg("--json")
+        .output()
+        .map_err(|e| format!("failed running sn-verify check: {e}"))?;
+    assert_eq!(out_bad.status.code(), Some(1));
+    let bad_stdout = String::from_utf8_lossy(&out_bad.stdout);
+    assert!(
+        bad_stdout.contains("\"verdict\":\"refuted\""),
+        "got: {bad_stdout}"
+    );
+    Ok(())
+}
