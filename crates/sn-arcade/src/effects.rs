@@ -1254,6 +1254,17 @@ impl EffectsGame {
                     [0.98, 0.78, 0.22, 1.0],
                     [0.9, 0.15, 0.65, 0.0],
                 );
+                for bp in 0..p.boss_hp {
+                    let bx = (f32::from(bp) - (f32::from(p.boss_hp) - 1.0) * 0.5) * 0.62;
+                    draw(
+                        MeshId::HexPrism,
+                        Mat4::translation(x + weave + bx, 2.55 + bob, p.z)
+                            .combine(Mat4::rotate_y(self.time_s * 3.0))
+                            .combine(Mat4::scale(0.24, 0.24, 0.24)),
+                        [0.98, 0.35, 0.25, 1.0],
+                        [0.85, 0.2, 0.75, self.flash_timer * 4.0],
+                    );
+                }
             }
         }
         for s in &self.shards {
@@ -1280,8 +1291,17 @@ impl EffectsGame {
             "SHULNI {} {date} | {grade} | Score {} | Streak {} | SRAM {} KiB | Fastest {} ms | {}",
             spec.tag, self.score, self.streak, self.sram_kib, self.fastest_ms, spec.url
         );
+        let boss_hp = self
+            .payloads
+            .iter()
+            .filter(|p| p.active)
+            .map(|p| p.boss_hp)
+            .max()
+            .unwrap_or(0);
+        let focus_on = self.focus_timer > 0.0;
+        let overdrive = self.streak >= 6;
         format!(
-            "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",
+            "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"focus_on\":{focus_on},\"overdrive\":{overdrive},\"boss_hp\":{boss_hp},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",
             self.wave,
             self.hp,
             self.score,

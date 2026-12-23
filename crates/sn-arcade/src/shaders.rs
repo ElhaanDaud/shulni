@@ -42,6 +42,9 @@ vec3 aces(vec3 x){
 }
 void main(){
   vec3 N = normalize(vNrm);
+  if (vPos.y < 0.08) {
+    N = normalize(N + vec3(sin(vPos.x * 8.0) * 0.03, 0.0, sin(vPos.z * 3.0 - uTime * 2.0) * 0.02));
+  }
   vec3 V = normalize(uEye - vPos);
   vec3 L = normalize(vec3(0.45, 0.82, 0.48));
   vec3 L2 = normalize(vec3(-0.55, 0.35, -0.75));
@@ -70,10 +73,17 @@ void main(){
     float gz = abs(fract(vPos.z * 0.25 - uTime * 0.7) - 0.5);
     float gl = smoothstep(0.47, 0.50, max(gx, gz));
     base = mix(base, rimTint * 0.42, gl * 0.55);
+    float r1 = smoothstep(0.22, 0.0, abs(abs(vPos.x) - 1.15));
+    float r2 = smoothstep(0.26, 0.0, abs(abs(vPos.x) - 3.40));
+    base += rimTint * (r1 + r2) * 0.14;
+    float pz = smoothstep(1.15, 0.0, abs(vPos.z + 2.2));
+    float bar = smoothstep(0.14, 0.0, abs(vPos.z + 2.2));
+    base += gateTint * (pz * 0.16 + bar * (0.45 + 0.15 * sin(uTime * 6.0)));
   }
   vec3 F0 = mix(vec3(0.04), base, metal);
   vec3 F = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
-  vec3 hemi = mix(vec3(0.04, 0.08, 0.07), vec3(0.14, 0.25, 0.21), N.y * 0.5 + 0.5);
+  float ao = mix(0.68, 1.0, smoothstep(0.0, 0.45, vPos.y));
+  vec3 hemi = mix(vec3(0.04, 0.08, 0.07), vec3(0.14, 0.25, 0.21), N.y * 0.5 + 0.5) * ao;
   vec3 spec = (ggx(ndh, rough) * F * ndl * 0.74) + (ggx(ndhg, max(rough, 0.12)) * F * ndlg * att * 0.85 * gateTint);
   vec3 diff = base * (1.0 - metal) * (hemi + vec3(1.0, 0.96, 0.90) * ndl * 0.86 + rimTint * ndl2 * 0.34 + gateTint * ndlg * att * 0.55);
   float rim = pow(1.0 - ndv, 3.0);
@@ -87,7 +97,8 @@ void main(){
   vec3 col = diff + spec + rimCol + base * (em * vein + fl * 0.28) + rimTint * pulse;
   float dist = length(uEye - vPos);
   float fog = clamp((dist - 10.0) / 36.0, 0.0, 1.0);
-  vec3 fogCol = mix(vec3(0.031, 0.141, 0.102), rimTint * 0.20, smoothstep(14.0, 38.0, -vPos.z));
+  float shaft = smoothstep(4.5, 0.0, abs(vPos.x)) * smoothstep(12.0, 34.0, -vPos.z) * 0.22;
+  vec3 fogCol = mix(vec3(0.031, 0.141, 0.102), rimTint * 0.20, smoothstep(14.0, 38.0, -vPos.z)) + rimTint * shaft;
   col = mix(col, fogCol, fog);
   fragColor = vec4(pow(aces(max(col, vec3(0.0))), vec3(0.4545)), uColor.a);
 }

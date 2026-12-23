@@ -189,6 +189,8 @@ mod tests {
     fn glsl_and_boot_js_stay_within_budget() {
         assert!(VS_SRC.len() + FS_SRC.len() <= GLSL_MAX_BYTES);
         assert!(FS_SRC.contains("uEye.x * 3.33"));
+        assert!(FS_SRC.contains("abs(vPos.z + 2.2)"));
+        assert!(FS_SRC.contains("smoothstep(0.0, 0.45, vPos.y)"));
         let js = render_boot_js();
         assert!(js.contains("arcade_init"));
         assert!(js.contains("webgl2"));
@@ -201,6 +203,8 @@ mod tests {
             "arcade-streak",
             "arcade-grade",
             "arcade-rule",
+            "arcade-overdrive",
+            "boss_hp",
         ] {
             assert!(js.contains(needle), "missing {needle} in boot.js");
         }
@@ -450,6 +454,7 @@ mod tests {
             boss_hp: 3,
         });
         b.player_lane = 1;
+        assert!(b.hud_json().contains("\"boss_hp\":3"));
         b.apply_action(Action::Deny, &mut Vec::new());
         assert_eq!(b.payloads[0].boss_hp, 2);
         assert_eq!(b.payloads[0].lane, 2);
@@ -468,6 +473,7 @@ mod tests {
         assert!(b.score - before_kill >= 1_000);
 
         b.streak = 6;
+        assert!(b.hud_json().contains("\"overdrive\":true"));
         let mut out = Vec::new();
         assert!(b.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
         b.reduced_motion = true;

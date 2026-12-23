@@ -90,7 +90,7 @@ const ho=m.getUint32(p+OH,true),hl=m.getUint32(p+OL,true);
 if(hl>0)try{{
 const h=JSON.parse(dec.decode(new Uint8Array(ex.memory.buffer,p+ho,hl)));sum=h.summary||"";
 tx(elW,h.wave);tx(elH,h.hp);tx(elS,h.score);tx(elF,h.focus);tx(elSr,h.sram_kib);tx(elStr,h.streak);tx(elGr,h.grade);tx(elRu,h.rule_sn||"");tx(elSt,h.caption);
-[["veil",h.veil],["preset",h.preset],["xray",h.xray]].forEach(([k,v])=>R.classList.toggle("arcade-"+k+"-open",!!v));
+[["veil",h.veil],["preset",h.preset],["xray",h.xray],["focus",h.focus_on],["boss",h.boss_hp>0]].forEach(([k,v])=>R.classList.toggle("arcade-"+k+"-open",!!v));R.classList.toggle("arcade-overdrive",!!h.overdrive);
 }}catch{{}}
 raf=requestAnimationFrame(frame);
 }};
