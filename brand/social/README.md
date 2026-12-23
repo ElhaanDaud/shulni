@@ -27,3 +27,5 @@ This directory stores platform-sized social media assets for **Shulni (`sn`)** a
 | LinkedIn | `linkedin-banner-company.jpg` | JPEG, `1128×191` | Company page cover banner with safe-band framing. |
 | LinkedIn | `linkedin-banner-personal.jpg` | JPEG, `1584×396` (`4:1`) | Personal profile banner with safe-band framing. |
 | LinkedIn | `linkedin-post.jpg` | JPEG, `1200×627` (`1.91:1`) | Link preview and post share image. |
+| Open Graph | `og-trinity-1200x630.jpg` | JPEG, `1200×630` (`1.91:1`) | Trinity link preview card with gradient hairlines. |
+| Open Graph | `og-shulni-1200x630.jpg` | JPEG, `1200×630` (`1.91:1`) | Shulni link preview card with emerald-mint hairlines. |

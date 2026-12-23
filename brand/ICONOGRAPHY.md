@@ -42,7 +42,7 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | `./assets/mark.svg` | SVG, `256×256` | Geometric mark: left emerald wing blades, right-biased Trishula, upright crescent moon. |
 | `./assets/mono.svg` | SVG, `256×256` | Monochrome `currentColor` tray and CLI badge mark (`20%` clear space, no glow `< 24 px`). |
 
-Platform-sized exports live in [brand/social/README.md](./social/README.md). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
+Platform-sized exports live in [brand/social/README.md](./social/README.md). Desktop, ultrawide, and mobile wallpapers live in [brand/wallpapers/README.md](./wallpapers/README.md). Archived visual explorations stay in `brand/drafts/` (never linked in production pages).
 
 ## 4. Diagnostic CLI Glyphs and Text Markers
 
