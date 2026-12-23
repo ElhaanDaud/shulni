@@ -6270,3 +6270,74 @@ int main(void) {
     );
     Ok(())
 }
+
+#[test]
+fn cp4_bench_blood_harness_verifiers_and_fixtures() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let bench_dir = manifest_dir.join("bench/blood");
+    let tasks_yaml = manifest_dir.join("bench/llm/tasks.yaml");
+
+    // Protected tasks.yaml retains exact 30 tasks and all 20 verifier labels are covered.
+    let tasks_text = fs::read_to_string(&tasks_yaml).map_err(|e| e.to_string())?;
+    let task_count = tasks_text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("- id: \"T-"))
+        .count();
+    assert_eq!(task_count, 30, "protected tasks.yaml must stay at 30 tasks");
+
+    let eval_text = fs::read_to_string(bench_dir.join("eval.yaml")).map_err(|e| e.to_string())?;
+    assert!(eval_text.contains("5b22354522fbf5e11ea254f064f26bdf06eeab5a"));
+    assert!(eval_text.contains("shulini_minimal"));
+
+    let verify_out = Command::new("python3")
+        .arg(bench_dir.join("verify.py"))
+        .arg("--self-test")
+        .arg("--check-tasks")
+        .arg(&tasks_yaml)
+        .output()
+        .map_err(|e| format!("failed spawning verify.py: {e}"))?;
+    assert!(
+        verify_out.status.success(),
+        "verify.py failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&verify_out.stdout),
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+
+    let tok_out = Command::new("python3")
+        .arg(bench_dir.join("tokenize_bpe.py"))
+        .arg("--self-test")
+        .output()
+        .map_err(|e| format!("failed spawning tokenize_bpe.py: {e}"))?;
+    assert!(
+        tok_out.status.success(),
+        "tokenize_bpe.py failed: stderr={}",
+        String::from_utf8_lossy(&tok_out.stderr)
+    );
+
+    let gen_script = bench_dir.join("gen_fixtures.py");
+    let gen_self = Command::new("python3")
+        .arg(&gen_script)
+        .arg("--self-test")
+        .output()
+        .map_err(|e| format!("failed spawning gen_fixtures.py --self-test: {e}"))?;
+    assert!(
+        gen_self.status.success(),
+        "gen_fixtures.py --self-test failed: stderr={}",
+        String::from_utf8_lossy(&gen_self.stderr)
+    );
+
+    let dir = temp_dir("cp4-fixture");
+    let fixture_path = dir.join("synth200.sn");
+    let gen_out = Command::new("python3")
+        .arg(&gen_script)
+        .args(["--loc", "200", "--seed", "42", "--out"])
+        .arg(&fixture_path)
+        .output()
+        .map_err(|e| format!("failed generating fixture: {e}"))?;
+    assert!(gen_out.status.success());
+    let fixture_src = fs::read_to_string(&fixture_path).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&dir);
+    check_source("synth200.sn", &fixture_src)
+        .map_err(|e| format!("generated fixture failed check_source: {e:?}"))?;
+    Ok(())
+}

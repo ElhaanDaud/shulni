@@ -1,0 +1,44 @@
+// Supplemental G0 reference workload for anomalyco/blood (-O3 reference only).
+// Pinned upstream commit: 5b22354522fbf5e11ea254f064f26bdf06eeab5a (MIT).
+// Matches probes/blood/baseline.c and probes/blood/main.sn (100000 rounds, 3 handlers).
+
+const SEED: u64 = 0x243f6a8885a308d3;
+const ROUNDS: u32 = 100000;
+
+fn mix_add(acc: u64, step: u64) -> u64 {
+    let v: u64 = acc.wrapping_add(step.wrapping_mul(11400714819323198485).wrapping_add(1));
+    v ^ (v >> 17)
+}
+
+fn mix_rot(acc: u64, step: u64) -> u64 {
+    let v: u64 = acc ^ step.wrapping_add(0x9e3779b97f4a7c15);
+    (v << 13) | (v >> 51)
+}
+
+fn mix_fold(acc: u64, step: u64) -> u64 {
+    let v: u64 = acc.wrapping_add((step ^ 0xbf58476d1ce4e5b9).wrapping_mul(0x94d049bb133111eb));
+    v ^ (v >> 31)
+}
+
+pub fn dispatch_batch(rounds: u32, seed: u64) -> u64 {
+    let mut acc: u64 = seed;
+    let mut i: u32 = 0;
+    while i < rounds {
+        let step: u64 = (i as u64).wrapping_add(1);
+        acc = match i % 3 {
+            0 => mix_add(acc, step),
+            1 => mix_rot(acc, step),
+            _ => mix_fold(acc, step),
+        };
+        i = i + 1;
+    }
+    acc
+}
+
+pub fn main() {
+    let first: u64 = dispatch_batch(ROUNDS, SEED);
+    let second: u64 = dispatch_batch(ROUNDS, SEED);
+    if first == 0 || first != second {
+        panic("blood baseline checksum mismatch");
+    }
+}

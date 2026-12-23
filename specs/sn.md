@@ -1,4 +1,4 @@
-# Normative Specification: Shulini Compiler, SSA IR, and Edit-CAS Protocol (`srx-sn`)
+# Normative Specification: Shulni Compiler, SSA IR, and Edit-CAS Protocol (`srx-sn`)
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Date:** 2026-12-21
@@ -6,20 +6,20 @@
 * **Status:** Normative (Track B Excluded — Wave 0)
 * **Standard:** ASD-STE100 Issue 9
 * **Owned Crates:** `srx-sn` (excluded Track B)
-* **Frozen ADRs:** [ADR-0001: Stage 1 Strict ISO C11 Backend](../adr/0001-stage1-c11.md) | [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md)
+* **Frozen ADRs:** [ADR-0001: Backend Tier 1 Strict ISO C11 Backend](../adr/0001-stage1-c11.md) | [Sharbh ADR-0009](https://github.com/SharbhDev/sharbh/blob/main/adr/0009-shulini.md)
 * **Cross-References:** [Specs Index](./README.md) | [Core Principles](https://github.com/SharbhDev/sharbh/blob/main/principles/README.md) | [P-11 Language](https://github.com/SharbhDev/sharbh/blob/main/principles/language.md) | [Two-Track Design](../design/shulni.md) | [ADR Index](../adr/README.md) | [Workspace Rules](https://github.com/SharbhDev/sharbh/blob/main/AGENTS.md) | [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/dossiers/llguidance/README.md)
 
-This document defines the Wave 0 normative contract for `srx-sn`, the excluded Track B bootstrap compiler for `Shulini` (`.sn`). It fixes the manifest, grammar subset, typed SSA IR, strict ISO C11 lowering, harness-side `edit-CAS` protocol, CLI contract, and resolved decisions `OQ-1` through `OQ-4`.
+This document defines the Wave 0 normative contract for `srx-sn`, the bootstrap compiler for `Shulni` (`.sn`). It fixes the manifest, grammar subset, typed SSA IR, strict ISO C11 lowering, harness-side `edit-CAS` protocol, CLI contract, and resolved decisions `OQ-1` through `OQ-4`.
 
 ---
 
 ## 1. Crate Boundaries and Manifest Contract (`crates/srx-sn`)
 
-`crates/srx-sn` sits inside `[workspace].exclude` in root [Cargo.toml](https://github.com/SharbhDev/sharbh/blob/main/Cargo.toml). Track A releases, CI merges, and `.githooks/pre-commit` never depend on `srx-sn`.
+`crates/srx-sn` sits inside `[workspace].members` in root [Cargo.toml](../Cargo.toml). Workspace members share `.workspace = true` metadata where configured.
 
-* **Manifest (`crates/srx-sn/Cargo.toml`):** Excluded packages cannot inherit `.workspace = true`. Set literal fields and lints matching `crates/srx-xtask/Cargo.toml`:
+* **Manifest (`crates/srx-sn/Cargo.toml`):** Set literal fields and lints matching `crates/sn-xtask/Cargo.toml`:
   * `name = "srx-sn"`
-  * `version = "0.0.1"` (matches `VERSION`; required by `srx-docgen` `check_crate_versions`)
+  * `version = "0.0.1"` (matches `VERSION`; verified by `sn-xtask`)
   * `edition = "2024"`
   * `rust-version = "1.92.0"`
   * `license = "MIT"`
@@ -132,12 +132,12 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 
 ## 4. Strict ISO C11 Lowering and `ModuleSeam` Contract (`src/c11.rs`)
 
-`c11.rs` (`sn-emit-core`) is the sole Wave 0–3 backend.
+`c11.rs` (`sn-emit-core`) is the `Backend Tier 1` portable C11 emitter (`Backend Tier 2` `wasm32` ships in `v0.3.0`).
 
 * **ISO C11 compliance (`G9`):** Emit strict ISO C11 (`-std=c11 -pedantic-errors -Werror` on GCC/Clang; `/std:c11 /W4 /WX /permissive- /fp:strict` on MSVC). Emit zero GNU extensions (`&&label`, statement expressions, `__attribute__` outside optional guarded macros) and zero `setjmp`/`longjmp`.
 * **Undefined-behavior prevention:** Lower general integer math to unsigned `uintN_t` modular arithmetic with explicit overflow trap checks. Use `memcpy` for type punning. Zero-initialize all locals. Avoid strict-aliasing casts. Pass `-ffp-contract=off` (`/fp:strict` on MSVC) for any FP module that needs cross-OS bit identity.
 * **Hoisted single-shot state machines:** Lower functions with `Yield` terminators into `struct Frame_<fn>` structs. Store live arena slices as `(arena_id, offset, len)` tuples (never raw pointers across yields). Overlap disjoint sibling call sub-frames inside C11 `union` members to bound `RP2350` static SRAM. Chunk `switch` dispatch within ISO C11 §5.2.4.1 limits (`<= 1023` cases, `<= 127` block nesting).
-* **No crypto in Stage 1 C11 (`G9`, `G17.3`):** Reject functions that access raw `Secret<T>` bytes, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` internals. Emit only opaque `uint64_t` handle forwarding into external `-fno-lto` `.a` archives.
+* **No crypto in `Backend Tier 1` C11 (`G9`, `G17.3`):** Reject functions that access raw `Secret<T>` bytes, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` internals. Emit only opaque `uint64_t` handle forwarding into external `-fno-lto` `.a` archives.
 * **Artifact separation:**
   * Ephemeral `.c` and `.map.yaml` files go strictly under gitignored `target/sn/<crate>/`.
   * Tracked C-ABI seam headers go under `<crate>/abi/<crate>.h`.
@@ -151,7 +151,7 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 
 ## 5. Harness-Side `edit-CAS` Sidecars and JSONL Diagnostics (`src/cas.rs`)
 
-Canonical plain-text `.sn` files in Git stay authoritative. Regenerable sidecars live strictly under gitignored `target/sn-cache/<hash16>.yaml` (outside protected `.srx/`).
+Canonical plain-text `.sn` files in Git stay authoritative. Regenerable lease sidecars live under gitignored `target/sn-cache/leases/<epoch>_<path_hash16>.yaml` (`N = 8` retained epochs). Optional derived IR cache files live under `target/sn-cache/ir/`.
 
 * **Contracts in `Check Tier 0`:** `requires` and `ensures` accept pure `contract_expr` predicates only.
   * `result` binds only inside `ensures` on non-`Unit` functions.
@@ -178,7 +178,8 @@ functions:
     inferred_frame_bytes: 128
 ```
 
-* **Atomicity and cap:** Write via `<path>.tmp.<pid>` and atomic `rename`. Enforce a `<= 50 MiB` LRU cap. On cache miss or eviction, rebuild the module sidecar deterministically before patch evaluation.
+* **Comment-edit semantics:** Span-free canonical AST serialization preserves `body_hash` across comment or whitespace edits. Those edits still change `file_hash` and invalidate active leases.
+* **Atomicity, locking, and cap:** Serialize `apply_batch_patch` with `std::fs::File::lock()` on `<cache_dir>/.lock`. Merge same-file splices in descending byte order and reject overlapping spans. Write sibling temp files and commit with atomic `rename`. Enforce a recursive `<= 50 MiB` cap (`ir/` evicted before `leases/`). Fail closed with exit code `2` on missing, evicted, or `schema_version != 2` leases.
 * **Epoch-scoped lease check:** The harness maps `(prompt_epoch, "@fn:k")` to the full 5-tuple `(prompt_epoch, "@fn:k", expect_body_hash, expect_sig_hash, file_hash)`. Any mismatch fails closed with exit code `2` and emits a refreshed handle.
 * **Atomic `K <= 4` batch rule:** Signature, effect, or frame changes require a signature-only planning slice (`K <= 4` functions). Apply all body edits atomically; roll back all files if any edit fails. Reject batches with `K > 4` and ask for a split refactor.
 
@@ -202,13 +203,19 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | Subcommand | Contract |
 | :--- | :--- |
 | `srx-sn fmt [--check] <path...>` | Formats `.sn` files canonically. `--check` exits `1` on diff without writes. |
-| `srx-sn check [--json] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics. |
+| `srx-sn check [--json] [--profile host\|rp2350] <path...>` | Runs `frontend` and `ir` checks (`SN-IR-01`..`05`). `--json` emits hash-free JSONL diagnostics with `@fn:k` handles. |
 | `srx-sn emit-c11 --out-dir <dir> --abi-dir <dir> [--profile host\|rp2350] [--contracts erase\|trap] <path...>` | Emits ephemeral `.c`/`.map.yaml` into `--out-dir` and `<crate>.h` into `--abi-dir`. Defaults to `--contracts=erase`; `--contracts=trap` rejects `rp2350`. |
-| `srx-sn cas-index --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v2 lease sidecars under `--cache-dir/leases/`. |
-| `srx-sn cas-patch --cache-dir <dir> --epoch <n> --handle <@fn:k> --patch-file <path> [--lock-contracts] [--emit-candidate <path>] [--json]` | Verifies lease and optional contract lock before atomic `K <= 4` swap. `--emit-candidate` writes merged output without target edits. |
+| `srx-sn pkg-check [--json] [--locked] [--profile host\|rp2350] <sn.toml>` | Loads package graph, checks visibility and cycles, and validates IR under target profile. |
+| `srx-sn pkg-lock [--check] <sn.toml>` | Writes or verifies deterministic `SHA-256` `sn.lock`. |
+| `srx-sn pkg-emit-c11 [--locked] [--profile host\|rp2350] --out-dir <dir> --abi-dir <dir> <sn.toml>` | Checks package and emits strict ISO C11 plus `ModuleSeam` header. |
+| `srx-sn cas-index [--profile host\|rp2350] --cache-dir <dir> --epoch <n> <path...>` | Rebuilds v2 lease sidecars under `--cache-dir/leases/`. |
+| `srx-sn cas-patch --cache-dir <dir> --epoch <n> (--handle <@fn:k> --patch-file <path> \| --batch-manifest <json>) [--lock-contracts] [--emit-candidate <path>] [--json]` | Verifies lease and optional contract lock before atomic `K <= 4` swap under file lock. `--emit-candidate` writes merged output without target edits. |
 | `srx-sn map-trap --map <path> <--symbol <sym> \| --line <n>>` | Maps a C11 trap symbol or line to canonical `.sn` coordinates and scrubs secrets. |
 | `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
 | `srx-sn grammar-ebnf` | Prints the `llguidance` Lark EBNF grammar with zero forbidden keywords (`G2`). |
+| `srx-sn graph [--json] <path>` | Emits machine-readable types, effects, frames, and call edges. |
+| `srx-sn budget [--json] [--profile host\|rp2350] [--max-frame-bytes <n>] [--max-sram-bytes <n>] <path...>` | Emits advisory static SRAM and token estimates including `24 KiB` `CryptoArena`. |
+| `srx-sn fix-plan [--json] <path>` | Emits typed non-destructive repair plan JSON. |
 
 * **Exit codes:** `0` = pass; `1` = syntax, type, effect, or contract check error; `2` = stale `edit-CAS` handle, `K > 4` rejection, or `--lock-contracts` drift; `3` = internal or I/O error.
 
@@ -227,7 +234,7 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 
 ## 7. Resolved Wave 0 Decisions (`OQ-1` through `OQ-4`)
 
-### `OQ-1` (Closed): Stage 1 ISO C11 Toolchain Manifest and Matrix
+### `OQ-1` (Closed): `Backend Tier 1` ISO C11 Toolchain Manifest and Matrix
 
 Define pinned compiler metadata in `.srx/c11-toolchains.yaml` (`schema_version: 1`, per-target `cc`, `version_min`, `flags`, `objdump`, and `sha256` checked via `sha256_file`):
 
@@ -282,7 +289,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 * `src/slice.rs`: `ArenaSlice` (`16 B`, matching `srx_slice_t`) and `FrameArena<N>` bump allocator with cursor reset.
 * `src/lease.rs`: ABA-safe `BufLease` `(index, generation)` handles and `SlabPool<SLOTS>` with bounded `Draining` quarantine (`G12`).
 * `src/math.rs`: `SRX_ABI_VERSION = 1` and deterministic checked/wrapping 64-bit arithmetic (`TrapKind`).
-* `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, `PqcSuiteMeta` (`24 B`, `ADR-0010`), OID/label/share validators, `encode_compsig_m_prime`, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the 9-verb `PqcEngine` trait (`seal` omits caller-supplied nonces).
+* `src/crypto.rs`: `SN-INV-01` affine `Secret<T>` handle, `PqcSuiteMeta` (`24 B`, `ADR-0010`), OID/label/share validators, `encode_compsig_m_prime`, suite/profile guards (`Aes256GcmSivHostOnly` banned on `RP2350`), and the `10`-verb `PqcEngine` trait (`keygen`, `kem_encap`, `kem_decap`, `sign`, `verify`, `seal`, `open`, `wrap`, `unwrap`, `ct_eq`; `seal` omits caller-supplied nonces).
 * `stdlib/sn-base/` (`sn.toml`, `sn.lock`, `src/{math,slice,lease,crypto,lib}.sn`): native `.sn` stdlib package mirroring the non-CT `math`, `FrameArena256`/`ArenaSlice` (`16 B`), `SlabPool16` (`Handle<U64>`), and `PqcSuiteMeta`/`PqcEnvelopeHeader` (`24 B`) policy surface with zero `! {Alloc}` and strict ISO C11 UBSan parity (`t-v02-sn-stdlib`, closes `SN-DEF-005`). Full `sn_base` checks under `HostOsSlab`; `PQC_PROFILE` (`G17.4`) rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, and `lease` pass `McuStaticVault` cleanly.
 
 ---
@@ -302,7 +309,7 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 ## 11. Wave 4 Stage 2 Pipeline and `G15` Index Sync
 
 * `crates/srx-sn/wave4/stage2/parser.sn`, `abi/parser.h`, and `parser_driver.c` verify delimiter balance, sorted effect rows, and `SN-INV-01` secret-op guards under strict ISO C11 UBSan.
-* `crates/srx-sn/wave4/stage2/checker.sn`, `abi/checker.h`, and `checker_driver.c` verify `SN-IR-01` public seams, `SN-IR-02` direct and mutual effect recursion (`G11`), `EFF_LEAK` effect subsets, `SN-IR-04` secret opacity (`SN-INV-01`, `G17.6`), forbidden keywords, and Stage 1 C11 crypto bans under strict ISO C11 UBSan.
+* `crates/srx-sn/wave4/stage2/checker.sn`, `abi/checker.h`, and `checker_driver.c` verify `SN-IR-01` public seams, `SN-IR-02` direct and mutual effect recursion (`G11`), `EFF_LEAK` effect subsets, `SN-IR-04` secret opacity (`SN-INV-01`, `G17.6`), forbidden keywords, and `Backend Tier 1` C11 crypto bans under strict ISO C11 UBSan.
 * `crates/srx-sn/wave4/stage2/emitter.sn`, `abi/emitter.h`, and `emitter_driver.c` verify struct layouts, disjoint sub-frame union overlapping, ISO C11 §5.2.4.1 limits (`<= 1023` cases, `<= 127` nesting), `@crypto_leaf` and `Secret<T>` field bans, and byte-identical `ModuleSeam` header prefixes for all five Stage 2 modules under strict ISO C11 UBSan.
 * `crates/srx-sn/wave4/stage2/cas.sn`, `abi/cas.h`, and `srx_sn_stage2.c` verify `G15` `edit-CAS` lease checks, `K <= 4` batch guards, the `50 MiB` cache cap, and `FixKind` safety policies, and link all five Stage 2 object files (`lexer.o`, `parser.o`, `checker.o`, `emitter.o`, `cas.o`) into one UBSan-clean executable.
 * `crates/srx-sn/tests/conformance.rs` routes all C11 compile, link, and symbol checks through `C11Toolchain` (`SRX_SN_CC` override) across `ubuntu-latest` (Clang and GCC), `macos-latest` (Clang), and `windows-latest` (MSVC `/std:c11 /W4 /WX /permissive- /fp:strict /Brepro`) for `G8` and `G9` parity.

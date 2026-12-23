@@ -82,10 +82,11 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 * **Q1 (`requires` / `ensures` Phase 0 behavior):** Type-check predicates, reject effects and `Secret<T>` reads, include clauses in `body_hash`, `sig_text`, and `dep_env_hash`, and lower pure clauses to deterministic `sn_trap()` checks on `sn_ret`. Defer `O(AST)` interval checks to `v0.2.0+`.
 * **Q2 (`InlineStr` / `InlineBuf` capacity rule):** Use generic-only `InlineStr<N>` and `InlineBuf<T, N>` in `v0.2.0` `.sn`-native `sn-base` with no default SSO alias. Leave `16 B` `srx_slice_t` unchanged for `ModuleSeam` (`G16`).
 * **Q3 (`wasmtime` DoS cap strategy for `v0.3.0`):** Add host-tier presets (`sbc-tight` for `512 MiB` single-board computers (`SBCs`), `desktop-cli` for desktop/CLI guests) and required knobs (`fuel`, `epoch_interruption`, `StoreLimits`, per-call and cumulative `cabi_realloc`, per-instance PQC handle tables) to [specs/wasm.md](../specs/wasm.md). Finalize numeric defaults during `v0.3.0` profiling on real `pn-web` and Blood guests.
+* **Q4 (Pinned Blood commit and `llguidance` grammar):** Pinned `anomalyco/blood` commit `5b22354522fbf5e11ea254f064f26bdf06eeab5a` (`dev`, `2026-12-23T10:59:35Z`, `MIT` license receipt, zero vendored source) in `crates/srx-sn/bench/blood/README.md` and `eval.yaml`. Synced `llguidance` EBNF lives in `crates/srx-sn/src/guide.rs`.
 
 ### Open Questions
 
-* **Q4 (Pinned Blood commit and `llguidance` grammar):** Phase 1 setup must pin one `anomalyco/blood` commit SHA (with `MIT` receipt) and one matching `llguidance` grammar file for `crates/srx-sn/bench/blood/eval.yaml`.
+* None at Checkpoint 4. Promote `Status: Draft` to `Active` after physical `G0` and `G2` runs conclude.
 
 ---
 

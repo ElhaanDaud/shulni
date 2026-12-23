@@ -128,6 +128,8 @@ fn checked_math_traps_on_overflow_underflow_and_div_errors() {
     assert_eq!(wrap_add_u64(u64::MAX, 1), 0);
     assert_eq!(wrap_sub_u64(0, 1), u64::MAX);
     assert_eq!(wrap_mul_u64(u64::MAX, 2), u64::MAX - 1);
+    assert_eq!(TrapKind::ShiftRange.to_string(), "shift width out of range");
+    assert_eq!(TrapKind::Bounds.to_string(), "index out of bounds");
 }
 
 struct StubPqcEngine {

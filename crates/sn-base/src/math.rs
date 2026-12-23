@@ -5,7 +5,8 @@ use core::fmt;
 /// Normative `ModuleSeam` ABI version matching `SRX_ABI_VERSION` in emitted C11 headers.
 pub const SRX_ABI_VERSION: u32 = 1;
 
-/// Deterministic arithmetic trap class.
+/// Deterministic arithmetic and safety trap class (`specs/wasm.md` §3).
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrapKind {
     AddOverflow,
@@ -13,6 +14,8 @@ pub enum TrapKind {
     MulOverflow,
     DivByZero,
     DivOverflow,
+    ShiftRange,
+    Bounds,
 }
 
 impl fmt::Display for TrapKind {
@@ -23,6 +26,8 @@ impl fmt::Display for TrapKind {
             Self::MulOverflow => f.write_str("multiplication overflow"),
             Self::DivByZero => f.write_str("division by zero"),
             Self::DivOverflow => f.write_str("signed division overflow"),
+            Self::ShiftRange => f.write_str("shift width out of range"),
+            Self::Bounds => f.write_str("index out of bounds"),
         }
     }
 }

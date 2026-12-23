@@ -1,0 +1,100 @@
+schema_version: 1
+name: "shulni_vs_blood_supplemental_g2"
+upstream_reference:
+  blood_repo: "https://github.com/anomalyco/blood"
+  blood_branch: "dev"
+  blood_commit: "5b22354522fbf5e11ea254f064f26bdf06eeab5a"
+  blood_commit_date: "2026-12-23T10:59:35Z"
+  blood_license: "MIT"
+  vendored: false
+
+protected_tasks_ref: "../llm/tasks.yaml"
+legacy_arm_alias:
+  shulini_minimal: "shulni_minimal"
+
+budgets:
+  stdlib_index_max_tokens: 2000
+  crypto_index_max_tokens: 260
+  pull_card_max_tokens: 400
+  turn_prompt_max_tokens: 4000
+  max_repair_turns: 3
+  min_seeds: 3
+  gpu_hour_cap_per_model: 12
+  tokenizer: "Qwen/Qwen2.5-Coder-7B-Instruct"
+  bootstrap_ci: "task_clustered_95"
+  revision_trigger_pp: 10
+  revision_comparator: "blood_with_guide vs shulni_with_guide_pull"
+
+arms:
+  - id: "raw_rust"
+    description: "Unconstrained Rust baseline"
+  - id: "constrained_rust"
+    description: "Constrained Rust baseline from tasks.yaml"
+  - id: "shulni_minimal"
+    legacy_key: "shulini_minimal"
+    description: "Shulni push-only stdlib index without pull cards"
+  - id: "shulni_with_guide_pull"
+    description: "Shulni push index plus pull-only <= 400-token guide cards"
+  - id: "blood_with_guide"
+    description: "Pinned anomalyco/blood with blood guide cards under equal BPE caps"
+
+referenced_task_ids:
+  - "T-01"
+  - "T-02"
+  - "T-03"
+  - "T-04"
+  - "T-05"
+  - "T-06"
+  - "T-07"
+  - "T-08"
+  - "T-09"
+  - "T-10"
+  - "T-11"
+  - "T-12"
+  - "T-13"
+  - "T-14"
+  - "T-15"
+  - "T-16"
+  - "T-17"
+  - "T-18"
+  - "T-19"
+  - "T-20"
+  - "T-21"
+  - "T-22"
+  - "T-23"
+  - "T-24"
+  - "T-25"
+  - "T-26"
+  - "T-27"
+  - "T-28"
+  - "T-29"
+  - "T-30"
+
+pqc_opacity_slice: ["T-21", "T-22", "T-23", "T-24", "T-25"]
+defer_before_v02_sn_stdlib: ["T-12", "T-15", "T-29", "T-30"]
+
+delta_tasks:
+  - id: "B-01"
+    category: "inline_buf"
+    description: "Fixed-capacity buffer push returning CapacityError with zero heap allocation"
+  - id: "B-02"
+    category: "contracts"
+    description: "Pure requires/ensures contract checking trapping deterministically on violation"
+  - id: "B-03"
+    category: "cas_batch"
+    description: "Atomic K <= 4 edit-CAS batch patch rejecting stale 5-tuple leases"
+  - id: "B-04"
+    category: "rp2350_profile"
+    description: "Reject ! {Alloc} and Aes256GcmSivHostOnly under --profile rp2350"
+
+novel_api_recall_controls:
+  - id: "R-01"
+    description: "Recall SlabPool begin_drain/complete_drain quarantine transition without memorization"
+  - id: "R-02"
+    description: "Recall ConditionedEntropy PCN 28 power-loss reseed invariant via guide pull card"
+
+verifier_runner: "./verify.py"
+bpe_counter: "./tokenize_bpe.py"
+fixture_generator: "./gen_fixtures.py"
+missing_hardware_exit_code: 0
+missing_hardware_status: "unmeasured"
