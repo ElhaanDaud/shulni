@@ -81,6 +81,19 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");
     }
+    assert!(
+        home_html.contains("href=\"/brand/\">Brand</a>"),
+        "top nav missing Brand link"
+    );
+    let site_css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+    for line in site_css.lines() {
+        if line.contains("--sn-header-bg:") {
+            assert!(
+                !line.contains("rgba("),
+                "sticky header bg must be opaque hex: {line}"
+            );
+        }
+    }
 
     let _ = fs::remove_dir_all(&out);
     Ok(())

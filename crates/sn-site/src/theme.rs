@@ -312,7 +312,7 @@ fn emit_mode_vars(out: &mut String, sel: &str, mode: &ShulniThemeMode, is_light:
         out.push_str(&format!(
             "  --sn-bg: {};\n  --sn-header-bg: {};\n",
             v.to_hex(),
-            v.rgba("0.94")
+            v.to_hex()
         ));
     }
     if let Some(v) = get(c, "bg_recessed") {

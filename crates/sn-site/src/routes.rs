@@ -113,6 +113,7 @@ fn page_shell(
         ("/gates/", "Gates"),
         ("/docs/", "Docs"),
         ("/learn/", "Learn"),
+        ("/brand/", "Brand"),
     ];
     let mut nav_links = String::new();
     let mut mobile_links = String::new();
@@ -126,10 +127,6 @@ fn page_shell(
         nav_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
         mobile_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
     }
-    mobile_links.push_str(&format!(
-        "<a href=\"{}\">Brand Kit</a>",
-        html_escape(&ctx.resolver.href("/brand/"))
-    ));
     mobile_links.push_str(
         "<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
 <a href=\"https://prangri.sharbh.dev/\" rel=\"noopener noreferrer\">Prangri (GUI)</a>",
