@@ -512,14 +512,6 @@ pub fn write_theme_and_assets(
         }
     }
 
-    let og_card = repo_root.join("brand/social/og-shulni-1200x630.jpg");
-    if og_card
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_file())
-    {
-        fs::copy(&og_card, brand_dst.join("og-shulni-1200x630.jpg"))?;
-    }
-
     if target == SiteTarget::Website {
         let wall_src = repo_root.join("brand/wallpapers");
         if wall_src.is_dir() {

@@ -18,7 +18,7 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | **Viewer-left silver crescent moon** | Upright glowing silver-white crescent moon anchored on the helmet-crown (`Kirita-Mukuta`). | Converging verification (left `Shulni`, center `Sharbh`, right `Prangri`). |
 | **Hooded neck cobra (`Naga`)** | Dark hooded cobra coiled around the neck and shoulders. | Guarded trust boundaries and fail-closed `SN-INV-01` secret opacity. |
 | **Eight radial arms (`Ashtabhuja`)** | Four muscular arms per side (`8` hands total) holding distinct arsenals including the `Trishula`. | Simultaneous enforcement across types, effects, regions, ABI, and PQC. |
-| **Single `Rudraksha` & crimson V-flap** | Single-strand `Rudraksha` garland, zero side cloth, shattered sandstone canyon & `Jvala-Mala` hellfire. | Minimal, zero-bloat runtime discipline (no GC, no hidden heap). |
+| **Short `Mundamala` & crimson centerpiece** | Rising-Up diagonal ascent, luminous fair-emerald skin, short fine-bead-sized `Mundamala` (*narmund*) garland, bicep `Rudraksha` wraps, gold `Kamarbandh` side chains, crimson-and-gold narrow front centerpiece, four uniform emerald companions, shattered sandstone canyon, and `Jvala-Mala` hellfire. | Minimal, zero-bloat runtime discipline (no GC, no hidden heap). |
 
 ## 2. Hard Prohibitions
 

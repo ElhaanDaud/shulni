@@ -90,7 +90,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     );
     assert!(
         home_html.contains(
-            "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/og-shulni-1200x630.jpg?v="
+            "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/social-banner.jpg?v="
         ),
         "index.html missing cache-busted og:image URL"
     );

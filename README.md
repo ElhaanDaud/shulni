@@ -142,7 +142,11 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 <!-- srx:sync:end:trinity_matrix -->
 
 <p align="center">
-  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing emerald-green winged Shulni on the viewer-left, marbled emerald-sapphire Sharbh at the center apex, and cosmic sapphire-blue winged Prangri on the viewer-right" width="100%" />
+  <img src="./brand/assets/hero.jpg" alt="Shulni: Eight-armed luminous fair-emerald winged guardian soaring upward with emerald eagle wings, viewer-left silver crescent moon, hooded cobra, short ivory Mundamala, and four uniform crowned companions" width="100%" />
+</p>
+
+<p align="center">
+  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing luminous fair-emerald Shulni rising inward from the left, harmonized Sharbh atop Mount Mandara (Mandar Parvat) with bipedal winged lion-minotaurs at the center apex, and cosmic sapphire-blue Prangri descending inward from the right" width="100%" />
 </p>
 
 In classical Indian iconography, **Shulini** carries the trident and represents focused discipline. **Shulni** (`SHOOL-nee`) applies that discipline to systems programming: strict order, static verification, and clear invariants before execution. See [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) for artwork and token rules.
