@@ -402,3 +402,51 @@ fn pages_deploy_dry_run_builds_valid_manifest_without_edge_configs() -> Result<(
     let _ = fs::remove_dir_all(&out);
     Ok(())
 }
+
+#[test]
+fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
+    let repo = repo_root();
+
+    let web_out = temp_out("wallpapers-website");
+    build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: repo.clone(),
+        out: web_out.clone(),
+        origin: "https://shulni.sharbh.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+    assert!(
+        web_out
+            .join("assets/wallpapers/desktop-shulni-2560x1440.jpg")
+            .is_file()
+    );
+    let web_brand =
+        fs::read_to_string(web_out.join("brand/index.html")).map_err(|e| e.to_string())?;
+    assert!(web_brand.contains("<h3>Wallpapers</h3>"));
+    assert!(web_brand.contains("/assets/wallpapers/desktop-shulni-2560x1440.jpg"));
+    assert!(web_brand.contains("download=\"desktop-shulni-2560x1440.jpg\""));
+    let _ = fs::remove_dir_all(&web_out);
+
+    let gh_out = temp_out("wallpapers-gh-pages");
+    build_site(&BuildOptions {
+        target: SiteTarget::GhPages,
+        repo,
+        out: gh_out.clone(),
+        origin: "https://sharbhdev.github.io".to_owned(),
+        base_path: "/shulni".to_owned(),
+        arcade_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+    assert!(!gh_out.join("assets/wallpapers").exists());
+    let gh_brand =
+        fs::read_to_string(gh_out.join("brand/index.html")).map_err(|e| e.to_string())?;
+    assert!(gh_brand.contains("<h3>Wallpapers</h3>"));
+    assert!(
+        gh_brand
+            .contains("https://shulni.sharbh.dev/assets/wallpapers/desktop-shulni-2560x1440.jpg")
+    );
+    let _ = fs::remove_dir_all(&gh_out);
+    Ok(())
+}

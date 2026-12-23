@@ -495,7 +495,7 @@ pub fn emit_site(
         "/brand/",
         "Brand Kit & Theme Tokens",
         "Dynamic Shulni Dark, Light, and colorblind-safe (CVD) tokens from brand/themes/shulni.toml.",
-        &render_brand_page(data, resolver),
+        &render_brand_page(data, resolver, ctx.target),
     );
 
     // 404
@@ -1388,7 +1388,7 @@ fn render_learn_hub(drills: &[Drill], resolver: &UrlResolver) -> String {
     s
 }
 
-fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
+fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget) -> String {
     let rows: &[(&str, &str, &str)] = &[
         (
             "bg_canvas",
@@ -1515,7 +1515,65 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
             "<div class=\"gallery-card\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><div class=\"gallery-label\"><span>{label}</span><a href=\"{url}\">{file}</a></div></div>\n"
         ));
     }
-    s.push_str("</div>\n");
+    s.push_str("</div>\n<h3>Wallpapers</h3>\n");
+    s.push_str(
+        "<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Device</th><th>Resolution</th><th>Artwork</th><th>Download</th></tr></thead><tbody>\n",
+    );
+    let wallpapers: &[(&str, &str, &str, &str)] = &[
+        (
+            "Desktop (16:9)",
+            "2560&times;1440",
+            "Trinity Banner v6c",
+            "desktop-trinity-2560x1440.jpg",
+        ),
+        (
+            "Desktop (16:9)",
+            "2560&times;1440",
+            "Shulni Hero",
+            "desktop-shulni-2560x1440.jpg",
+        ),
+        (
+            "Ultrawide (21:9)",
+            "3440&times;1440",
+            "Trinity Banner v6c",
+            "ultrawide-trinity-3440x1440.jpg",
+        ),
+        (
+            "Ultrawide (21:9)",
+            "3440&times;1440",
+            "Shulni Hero",
+            "ultrawide-shulni-3440x1440.jpg",
+        ),
+        (
+            "Mobile (9:19.5)",
+            "1290&times;2796",
+            "Trinity Banner v6c",
+            "mobile-trinity-1290x2796.jpg",
+        ),
+        (
+            "Mobile (9:19.5)",
+            "1290&times;2796",
+            "Shulni Hero",
+            "mobile-shulni-1290x2796.jpg",
+        ),
+    ];
+    for (device, res, artwork, file) in wallpapers {
+        let link = match target {
+            SiteTarget::Website => {
+                let url = resolver.asset(&format!("wallpapers/{file}"));
+                format!("<a href=\"{url}\" download=\"{file}\">{file}</a>")
+            }
+            SiteTarget::GhPages => {
+                format!(
+                    "<a href=\"https://shulni.sharbh.dev/assets/wallpapers/{file}\" rel=\"noopener noreferrer\">{file}</a>"
+                )
+            }
+        };
+        s.push_str(&format!(
+            "<tr><td>{device}</td><td class=\"nowrap\"><code>{res}</code></td><td>{artwork}</td><td>{link}</td></tr>\n"
+        ));
+    }
+    s.push_str("</tbody></table></div>\n");
     s
 }
 
