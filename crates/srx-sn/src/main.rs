@@ -475,8 +475,21 @@ fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+const MAIN_STACK_BYTES: usize = 8 * 1024 * 1024;
+
 fn main() -> ExitCode {
-    match run() {
+    let outcome = match std::thread::Builder::new()
+        .name("srx-sn-main".to_owned())
+        .stack_size(MAIN_STACK_BYTES)
+        .spawn(run)
+    {
+        Ok(handle) => match handle.join() {
+            Ok(res) => res,
+            Err(_) => Err((3, "srx-sn worker thread panicked.".to_owned())),
+        },
+        Err(_) => run(),
+    };
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, msg)) => {
             eprintln!("ERROR: {msg}");
