@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPO_URL: &str = "https://github.com/SharbhDev/shulni";
 const PENDING: &str = "<SHA256_PENDING>";
-const RELEASE_BINS: &[&str] = &["srx-sn", "sn-lsp", "sn-bridge"];
+const RELEASE_BINS: &[&str] = &["srx-sn", "sn-lsp", "sn-bridge", "sn-reg"];
 
 pub fn channel_for_version(version: &str) -> &'static str {
     if version.contains("-alpha.") {
@@ -479,6 +479,14 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
             },
             "sn-bridge verify-abi",
         )?;
+        run_cmd(
+            {
+                let mut c = Command::new(bin_path("sn-reg"));
+                c.arg("--version");
+                c
+            },
+            "sn-reg --version",
+        )?;
         Ok(())
     })();
 
@@ -584,7 +592,7 @@ pub fn render_homebrew_formula(
   end
 
   def install
-    bin.install "bin/srx-sn", "bin/sn-lsp", "bin/sn-bridge"
+    bin.install "bin/srx-sn", "bin/sn-lsp", "bin/sn-bridge", "bin/sn-reg"
     (share/"shulni").install "share/shulni/stdlib" if (buildpath/"share/shulni/stdlib").directory?
     doc.install "LICENSE", "NOTICE", "README.md"
   end
@@ -593,6 +601,7 @@ pub fn render_homebrew_formula(
     system bin/"srx-sn", "--help"
     system bin/"sn-lsp", "--version"
     system bin/"sn-bridge", "--version"
+    system bin/"sn-reg", "--version"
   end
 end
 "#,
@@ -629,7 +638,8 @@ pub fn render_scoop_manifest(version: &str, artifacts: &BTreeMap<String, Artifac
   "bin": [
     "srx-sn.exe",
     "sn-lsp.exe",
-    "sn-bridge.exe"
+    "sn-bridge.exe",
+    "sn-reg.exe"
   ],
   "autoupdate": {{
     "architecture": {{
@@ -675,6 +685,160 @@ fn render_feed_json(
     )
 }
 
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Pure-Rust RFC 4648 base64 encoder.
+pub fn base64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut i = 0usize;
+    while i < input.len() {
+        let b0 = input[i];
+        let b1 = input.get(i + 1).copied().unwrap_or(0);
+        let b2 = input.get(i + 2).copied().unwrap_or(0);
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(B64_ALPHABET[((n >> 18) & 0x3F) as usize] as char);
+        out.push(B64_ALPHABET[((n >> 12) & 0x3F) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(B64_ALPHABET[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(B64_ALPHABET[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+fn b64_val(b: u8) -> Option<u32> {
+    match b {
+        b'A'..=b'Z' => Some(u32::from(b - b'A')),
+        b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
+        b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Pure-Rust RFC 4648 base64 decoder.
+pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return Err("Invalid base64 length.".to_owned());
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c0 = b64_val(bytes[i]).ok_or("Invalid base64 char.")?;
+        let c1 = b64_val(bytes[i + 1]).ok_or("Invalid base64 char.")?;
+        let p2 = bytes[i + 2] == b'=';
+        let p3 = bytes[i + 3] == b'=';
+        let c2 = if p2 {
+            0
+        } else {
+            b64_val(bytes[i + 2]).ok_or("Invalid base64 char.")?
+        };
+        let c3 = if p3 {
+            0
+        } else {
+            b64_val(bytes[i + 3]).ok_or("Invalid base64 char.")?
+        };
+        let n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+        out.push(((n >> 16) & 0xFF) as u8);
+        if !p2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if !p3 {
+            out.push((n & 0xFF) as u8);
+        }
+        i += 4;
+    }
+    Ok(out)
+}
+
+/// Emits a deterministic CycloneDX `1.6` SBOM JSON document covering all 6 workspace crates and archives.
+pub fn render_cyclonedx_1_6_sbom(version: &str, artifacts: &BTreeMap<String, Artifact>) -> String {
+    let crates: &[(&str, &str)] = &[
+        ("sn-base", "Apache-2.0 WITH LLVM-exception"),
+        ("sn-sys", "Apache-2.0"),
+        ("srx-sn", "Apache-2.0"),
+        ("sn-lsp", "Apache-2.0"),
+        ("sn-bridge", "Apache-2.0"),
+        ("sn-reg", "Apache-2.0"),
+    ];
+    let mut comps = String::new();
+    for (idx, (name, lic)) in crates.iter().enumerate() {
+        if idx > 0 {
+            comps.push_str(",\n");
+        }
+        comps.push_str(&format!(
+            "    {{\"type\": \"library\", \"name\": \"{name}\", \"version\": \"{version}\", \"purl\": \"pkg:cargo/{name}@{version}\", \"licenses\": [{{\"license\": {{\"id\": \"{lic}\"}}}}]}}"
+        ));
+    }
+    for a in artifacts.values() {
+        comps.push_str(",\n");
+        comps.push_str(&format!(
+            "    {{\"type\": \"file\", \"name\": \"{}\", \"version\": \"{version}\", \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{}\"}}]}}",
+            a.name, a.sha256
+        ));
+    }
+    format!(
+        "{{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\",\n  \"version\": 1,\n  \"metadata\": {{\n    \"component\": {{\n      \"type\": \"application\",\n      \"name\": \"shulni\",\n      \"version\": \"{version}\",\n      \"licenses\": [{{\"license\": {{\"id\": \"Apache-2.0\"}}}}]\n    }}\n  }},\n  \"components\": [\n{comps}\n  ]\n}}\n"
+    )
+}
+
+/// Emits a DSSE-wrapped in-toto v1 / SLSA v1.0 provenance statement JSON line.
+pub fn render_dsse_intoto_provenance(version: &str, subjects: &[(&str, &str)]) -> String {
+    let mut subj_json = String::new();
+    for (idx, (name, sha256)) in subjects.iter().enumerate() {
+        if idx > 0 {
+            subj_json.push(',');
+        }
+        subj_json.push_str(&format!(
+            "{{\"name\":\"{name}\",\"digest\":{{\"sha256\":\"{sha256}\"}}}}"
+        ));
+    }
+    let statement = format!(
+        "{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{subj_json}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{{\"buildDefinition\":{{\"buildType\":\"https://shulni.dev/release/v1\",\"externalParameters\":{{\"repository\":\"{REPO_URL}\",\"version\":\"{version}\"}}}}}}}}"
+    );
+    let payload_b64 = base64_encode(statement.as_bytes());
+    format!(
+        "{{\"payloadType\":\"application/vnd.in-toto+json\",\"payload\":\"{payload_b64}\",\"signatures\":[]}}\n"
+    )
+}
+
+fn verify_dsse_envelope(raw: &str, expected_digests: &[String]) -> Result<(), String> {
+    let line = raw.trim();
+    if !line.contains("\"payloadType\":\"application/vnd.in-toto+json\"") {
+        return Err("DSSE envelope missing in-toto payloadType.".to_owned());
+    }
+    let marker = "\"payload\":\"";
+    let start = line
+        .find(marker)
+        .ok_or("DSSE envelope missing payload field.")?
+        + marker.len();
+    let tail = line.get(start..).ok_or("Truncated DSSE payload.")?;
+    let end = tail.find('"').ok_or("Unterminated DSSE payload string.")?;
+    let decoded = base64_decode(&tail[..end])?;
+    let stmt =
+        std::str::from_utf8(&decoded).map_err(|e| format!("Invalid UTF-8 DSSE statement: {e}"))?;
+    if !stmt.contains("\"https://in-toto.io/Statement/v1\"") {
+        return Err("DSSE statement missing in-toto v1 _type.".to_owned());
+    }
+    for digest in expected_digests {
+        if !stmt.contains(digest) {
+            return Err(format!(
+                "DSSE provenance missing subject digest '{digest}'."
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
     let mut files = Vec::new();
     for entry in
@@ -691,6 +855,8 @@ fn write_sha256sums(out_dir: &Path) -> Result<(), String> {
         }
         if name.ends_with(".tar.gz")
             || name.ends_with(".zip")
+            || name.ends_with(".cdx.json")
+            || name.ends_with(".intoto.jsonl")
             || name.starts_with("release-v")
             || name.starts_with("channel-")
         {
@@ -770,6 +936,24 @@ pub fn assemble_dir(version: &str, out_dir: &Path) -> Result<(), String> {
     write_file_mkp(&out_dir.join(format!("release-v{version}.json")), &feed)?;
     write_file_mkp(&out_dir.join(format!("channel-{channel}.json")), &feed)?;
 
+    let sbom_name = format!("shulni-v{version}.cdx.json");
+    let sbom = render_cyclonedx_1_6_sbom(version, &artifacts);
+    let sbom_path = out_dir.join(&sbom_name);
+    write_file_mkp(&sbom_path, &sbom)?;
+    let sbom_sha =
+        sha256_file(&sbom_path).map_err(|e| format!("Cannot hash {}: {e}", sbom_path.display()))?;
+
+    let mut subjects: Vec<(&str, &str)> = artifacts
+        .values()
+        .map(|a| (a.name.as_str(), a.sha256.as_str()))
+        .collect();
+    subjects.push((sbom_name.as_str(), sbom_sha.as_str()));
+    let dsse = render_dsse_intoto_provenance(version, &subjects);
+    write_file_mkp(
+        &out_dir.join(format!("shulni-v{version}.intoto.jsonl")),
+        &dsse,
+    )?;
+
     write_sha256sums(out_dir)?;
 
     if let Ok(key) = env::var("SHARBH_SIGNING_KEY")
@@ -827,6 +1011,9 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
     let text = fs::read_to_string(&sums_path)
         .map_err(|e| format!("Cannot read {}: {e}", sums_path.display()))?;
     let mut count = 0usize;
+    let mut archive_digests = Vec::new();
+    let mut cdx_names = Vec::new();
+    let mut dsse_names = Vec::new();
     for (idx, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() {
@@ -846,10 +1033,31 @@ pub fn verify_dir(out_dir: &Path, signers: Option<(&Path, &str)>) -> Result<usiz
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(format!("SHA-256 mismatch for '{name}'"));
         }
+        if name.ends_with(".tar.gz") || name.ends_with(".zip") {
+            archive_digests.push(actual.clone());
+        } else if name.ends_with(".cdx.json") {
+            cdx_names.push(name.to_owned());
+        } else if name.ends_with(".intoto.jsonl") {
+            dsse_names.push(name.to_owned());
+        }
         count += 1;
     }
     if count == 0 {
         return Err("SHA256SUMS is empty.".to_owned());
+    }
+    for cdx_name in cdx_names {
+        let raw = fs::read_to_string(out_dir.join(&cdx_name))
+            .map_err(|e| format!("Cannot read {cdx_name}: {e}"))?;
+        if !raw.contains("\"bomFormat\": \"CycloneDX\"")
+            || !raw.contains("\"specVersion\": \"1.6\"")
+        {
+            return Err(format!("Invalid CycloneDX 1.6 SBOM '{cdx_name}'."));
+        }
+    }
+    for dsse_name in dsse_names {
+        let raw = fs::read_to_string(out_dir.join(&dsse_name))
+            .map_err(|e| format!("Cannot read {dsse_name}: {e}"))?;
+        verify_dsse_envelope(&raw, &archive_digests)?;
     }
     if let Some((allowed, principal)) = signers {
         if principal.is_empty()
@@ -925,9 +1133,38 @@ mod tests {
         assert!(brew_alpha.contains("class ShulniAlpha < Formula"));
         let scoop = fs::read_to_string(dir.join("manifests/scoop/shulni.json")).unwrap_or_default();
         assert!(!scoop.contains(PENDING));
+        assert!(brew.contains("bin/sn-reg"));
+        assert!(scoop.contains("\"sn-reg.exe\""));
         assert!(dir.join("manifests/scoop/shulni-alpha.json").is_file());
         assert!(dir.join("channel-alpha.json").is_file());
-        assert_eq!(verify_dir(&dir, None), Ok(8));
+        let sbom =
+            fs::read_to_string(dir.join(format!("shulni-v{ver}.cdx.json"))).unwrap_or_default();
+        assert!(sbom.contains("\"specVersion\": \"1.6\""));
+        assert!(sbom.contains("\"name\": \"sn-reg\""));
+        assert!(sbom.contains("Apache-2.0 WITH LLVM-exception"));
+        assert!(dir.join(format!("shulni-v{ver}.intoto.jsonl")).is_file());
+        assert_eq!(verify_dir(&dir, None), Ok(10));
+
+        // Base64 roundtrip check.
+        let sample = b"hello shulni dsse!";
+        let enc = base64_encode(sample);
+        assert_eq!(base64_decode(&enc), Ok(sample.to_vec()));
+
+        // Tampering with SBOM fails verify_dir.
+        let sbom_path = dir.join(format!("shulni-v{ver}.cdx.json"));
+        let orig_sbom = fs::read_to_string(&sbom_path).unwrap_or_default();
+        let _ = fs::write(&sbom_path, "tampered");
+        assert!(verify_dir(&dir, None).is_err());
+        let _ = fs::write(&sbom_path, orig_sbom);
+        assert_eq!(verify_dir(&dir, None), Ok(10));
+
+        // Tampering with DSSE provenance fails verify_dir.
+        let dsse_path = dir.join(format!("shulni-v{ver}.intoto.jsonl"));
+        let orig_dsse = fs::read_to_string(&dsse_path).unwrap_or_default();
+        let _ = fs::write(&dsse_path, "{\"payloadType\":\"bad\"}\n");
+        assert!(verify_dir(&dir, None).is_err());
+        let _ = fs::write(&dsse_path, orig_dsse);
+        assert_eq!(verify_dir(&dir, None), Ok(10));
 
         let _ = fs::write(
             dir.join(format!("shulni-v{ver}-aarch64-apple-darwin.tar.gz")),
