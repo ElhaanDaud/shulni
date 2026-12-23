@@ -4,7 +4,7 @@
 * **Version:** `0.0.1`
 * **Status:** Active Standard
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Design System](./DESIGN.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Vision](../design/vision.md)
+* **References:** [Verbal Identity Kit](./VOICE.md) | [Design System](./DESIGN.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Vision](../design/vision.md)
 
 This document defines the canonical visual grammar for **Shulni (`sn` / `.sn`)**, the Right Wing (*Dakshinacara*) of the Sharbh Trinity. *Shulini* refers to the classical Sanskrit iconography; **Shulni** names the language, repository, CLI, and brand.
 

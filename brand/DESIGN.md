@@ -16,7 +16,7 @@ spacing_unit_px: 4
 * **Version:** `0.0.1`
 * **Status:** Active Specification
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Iconography](./ICONOGRAPHY.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Theme Source](./themes/shulni.toml) | [Vision](../design/vision.md) | [SN-P12 Legibility](../principles/legibility.md)
+* **References:** [Verbal Identity Kit](./VOICE.md) | [Iconography](./ICONOGRAPHY.md) | [Tokens Manifest](./tokens.toml) | [Social Kit](./social/README.md) | [Theme Source](./themes/shulni.toml) | [Vision](../design/vision.md) | [SN-P12 Legibility](../principles/legibility.md)
 
 This document defines the visual grammar, color tokens, typography rules, and accessibility floors for **Shulni (`sn` / `.sn`)** across CLI diagnostics, `shulni.sharbh.dev`, `Prangri` quantized `RGB565` / `DRM_FORMAT_C8` displays (`G13`), and code editors.
 
