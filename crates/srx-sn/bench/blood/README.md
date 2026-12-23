@@ -24,6 +24,8 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 * `verify.py`: Runs executable checks for all `20` verifier labels from `../llm/tasks.yaml`.
 * `tokenize_bpe.py`: Counts exact `Qwen/Qwen2.5-Coder-7B-Instruct` BPE tokens out-of-process with zero network access.
 * `gen_fixtures.py`: Generates deterministic seeded `.sn` corpora (`10k LOC` for `G1`, `100k LOC` for cache-cap tests).
+* `run_g0.py`: Runs `G0` ARM64 `-O2` parity timing and `G1` `10k LOC` check timing, and reports absent tools as `unmeasured`.
+* `RESULTS.md`: Records the live Apple M5 Max baseline receipt and threshold diagnoses.
 
 ## 3. Skip Rule and GPU Budget
 
@@ -38,6 +40,7 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 python3 crates/srx-sn/bench/blood/verify.py --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml
 python3 crates/srx-sn/bench/blood/tokenize_bpe.py --self-test
 python3 crates/srx-sn/bench/blood/gen_fixtures.py --self-test
+python3 crates/srx-sn/bench/blood/run_g0.py --self-test
 python3 crates/srx-sn/bench/blood/gen_fixtures.py --loc 10000 --seed 42 --out target/sn/bench10k.sn
 python3 crates/srx-sn/probes/rp2350/check_sram.py --self-test
 ```

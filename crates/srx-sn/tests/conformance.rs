@@ -6341,3 +6341,24 @@ fn cp4_bench_blood_harness_verifiers_and_fixtures() -> Result<(), String> {
         .map_err(|e| format!("generated fixture failed check_source: {e:?}"))?;
     Ok(())
 }
+
+#[test]
+fn cp4_run_g0_script_self_test() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let bench_dir = manifest_dir.join("bench/blood");
+    let self_out = Command::new("python3")
+        .arg(bench_dir.join("run_g0.py"))
+        .arg("--self-test")
+        .output()
+        .map_err(|e| format!("failed spawning run_g0.py --self-test: {e}"))?;
+    assert!(
+        self_out.status.success(),
+        "run_g0.py --self-test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&self_out.stdout),
+        String::from_utf8_lossy(&self_out.stderr)
+    );
+    let results_md = fs::read_to_string(bench_dir.join("RESULTS.md")).map_err(|e| e.to_string())?;
+    assert!(results_md.contains("5b22354522fbf5e11ea254f064f26bdf06eeab5a"));
+    assert!(results_md.contains("0x22940573bdb2c518"));
+    Ok(())
+}
