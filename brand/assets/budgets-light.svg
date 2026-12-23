@@ -25,7 +25,7 @@
   <text x="28" y="249" fill="#062016" font-family="system-ui, sans-serif" font-size="12">Shulni static + CryptoArena (G5)</text>
   <rect x="260" y="236" width="432" height="17" rx="4" fill="#CEEFE0" />
   <rect x="260" y="236" width="212" height="17" rx="4" fill="#0D645E" />
-  <rect x="260" y="236" width="20" height="17" rx="4" fill="#046C4E" />
+  <rect x="260" y="236" width="20" height="17" rx="4" fill="#065F46" />
   <text x="708" y="249" fill="#062016" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600">&lt;= 256 KiB (24 KiB PQC)</text>
 
   <text x="28" y="288" fill="#3B594D" font-family="system-ui, sans-serif" font-size="12.5" font-weight="600">Developer &amp; Local LLM Loops</text>

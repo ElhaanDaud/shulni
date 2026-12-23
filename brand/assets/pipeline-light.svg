@@ -14,8 +14,8 @@
   <text x="44" y="178" fill="#1A382C" font-family="system-ui, sans-serif" font-size="11">Explicit ! {Effects}</text>
   <text x="44" y="196" fill="#14532D" font-family="ui-monospace, monospace" font-size="10.5">srx-sn fmt --check</text>
 
-  <rect x="234" y="76" width="206" height="146" rx="10" fill="#CEEFE0" stroke="#046C4E" stroke-width="1.5" />
-  <text x="250" y="102" fill="#046C4E" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700">TIER 0 CHECK · NO SMT</text>
+  <rect x="234" y="76" width="206" height="146" rx="10" fill="#CEEFE0" stroke="#065F46" stroke-width="1.5" />
+  <text x="250" y="102" fill="#065F46" font-family="system-ui, sans-serif" font-size="10.5" font-weight="700">TIER 0 CHECK · NO SMT</text>
   <text x="250" y="126" fill="#062016" font-family="ui-monospace, monospace" font-size="13" font-weight="700">frontend.rs + ir.rs</text>
   <text x="250" y="148" fill="#1A382C" font-family="system-ui, sans-serif" font-size="11">Typed SSA IR &amp; arenas</text>
   <text x="250" y="166" fill="#1A382C" font-family="system-ui, sans-serif" font-size="11">SN-IR-01..05 · SN-INV-01</text>

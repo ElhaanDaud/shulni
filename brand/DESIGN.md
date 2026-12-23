@@ -27,7 +27,7 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 | Register | Palette Anchors | Role & Surfaces |
 | :--- | :--- | :--- |
 | **Mythic Emblem Register** | Emerald wing (`#059669`), Verification seal (`#4ADE80`), Silver crescent (`#F8FAFC`), Trishula steel (`#94A3B8`) | Artwork (`hero.jpg`, `face.jpg`, `trinity-banner.jpg`, `emblem.jpg`, `icon.jpg`, `mark.svg`), badges, and `status_pass` / verified check seals. |
-| **Editorial UI Register** | `shulni-dark` canvas (`#071A13`), accent (`#10B981`), info (`#5EEAD4`); `shulni-light` canvas (`#ECFDF5`), accent (`#046C4E`), info (`#0D645E`) | Low-fatigue editor surfaces, documentation portals, and syntax highlighting sourced from `brand/themes/shulni.toml`. |
+| **Editorial UI Register** | `shulni-dark` canvas (`#08241A`), accent (`#10B981`), info (`#5EEAD4`); `shulni-light` canvas (`#ECFDF5`), accent (`#065F46`), info (`#0D645E`) | Low-fatigue editor surfaces, documentation portals, and syntax highlighting sourced from `brand/themes/shulni.toml`. |
 
 **Source rule:** `brand/themes/shulni.toml` stays strictly flat TOML 1.0 and drives `shulni.sharbh.dev` and `sharbhdev.github.io/shulni`. Shulni mythic and CLI diagnostic tokens live separately in [tokens.toml](./tokens.toml).
 
@@ -41,7 +41,7 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 
 | Role | `.sn` Construct | `shulni-dark` | `shulni-light` |
 | :--- | :--- | :--- | :--- |
-| `keyword` | `pub`, `fn`, `struct`, `enum`, `let`, `const`, `extern` | `#34D399` | `#046C4E` |
+| `keyword` | `pub`, `fn`, `struct`, `enum`, `let`, `const`, `extern` | `#34D399` | `#065F46` |
 | `keyword_control` | `if`, `else`, `match`, `loop`, `while`, `return`, `continue` | `#6EE7B7` | `#065F46` |
 | `type` | Nominal structs, enums, `Result`, `Option`, `Secret`, `Handle` | `#FDE68A` | `#78350F` |
 | `type_builtin` | `Unit`, `Bool`, `U8`–`U64`, `I8`–`I64`, `F32`, `F64`, `Str`, `Bytes` | `#FCD34D` | `#713F12` |
@@ -53,7 +53,7 @@ Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (d
 | `comment` / `comment_doc` | Line comments and doc comments | `#9AB5AA` / `#CBE3D9` | `#3B594D` / `#1A382C` |
 | `operator` / `punctuation` | `!`, `?`, `->`, `::`, bitwise ops, delimiters | `#D1FAE5` / `#9AB5AA` | `#062016` / `#3E594E` |
 | `variable` / `variable_parameter` | Locals and function parameters | `#ECFDF5` / `#FED7AA` | `#062016` / `#7C2D12` |
-| `property` / `macro` / `tag` | Struct fields, reserved slots, `@fn:k` handles | `#7DD3FC` / `#10B981` / `#FCA5A5` | `#075985` / `#046C4E` / `#991B1B` |
+| `property` / `macro` / `tag` | Struct fields, reserved slots, `@fn:k` handles | `#7DD3FC` / `#10B981` / `#FCA5A5` | `#075985` / `#065F46` / `#991B1B` |
 
 ## 4. Accessibility, `CVD`, Quantization (`G13`), and CLI Output
 

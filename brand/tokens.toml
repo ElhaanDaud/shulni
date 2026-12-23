@@ -19,11 +19,11 @@ trishula_steel = "#94A3B8"
 obsidian_frame = "#0D1117"
 
 [editorial_summary]
-dark_canvas = "#071A13"
+dark_canvas = "#08241A"
 dark_accent = "#10B981"
 dark_info = "#5EEAD4"
 light_canvas = "#ECFDF5"
-light_accent = "#046C4E"
+light_accent = "#065F46"
 light_info = "#0D645E"
 
 [diagnostics]
