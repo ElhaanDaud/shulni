@@ -85,19 +85,20 @@ The falsifier skips inputs that fail `requires`. It skips unconstrained synthesi
 
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` return `unsupported` without symbolic or concrete evaluation.
 * **`K-INV-12` hygiene:** Counterexamples pass `srx_sn::inspect::scrub_secret_text` so secrets, host paths, and 64-character hex hashes never leak.
-* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash)`. Writes use temporary files plus atomic rename.
+* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.1` isolates entries with `@no_trap` metadata. Writes use temporary files plus atomic rename.
 
 ---
 
 ## CLI Interface and Output Schema
 
-* `sn-verify check <file.sn> [--json] [--cache-dir <dir>]`
-* `sn-verify pkg-check <sn.toml> [--json] [--cache-dir <dir>]`
+* `sn-verify check <file.sn> [--json] [--cache-dir <dir>] [--strict-no-trap]`
+* `sn-verify pkg-check <sn.toml> [--json] [--cache-dir <dir>] [--strict-no-trap]`
+* `cargo xtask verify <check|pkg-check|stdlib> [--json] [--cache-dir <dir>] [--strict-no-trap]`
 
-Exit codes are `0` when zero functions are `refuted`, `1` when any function is `refuted`, and `2` on parse or check errors. Each `--json` line matches:
+Exit codes are `0` when zero functions fail, `1` when any function is `refuted`, and `2` on parse or check errors. With `--strict-no-trap`, any `@no_trap` function marked `unknown` or `refuted` also exits `1`. Each `--json` line matches:
 
 ```json
-{"h":"@fn:0","fn":"name","verdict":"proved","proved":2,"refuted":0,"unknown":0,"verify_ms":1,"cache_hit":false,"cex":""}
+{"h":"@fn:0","fn":"name","no_trap":false,"verdict":"proved","proved":2,"refuted":0,"unknown":0,"verify_ms":1,"cache_hit":false,"cex":""}
 ```
 
 ---

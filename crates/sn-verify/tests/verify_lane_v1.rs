@@ -408,3 +408,120 @@ pub fn call_guarded_unproved(a: [U64; 4], i: U32) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn no_trap_attribute_metadata_jsonl_cache_and_strict_mode() -> Result<(), String> {
+    let proved_src = "\
+@no_trap
+@trusted_extern
+extern fn ext_u64(x: U64) -> U64 ! {}
+
+@no_trap
+pub fn nt_safe_div(a: U64, b: U64) -> Option<U64> ! {} requires b != 0 else None {
+    Some(a / b)
+}
+
+@no_trap
+pub fn nt_calls_ext(x: U64) -> U64 ! {} {
+    ext_u64(x)
+}
+
+pub fn plain_fn(x: U32) -> U32 ! {} {
+    x
+}
+";
+    let report = verify_source("nt_proved.sn", proved_src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    assert_eq!(report.no_trap_count(), 2);
+    assert!(!report.has_strict_no_trap_failure());
+
+    let nsd = report.find_fn("nt_safe_div").ok_or("missing nt_safe_div")?;
+    assert!(nsd.is_no_trap);
+    assert_eq!(nsd.verdict, VerifyVerdict::Proved, "got {nsd:#?}");
+    assert!(nsd.to_jsonl().contains("\"no_trap\":true"));
+
+    let nce = report
+        .find_fn("nt_calls_ext")
+        .ok_or("missing nt_calls_ext")?;
+    assert!(nce.is_no_trap);
+    assert_eq!(nce.verdict, VerifyVerdict::Proved, "got {nce:#?}");
+    assert!(nce.to_jsonl().contains("\"no_trap\":true"));
+
+    let pf = report.find_fn("plain_fn").ok_or("missing plain_fn")?;
+    assert!(!pf.is_no_trap);
+    assert!(pf.to_jsonl().contains("\"no_trap\":false"));
+
+    // `@no_trap` function with an unproved `ensures` over a `@trusted_extern` call.
+    let unknown_src = "\
+@no_trap
+@trusted_extern
+extern fn ext_opaque(x: U64) -> U64 ! {}
+
+@no_trap
+pub fn nt_unknown_ensures(x: U64) -> U64 ! {} ensures result < 10 {
+    ext_opaque(x)
+}
+";
+    let tmp = TempDir::new("strict-nt")?;
+    let unknown_path = tmp.path.join("nt_unknown.sn");
+    fs::write(&unknown_path, unknown_src).map_err(|e| e.to_string())?;
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+
+    let out_normal = Command::new(bin)
+        .args(["check"])
+        .arg(&unknown_path)
+        .arg("--json")
+        .output()
+        .map_err(|e| format!("failed running sn-verify normal: {e}"))?;
+    assert_eq!(
+        out_normal.status.code(),
+        Some(0),
+        "normal mode should exit 0 for unknown @no_trap: {}",
+        String::from_utf8_lossy(&out_normal.stderr)
+    );
+    let normal_stdout = String::from_utf8_lossy(&out_normal.stdout);
+    assert!(
+        normal_stdout.contains("\"no_trap\":true"),
+        "got: {normal_stdout}"
+    );
+    assert!(
+        normal_stdout.contains("\"verdict\":\"unknown\""),
+        "got: {normal_stdout}"
+    );
+
+    let out_strict = Command::new(bin)
+        .args(["check"])
+        .arg(&unknown_path)
+        .arg("--json")
+        .arg("--strict-no-trap")
+        .output()
+        .map_err(|e| format!("failed running sn-verify strict: {e}"))?;
+    assert_eq!(
+        out_strict.status.code(),
+        Some(1),
+        "strict mode should exit 1 for unknown @no_trap: {}",
+        String::from_utf8_lossy(&out_strict.stdout)
+    );
+
+    // Cache invalidation when `@no_trap` toggles on an otherwise identical function.
+    let cache_dir = tmp.path.join("cache");
+    let cfg = VerifyConfig {
+        cache_dir: Some(cache_dir),
+        ..VerifyConfig::default()
+    };
+    let without_attr = "pub fn toggle_nt(x: U32) -> U32 ! {} {\n    x\n}\n";
+    let with_attr = "@no_trap\npub fn toggle_nt(x: U32) -> U32 ! {} {\n    x\n}\n";
+
+    let c1 = verify_source("toggle.sn", without_attr, &cfg).map_err(|d| format!("{d:?}"))?;
+    assert!(!c1.functions[0].cache_hit);
+    assert!(!c1.functions[0].is_no_trap);
+
+    let c2 = verify_source("toggle.sn", with_attr, &cfg).map_err(|d| format!("{d:?}"))?;
+    assert!(!c2.functions[0].cache_hit);
+    assert!(c2.functions[0].is_no_trap);
+
+    let c3 = verify_source("toggle.sn", with_attr, &cfg).map_err(|d| format!("{d:?}"))?;
+    assert!(c3.functions[0].cache_hit);
+    assert!(c3.functions[0].is_no_trap);
+    Ok(())
+}

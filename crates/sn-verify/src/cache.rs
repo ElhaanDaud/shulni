@@ -6,11 +6,12 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const VERIFIER_VERSION: &str = "sn-verify-v1.0";
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.1";
 
 /// Multi-input provenance record stored per cached function verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedVerdict {
+    pub is_no_trap: bool,
     pub verdict: String,
     pub proved: usize,
     pub refuted: usize,
@@ -25,9 +26,10 @@ pub fn provenance_key(
     contract_hash: &str,
     body_hash: &str,
     dep_env_hash: &str,
+    is_no_trap: bool,
 ) -> String {
     let payload = format!(
-        "{VERIFIER_VERSION}\n{source_hash}\n{sig_hash}\n{contract_hash}\n{body_hash}\n{dep_env_hash}"
+        "{VERIFIER_VERSION}\n{source_hash}\n{sig_hash}\n{contract_hash}\n{body_hash}\n{dep_env_hash}\nno_trap={is_no_trap}"
     );
     sha256_hex(payload.as_bytes())
 }
@@ -35,13 +37,20 @@ pub fn provenance_key(
 pub fn load(cache_dir: &Path, key: &str) -> Option<CachedVerdict> {
     let path = cache_dir.join(format!("{key}.v1"));
     let text = fs::read_to_string(path).ok()?;
+    let mut is_no_trap: Option<bool> = None;
     let mut verdict: Option<String> = None;
     let mut proved = 0usize;
     let mut refuted = 0usize;
     let mut unknown = 0usize;
     let mut cex = String::new();
     for line in text.lines() {
-        if let Some(v) = line.strip_prefix("verdict=") {
+        if let Some(v) = line.strip_prefix("no_trap=") {
+            is_no_trap = match v {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => return None,
+            };
+        } else if let Some(v) = line.strip_prefix("verdict=") {
             verdict = Some(v.to_owned());
         } else if let Some(v) = line.strip_prefix("proved=") {
             proved = v.parse::<usize>().ok()?;
@@ -54,6 +63,7 @@ pub fn load(cache_dir: &Path, key: &str) -> Option<CachedVerdict> {
         }
     }
     Some(CachedVerdict {
+        is_no_trap: is_no_trap?,
         verdict: verdict?,
         proved,
         refuted,
@@ -67,8 +77,8 @@ pub fn store(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<(), S
         .map_err(|e| format!("failed creating cache dir '{}': {e}", cache_dir.display()))?;
     let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
     let body = format!(
-        "verdict={}\nproved={}\nrefuted={}\nunknown={}\ncex={safe_cex}\n",
-        entry.verdict, entry.proved, entry.refuted, entry.unknown
+        "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\ncex={safe_cex}\n",
+        entry.is_no_trap, entry.verdict, entry.proved, entry.refuted, entry.unknown
     );
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

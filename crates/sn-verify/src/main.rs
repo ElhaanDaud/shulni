@@ -10,7 +10,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
-            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml>> [--json] [--cache-dir <dir>]"
+            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml>> [--json] [--cache-dir <dir>] [--strict-no-trap]"
         );
         return ExitCode::from(2);
     }
@@ -18,11 +18,13 @@ fn main() -> ExitCode {
     let cmd = args[0].as_str();
     let mut target: Option<PathBuf> = None;
     let mut json = false;
+    let mut strict_no_trap = false;
     let mut cache_dir: Option<PathBuf> = None;
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
+            "--strict-no-trap" => strict_no_trap = true,
             "--cache-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -46,6 +48,7 @@ fn main() -> ExitCode {
     };
     let config = VerifyConfig {
         cache_dir,
+        strict_no_trap,
         ..VerifyConfig::default()
     };
 
@@ -76,8 +79,9 @@ fn main() -> ExitCode {
         if json {
             println!("{}", f.to_jsonl());
         } else {
+            let tag = if f.is_no_trap { " [no_trap]" } else { "" };
             println!(
-                "{} {}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
+                "{} {}{tag}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
                 f.handle,
                 f.name,
                 f.verdict.as_str(),
@@ -94,7 +98,7 @@ fn main() -> ExitCode {
         }
     }
 
-    if report.has_refuted() {
+    if report.has_refuted() || (config.strict_no_trap && report.has_strict_no_trap_failure()) {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
