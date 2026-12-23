@@ -1,17 +1,21 @@
 //! Contract tests for pure `#![no_std]`, zero-alloc `sn-sys`.
 
 use sn_base::{
-    COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError, LeaseError,
-    XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES, XWING_SS_M_BYTES, XWING_SS_X_BYTES,
+    Aad, COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
+    CryptoSuite, LeaseError, PQC_ENVELOPE_HEADER_BYTES, Secret, TargetProfile,
+    XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES,
+    XWING_SS_M_BYTES, XWING_SS_X_BYTES,
 };
 use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind, ConditionedEntropy,
     CoreReactor, ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode,
-    MAX_BYTES_PER_RESEED, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest, RingFull,
-    SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
-    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, compsig_prehash_m_prime,
-    hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha3_256_digest, sha3_512_digest,
-    sha256_digest, sha512_digest, shake256_xof, xwing_combine,
+    MAX_BYTES_PER_RESEED, McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest,
+    RingFull, SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
+    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, chacha20_poly1305_open,
+    chacha20_poly1305_seal, compsig_prehash_m_prime, hchacha20, hkdf_sha256_expand,
+    hkdf_sha256_extract, hmac_sha256, poly1305_mac, sha3_256_digest, sha3_512_digest,
+    sha256_digest, sha512_digest, shake256_xof, xchacha20_poly1305_open, xchacha20_poly1305_seal,
+    xwing_combine,
 };
 
 #[test]
@@ -449,4 +453,219 @@ fn shake256_xof_and_xwing_combiner_match_fips_202_and_adr_0010() {
     let mut flip_p = pk_x;
     flip_p[8] ^= 2;
     assert_ne!(xwing_combine(&ss_m, &ss_x, &ct_x, &flip_p), got);
+}
+
+#[test]
+fn chacha20_poly1305_and_xchacha20_match_rfc8439_and_xchacha_draft_vectors()
+-> Result<(), CryptoError> {
+    // RFC 8439 §2.5.2 Poly1305 vector
+    let poly_key =
+        hex_decode::<32>("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
+    let poly_expected = hex_decode::<16>("a8061dc1305136c6c22b8baf0c0127a9");
+    assert_eq!(
+        poly1305_mac(&poly_key, b"Cryptographic Forum Research Group"),
+        poly_expected
+    );
+
+    // draft-irtf-cfrg-xchacha §2.2.1 HChaCha20 vector
+    let h_key =
+        hex_decode::<32>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    let h_nonce = hex_decode::<16>("000000090000004a0000000031415927");
+    let h_expected =
+        hex_decode::<32>("82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc");
+    assert_eq!(hchacha20(&h_key, &h_nonce), h_expected);
+
+    // RFC 8439 §2.8.2 ChaCha20-Poly1305 AEAD vector (114-byte Sunscreen plaintext)
+    let plaintext = b"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    assert_eq!(plaintext.len(), 114);
+    let rfc_key =
+        hex_decode::<32>("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+    let rfc_nonce = hex_decode::<12>("070000004041424344454647");
+    let aad = hex_decode::<12>("50515253c0c1c2c3c4c5c6c7");
+    let mut sealed = [0u8; 114 + 16];
+    let n = chacha20_poly1305_seal(&rfc_key, &rfc_nonce, &aad, plaintext, &mut sealed)?;
+    assert_eq!(n, 130);
+    assert_eq!(
+        &sealed[..16],
+        &hex_decode::<16>("d31a8d34648e60db7b86afbc53ef7ec2")
+    );
+    assert_eq!(
+        &sealed[114..130],
+        &hex_decode::<16>("1ae10b594f09e26a7e902ecbd0600691")
+    );
+
+    let mut opened = [0u8; 114];
+    assert_eq!(
+        chacha20_poly1305_open(&rfc_key, &rfc_nonce, &aad, &sealed, &mut opened)?,
+        114
+    );
+    assert_eq!(&opened, plaintext);
+
+    // Tamper checks verify constant-time rejection and zeroized output buffer.
+    let mut bad_ct = sealed;
+    bad_ct[10] ^= 0x01;
+    assert_eq!(
+        chacha20_poly1305_open(&rfc_key, &rfc_nonce, &aad, &bad_ct, &mut opened),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(opened, [0u8; 114]);
+
+    let mut bad_tag = sealed;
+    bad_tag[129] ^= 0x80;
+    opened.fill(0xEE);
+    assert_eq!(
+        chacha20_poly1305_open(&rfc_key, &rfc_nonce, &aad, &bad_tag, &mut opened),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(opened, [0u8; 114]);
+
+    let mut bad_aad = aad;
+    bad_aad[0] ^= 0x01;
+    assert_eq!(
+        chacha20_poly1305_open(&rfc_key, &rfc_nonce, &bad_aad, &sealed, &mut opened),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // draft-irtf-cfrg-xchacha §A.3.1 XChaCha20-Poly1305 vector
+    let x_nonce =
+        hex_decode::<XCHACHA20_NONCE_BYTES>("404142434445464748494a4b4c4d4e4f5051525354555657");
+    let mut x_sealed = [0u8; 114 + XCHACHA20_TAG_BYTES];
+    let xn = xchacha20_poly1305_seal(&rfc_key, &x_nonce, &aad, plaintext, &mut x_sealed)?;
+    assert_eq!(xn, 130);
+    assert_eq!(
+        &x_sealed[..16],
+        &hex_decode::<16>("bd6d179d3e83d43b9576579493c0e939")
+    );
+    assert_eq!(
+        &x_sealed[114..130],
+        &hex_decode::<16>("c0875924c1c7987947deafd8780acf49")
+    );
+    assert_eq!(
+        xchacha20_poly1305_open(&rfc_key, &x_nonce, &aad, &x_sealed, &mut opened)?,
+        114
+    );
+    assert_eq!(&opened, plaintext);
+    Ok(())
+}
+
+#[test]
+fn mcu_static_vault_enforces_sn_inv_01_envelopes_wrap_and_revocation() -> Result<(), CryptoError> {
+    let mut vault = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    assert_eq!(vault.capacity(), 8);
+    assert_eq!(vault.active_slots(), 0);
+    assert_eq!(
+        vault.generate_aead_key().err(),
+        Some(CryptoError::EntropyFault)
+    );
+
+    let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+    for (i, slot) in samples.iter_mut().enumerate() {
+        *slot = (i as u8).wrapping_mul(41).wrapping_add(7);
+    }
+    vault.entropy_mut().feed_raw_slice(&samples)?;
+
+    let key = vault.generate_aead_key()?;
+    let seed = vault.generate_seed32()?;
+    let aad = Aad::new(b"srx-vault-aad");
+    let msg = b"rp2350-secret-payload";
+
+    // Consecutive seals draw distinct internal nonces and reject MCU-banned suites.
+    let mut ct1 = [0u8; 256];
+    let mut ct2 = [0u8; 256];
+    let n1 = vault.seal(CryptoSuite::XChaCha20Poly1305, &key, aad, msg, &mut ct1)?;
+    let n2 = vault.seal(CryptoSuite::XChaCha20Poly1305, &key, aad, msg, &mut ct2)?;
+    assert_eq!(n1, n2);
+    assert_eq!(n1, XCHACHA20_NONCE_BYTES + msg.len() + XCHACHA20_TAG_BYTES);
+    assert_ne!(&ct1[..XCHACHA20_NONCE_BYTES], &ct2[..XCHACHA20_NONCE_BYTES]);
+    assert_eq!(
+        vault.seal(CryptoSuite::Aes256GcmSivHostOnly, &key, aad, msg, &mut ct1),
+        Err(CryptoError::McuSuiteForbidden)
+    );
+    let mut pt = [0u8; 64];
+    assert_eq!(
+        vault.open(
+            CryptoSuite::XChaCha20Poly1305,
+            &key,
+            aad,
+            &ct1[..n1],
+            &mut pt
+        )?,
+        msg.len()
+    );
+    assert_eq!(&pt[..msg.len()], msg);
+
+    // Envelope v1 binds header + AAD under Poly1305.
+    let mut env = [0u8; 256];
+    let en = vault.seal_envelope(CryptoSuite::XChaCha20Poly1305, 77, &key, aad, msg, &mut env)?;
+    assert_eq!(en, PQC_ENVELOPE_HEADER_BYTES + n1);
+    let (hdr, plen) = vault.open_envelope(&key, aad, &env[..en], &mut pt)?;
+    assert_eq!(hdr.key_id, 77);
+    assert_eq!(plen, msg.len());
+    assert_eq!(&pt[..plen], msg);
+
+    let mut bad_hdr = env;
+    bad_hdr[8] ^= 1;
+    assert_eq!(
+        vault.open_envelope(&key, aad, &bad_hdr[..en], &mut pt),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Wrap/unwrap round-trips a Seed32 strictly inside vault slots.
+    let mut wrapped = [0u8; XCHACHA20_NONCE_BYTES + 32 + XCHACHA20_TAG_BYTES];
+    let wn = vault.wrap_seed(
+        CryptoSuite::XChaCha20Poly1305,
+        &key,
+        aad,
+        &seed,
+        &mut wrapped,
+    )?;
+    assert_eq!(wn, 72);
+    let seed2 = vault.unwrap_seed(CryptoSuite::XChaCha20Poly1305, &key, aad, &wrapped)?;
+    assert_eq!(
+        vault
+            .unwrap_seed(
+                CryptoSuite::XChaCha20Poly1305,
+                &key,
+                Aad::new(b"wrong-aad"),
+                &wrapped
+            )
+            .err(),
+        Some(CryptoError::VerificationFailed)
+    );
+
+    // Constant-time equality over X-Wing shared secrets.
+    let ss1 = xwing_combine(&[1; 32], &[2; 32], &[3; 32], &[4; 32]);
+    let ss2 = xwing_combine(&[9; 32], &[2; 32], &[3; 32], &[4; 32]);
+    let h1 = vault.import_shared_secret(&ss1)?;
+    let h1b = vault.import_shared_secret(&ss1)?;
+    let h2 = vault.import_shared_secret(&ss2)?;
+    assert!(vault.ct_eq_shared(&h1, &h1b)?);
+    assert!(!vault.ct_eq_shared(&h1, &h2)?);
+
+    // Fill vault to cap and verify VaultExhausted.
+    let _f1 = vault.generate_seed32()?;
+    let _f2 = vault.generate_seed32()?;
+    assert_eq!(vault.active_slots(), 8);
+    assert_eq!(
+        vault.generate_seed32().err(),
+        Some(CryptoError::VaultExhausted)
+    );
+
+    // Revoking advances generation so stale handles fail closed after slot reuse.
+    let old_idx = key.index();
+    let old_gen = key.generation();
+    vault.revoke_aead_key(key)?;
+    let stale: Secret<_> =
+        Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
+    let _reused = vault.generate_aead_key()?;
+    assert_eq!(
+        vault.seal(CryptoSuite::XChaCha20Poly1305, &stale, aad, msg, &mut ct1),
+        Err(CryptoError::InvalidHandle)
+    );
+    vault.revoke_seed32(seed)?;
+    vault.revoke_seed32(seed2)?;
+    vault.revoke_shared_secret(h1)?;
+    vault.revoke_shared_secret(h1b)?;
+    vault.revoke_shared_secret(h2)?;
+    Ok(())
 }

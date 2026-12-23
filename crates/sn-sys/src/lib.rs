@@ -3,12 +3,20 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod aead;
 pub mod digest;
 pub mod entropy;
 pub mod reactor;
 pub mod sha3;
 pub mod spsc;
+pub mod vault;
 
+pub use aead::{
+    CHACHA20_KEY_BYTES, CHACHA20_NONCE_BYTES, HCHACHA20_NONCE_BYTES, POLY1305_KEY_BYTES,
+    POLY1305_TAG_BYTES, chacha20_block, chacha20_poly1305_open, chacha20_poly1305_seal, hchacha20,
+    poly1305_mac, xchacha20_poly1305_open, xchacha20_poly1305_open_parts, xchacha20_poly1305_seal,
+    xchacha20_poly1305_seal_parts,
+};
 pub use digest::{
     HKDF_SHA256_MAX_OUTPUT_BYTES, SHA512_BLOCK_BYTES, SHA512_DIGEST_BYTES, Sha512,
     compsig_prehash_m_prime, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha512_digest,
@@ -28,3 +36,4 @@ pub use sha3::{
     sha3_512_digest, shake256_xof, xwing_combine,
 };
 pub use spsc::{RingFull, SpscRing};
+pub use vault::McuStaticVault;
