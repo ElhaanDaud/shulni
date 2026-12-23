@@ -15,6 +15,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [shulni.md](./shulni.md) | Active | Standalone language & compiler architecture, 3-Stratum memory, `Prangri` & `Sharbh` hosting. |
 | [roadmap.md](./roadmap.md) | Active | Dual-gate SemVer roadmap (`v0.0.1` to `v1.0.0`), honest `v0.0.1` audit, `G0`–`G17` crosswalk. |
 | [gtm.md](./gtm.md) | Active | 4-phase Go-To-Market strategy, C11 leaf wedge, KPIs, and pivot triggers. |
+| [business.md](./business.md) | Proposed | Act-2 business model, `Apache-2.0` (`LLVM-exception`) boundary, `M4`-gated pricing, and commercial risk frameworks. |
 | [landscape.md](./landscape.md) | Active | 16-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
 | [workflows.md](./workflows.md) | Active | Agentic compiler workflows, worktrees, `.agents/` doors, and 3-OS C11 matrix. |
 | [journeys.md](./journeys.md) | Active | Five end-to-end journeys (`Prangri`, `Sharbh`, `RP2350`, C11 leaf, local agent). |

@@ -8,7 +8,7 @@
 
 ## 1. Strategic Positioning Statement
 
-> For systems engineers, embedded builders, and local-agent teams hitting memory bloat (`741+ MiB` Electron), lifetime friction (`'a` loops in local `7B`–`14B` models), or unverified C11 footguns, **Shulni (`sn` / `.sn`)** is the clean-room `MIT` systems language that compiles deterministically to strict ISO C11 and `WASI 0.3` with zero GC, zero `'a` lifetimes, compile-time `Secret<T>` opacity, and hash-free `@fn:k` `edit-CAS` patching.
+> For systems engineers, embedded builders, and local-agent teams hitting memory bloat (`741+ MiB` Electron), lifetime friction (`'a` loops in local `7B`–`14B` models), or unverified C11 footguns, **Shulni (`sn` / `.sn`)** is the clean-room `Apache-2.0` systems language (`sn-base`: `Apache-2.0 WITH LLVM-exception`) that compiles deterministically to strict ISO C11 and `WASI 0.3` with zero GC, zero `'a` lifetimes, compile-time `Secret<T>` opacity, and hash-free `@fn:k` `edit-CAS` patching.
 
 **Anti-hype rule:** Do not market Shulni as a "Rust killer" or cite unmeasured speed claims. Lead with reproducible benchmarks, tracked `abi/*.h` drop-in C11 compatibility, and real production dogfooding in `Prangri` and `Sharbh`.
 
@@ -48,7 +48,7 @@ flowchart LR
 
 | Channel | Audience | Primary Asset |
 | :--- | :--- | :--- |
-| **GitHub (`SharbhDev/shulni`)** | Rust, C, and embedded contributors | Reproducible `G2`/`G5`/`G14` harnesses, `plan/` backlog, clean `MIT` source. |
+| **GitHub (`SharbhDev/shulni`)** | Rust, C, and embedded contributors | Reproducible `G2`/`G5`/`G14` harnesses, `plan/` backlog, clean `Apache-2.0` source. |
 | **Website (`shulni.sharbh.dev`)** | Evaluators and AI coding agents | Zero-JS docs, negative-invariant proofs, `stdlib-index.yaml`, `grammar.lark`. |
 | **HN / r/rust / r/programming / Systems Blogs** | Senior systems engineers | Post-mortems on 3-Stratum memory, `G2` 3-arm results, `RP2350` SRAM breakdown. |
 | **Agent Ecosystems (`agentlanguages.dev`, `SKILL.md`)** | Agent-harness builders | `edit-CAS` JSONL protocol spec + `llguidance` EBNF pack. |
@@ -68,6 +68,6 @@ flowchart LR
 ## 5. Competitive Moat
 
 1. **Co-designed Trinity Proof:** Unlike standalone toy languages, Shulni ships anchored by a real ADE (`Sharbh`) and GPU/SBC GUI toolkit (`Prangri`).
-2. **Permissive `MIT` Clean-Room Core:** No `Relaxed SSPL` compiler lock-in (`MoonBit`), no unmaintained preview license exceptions (`Rattle`), and no heavy `LLVM`/Node host requirement (`With`, `Zero`).
+2. **Permissive `Apache-2.0` Clean-Room Core:** No `Relaxed SSPL` compiler lock-in (`MoonBit`), no unmaintained preview license exceptions (`Rattle`), and no heavy `LLVM`/Node host requirement (`With`, `Zero`). `crates/sn-base` adds `Apache-2.0 WITH LLVM-exception`.
 3. **First-Class PQC Opacity:** `SN-INV-01` + external `-fno-lto` archives differentiate Shulni on security-critical firmware and ADE trust planes.
 4. **Honest Benchmark Culture:** Publishing constrained-Rust baselines and `DEFERRED.md` gaps builds long-term engineering trust.
