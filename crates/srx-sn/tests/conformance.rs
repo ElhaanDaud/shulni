@@ -8628,3 +8628,217 @@ pub fn get_u16_wide(buf: [U8; 256], u: U64) -> U8 ! {} {
     assert!(tokens <= MAX_STDLIB_INDEX_TOKENS);
     Ok(())
 }
+
+/// Runs `srx-sn check` on `src`, kills it after 10 s, and returns its combined output.
+fn check_bounded(label: &str, src: &str) -> Result<String, String> {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let dir = temp_dir(label);
+    let src_path = dir.join("input.sn");
+    fs::write(&src_path, src).map_err(|e| e.to_string())?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_srx-sn"))
+        .arg("check")
+        .arg(&src_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_string(&mut text);
+            }
+            text
+        })
+    };
+    let out_t = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_t = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = format!(
+        "{}{}",
+        out_t.join().unwrap_or_default(),
+        err_t.join().unwrap_or_default()
+    );
+    let _ = fs::remove_dir_all(&dir);
+    match status {
+        None => Err(format!("srx-sn check did not finish within 10 s: {text}")),
+        Some(s) if s.success() => Err(format!("expected check failure: {text}")),
+        Some(_) => Ok(text),
+    }
+}
+
+#[test]
+fn mono_budget_stops_branching_generic_recursion_quickly() -> Result<(), String> {
+    // Given: a generic fn that calls itself three ways per level with a growing type argument.
+    let src = "\
+fn f<T>(x: T) -> U64 ! {} {
+    let a1: U64 = f::<[T; 1]>([x; 1])
+    let a2: U64 = f::<[T; 2]>([x; 2])
+    let a3: U64 = f::<[T; 3]>([x; 3])
+    0
+}
+pub fn main() -> U64 ! {} { f::<U8>(1) }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-budget", src)?;
+    // Then: the check reports the instance budget diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_BUDGET]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_type_size_stops_user_generic_name_growth_quickly() -> Result<(), String> {
+    // Given: each recursion level wraps the type argument in a four-field generic struct.
+    let src = "\
+pub struct Q<A, B, C, D> { a: A, b: B, c: C, d: D }
+fn f<T>() -> U64 ! {} { f::<Q<T, T, T, T>>() }
+pub fn main() -> U64 ! {} { f::<U8>() }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-size-user", src)?;
+    // Then: the check reports the type size diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_type_size_stops_builtin_generic_tree_growth_quickly() -> Result<(), String> {
+    // Given: each recursion level doubles the type argument through builtin `Result`.
+    let src = "\
+fn f<T>() -> U64 ! {} { f::<Result<T, T>>() }
+pub fn main() -> U64 ! {} { f::<U8>() }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-size-builtin", src)?;
+    // Then: the check reports the type size diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_type_size_stops_struct_literal_name_growth_quickly() -> Result<(), String> {
+    // Given: each recursion level passes a turbofish struct literal, so inference grows `T`.
+    let src = "\
+pub struct Q<A, B, C, D> { a: A, b: B, c: C, d: D }
+fn f<T>(x: T) -> U64 ! {} { f(Q::<T, T, T, T> { a: x, b: x, c: x, d: x }) }
+pub fn main() -> U64 ! {} { f::<U8>(1) }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-size-struct-lit", src)?;
+    // Then: the check reports the type size diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_type_size_stops_enum_constructor_name_growth_quickly() -> Result<(), String> {
+    // Given: each recursion level passes a turbofish enum constructor, so inference grows `T`.
+    let src = "\
+pub enum E<A, B, C, D> {
+    V(A),
+    W(B),
+    X(C),
+    Y(D),
+}
+fn f<T>(x: T) -> U64 ! {} { f(E::<T, T, T, T>::V(x)) }
+pub fn main() -> U64 ! {} { f::<U8>(1) }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-size-enum-ctor", src)?;
+    // Then: the check reports the type size diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_depth_is_reported_once_for_two_linear_generic_chains() -> Result<(), String> {
+    // Given: two independent self-recursive chains; each wraps `T` in an array per level.
+    let src = "\
+fn g<T>(x: T) -> U64 ! {} { g::<[T; 1]>([x; 1]) }
+fn h<T>(x: T) -> U64 ! {} { h::<[T; 2]>([x; 2]) }
+pub fn main() -> U64 ! {} {
+    let a: U64 = g::<U8>(1)
+    h::<U8>(1)
+}
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-depth-once", src)?;
+    // Then: the check reports the depth diagnostic exactly once and no other mono limit.
+    assert_eq!(text.matches("[GEN_MONO_DEPTH]").count(), 1, "{text}");
+    assert_eq!(text.matches("[GEN_MONO_BUDGET]").count(), 0, "{text}");
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 0, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_budget_stops_branching_const_generic_recursion_quickly() -> Result<(), String> {
+    // Given: a const-generic fn that calls itself with three const args per level.
+    let src = "\
+fn f<T, const N: U32>(x: T) -> U64 ! {} {
+    let a1: U64 = f::<[T; N], 1>([x; N])
+    let a2: U64 = f::<[T; N], 2>([x; N])
+    let a3: U64 = f::<[T; N], 3>([x; N])
+    0
+}
+pub fn main() -> U64 ! {} { f::<U8, 1>(1) }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-budget-const", src)?;
+    // Then: the check reports the instance budget diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_BUDGET]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_type_size_stops_const_generic_struct_name_growth_quickly() -> Result<(), String> {
+    // Given: each level wraps `T` twice in a const-generic struct, so the const repeats in the name.
+    let src = "\
+pub struct Q<A, B, const N: U32> { a: A, b: B, c: [U8; N] }
+fn f<T, const N: U32>() -> U64 ! {} { f::<Q<T, T, N>, N>() }
+pub fn main() -> U64 ! {} { f::<U8, 4096>() }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-size-const", src)?;
+    // Then: the check reports the type size diagnostic exactly once.
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 1, "{text}");
+    Ok(())
+}
+
+#[test]
+fn mono_depth_is_reported_once_for_nested_const_generic_struct_chain() -> Result<(), String> {
+    // Given: each level wraps `T` once in a const-generic struct built by a struct literal.
+    let src = "\
+pub struct B<T, const N: U32> { len: U32, data: [T; N] }
+fn f<T, const N: U32>(x: T) -> U64 ! {} { f::<B<T, N>, N>(B { len: 0, data: [x; N] }) }
+pub fn main() -> U64 ! {} { f::<U8, 2>(1) }
+";
+    // When: `srx-sn check` runs under a wall-clock bound.
+    let text = check_bounded("mono-depth-const", src)?;
+    // Then: the check reports the depth diagnostic exactly once and no other mono limit.
+    assert_eq!(text.matches("[GEN_MONO_DEPTH]").count(), 1, "{text}");
+    assert_eq!(text.matches("[GEN_MONO_BUDGET]").count(), 0, "{text}");
+    assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 0, "{text}");
+    Ok(())
+}
