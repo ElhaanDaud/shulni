@@ -41,6 +41,7 @@ alwaysApply: true
 * `.srx/gates.yaml` tracks Sharbh adoption gates (`G0` to `G17` and `G17.1` to `G17.7`).
 * `plan/` tracks Shulni SemVer milestones (`v0.1.0` to `v1.0.0`) with `satisfies_gates` crosswalks.
 * Keep `crates/sn-xtask` pure Rust `std`-only with zero external dependencies.
+* **Pure-Rust tooling only:** Do not invoke ad-hoc `python`, `python3`, `ruby`, `perl`, `node`, or `php` one-liners for validation, parsing, or automation. Use `cargo xtask`, Rust tools, or minimal POSIX utilities.
 * Run `cargo xtask docs check`, `cargo xtask plan check`, `cargo xtask agents check`, `cargo xtask gates check`, and `cargo xtask site check`.
 * Install hooks with `cargo xtask install-hooks` (sets `git config core.hooksPath .githooks`).
 
@@ -49,5 +50,5 @@ alwaysApply: true
 * Follow SemVer starting from `0.0.1` in `VERSION`.
 * Create a dedicated worktree under `~/Knowledge/worktrees/shulni-<slug>` for each task.
 * Verify `git config user.name` equals `Sarvex ☠ Jatasra` and `git config user.email` equals `sarvex.jatasra@gmail.com`.
-* Keep SSH commit and tag signing enabled (`gpg.format=ssh`, `commit.gpgsign=true`). Do not pass `--no-gpg-sign` or `--no-verify`.
+* Keep SSH commit and tag signing enabled (`gpg.format=ssh`, `commit.gpgsign=true`). Use `git commit -s` to add the required DCO 1.1 `Signed-off-by:` trailer. Do not pass `--no-gpg-sign` or `--no-verify`.
 * Make atomic signed commits after checks pass. Rebase onto `origin/main` and push without force-push.
