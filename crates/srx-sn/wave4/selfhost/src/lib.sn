@@ -1,11 +1,14 @@
 pub use check::ERR_ARITY
 pub use check::ERR_EFFECT_LEAK
 pub use check::ERR_EFFECT_RECURSION
+pub use check::ERR_INDEX_NOT_ARRAY
+pub use check::ERR_NON_EXHAUSTIVE_MATCH
 pub use check::ERR_NO_TRAP_OP
 pub use check::ERR_NO_TRAP_REQUIRES_ELSE
 pub use check::ERR_PUB_SEAM_INCOMPLETE
 pub use check::ERR_UNDEF_FN
 pub use check::ERR_UNDEF_VAR
+pub use check::ERR_UNKNOWN_ENUM
 pub use check::ERR_UNKNOWN_FIELD
 pub use check::ERR_UNKNOWN_STRUCT
 pub use check::check_module
@@ -168,6 +171,33 @@ fn push_err_unknown_struct(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_enum_match_arr(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 231] = [101, 110, 117, 109, 32, 77, 111, 100, 101, 32, 123, 32, 65, 100, 100, 44, 32, 68, 111, 117, 98, 108, 101, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 114, 117, 110, 95, 97, 114, 114, 40, 109, 58, 32, 77, 111, 100, 101, 44, 32, 107, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 98, 117, 102, 58, 32, 91, 85, 54, 52, 59, 32, 52, 93, 32, 61, 32, 91, 48, 59, 32, 52, 93, 32, 102, 111, 114, 32, 105, 32, 105, 110, 32, 48, 46, 46, 52, 32, 123, 32, 98, 117, 102, 91, 105, 93, 32, 61, 32, 105, 32, 43, 32, 107, 32, 125, 32, 108, 101, 116, 32, 118, 32, 61, 32, 98, 117, 102, 91, 50, 93, 32, 108, 101, 116, 32, 111, 117, 116, 32, 61, 32, 109, 97, 116, 99, 104, 32, 109, 32, 123, 32, 77, 111, 100, 101, 58, 58, 65, 100, 100, 32, 61, 62, 32, 118, 32, 43, 32, 49, 44, 32, 77, 111, 100, 101, 58, 58, 68, 111, 117, 98, 108, 101, 32, 61, 62, 32, 118, 32, 42, 32, 50, 44, 32, 95, 32, 61, 62, 32, 48, 32, 125, 32, 114, 101, 116, 117, 114, 110, 32, 111, 117, 116, 32, 125]
+    let i: U32 = 0
+    while i < 231 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_non_exhaustive(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 101] = [101, 110, 117, 109, 32, 77, 111, 100, 101, 32, 123, 32, 65, 100, 100, 44, 32, 68, 111, 117, 98, 108, 101, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 109, 97, 116, 99, 104, 40, 109, 58, 32, 77, 111, 100, 101, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 109, 97, 116, 99, 104, 32, 109, 32, 123, 32, 77, 111, 100, 101, 58, 58, 65, 100, 100, 32, 61, 62, 32, 49, 32, 125, 32, 125]
+    let i: U32 = 0
+    while i < 101 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_idx_not_arr(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 50] = [112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 105, 100, 120, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 120, 91, 48, 93, 32, 125]
+    let i: U32 = 0
+    while i < 50 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 1 {
@@ -208,6 +238,18 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
                                                 } else {
                                                     if id == 13 {
                                                         push_err_unknown_struct(s)
+                                                    } else {
+                                                        if id == 14 {
+                                                            push_enum_match_arr(s)
+                                                        } else {
+                                                            if id == 15 {
+                                                                push_err_non_exhaustive(s)
+                                                            } else {
+                                                                if id == 16 {
+                                                                    push_err_idx_not_arr(s)
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -304,6 +346,18 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(13) != ERR_UNKNOWN_STRUCT {
         return 16
+    }
+    if stage2_sample_compile_code(14) != ERR_OK {
+        return 17
+    }
+    if stage2_sample_out_len(14) == 0 {
+        return 18
+    }
+    if stage2_sample_compile_code(15) != ERR_NON_EXHAUSTIVE_MATCH {
+        return 19
+    }
+    if stage2_sample_compile_code(16) != ERR_INDEX_NOT_ARRAY {
+        return 20
     }
     0
 }

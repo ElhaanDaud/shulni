@@ -110,6 +110,20 @@ pub const TK_DOT: U32 = 41
 
 pub const TK_DOTDOT: U32 = 42
 
+pub const TK_LBRACKET: U32 = 43
+
+pub const TK_RBRACKET: U32 = 44
+
+pub const TK_FAT_ARROW: U32 = 45
+
+pub const TK_KW_ENUM: U32 = 46
+
+pub const TK_KW_MATCH: U32 = 47
+
+pub const TK_COLONCOLON: U32 = 48
+
+pub const TK_UNDERSCORE: U32 = 49
+
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
 }
@@ -200,6 +214,9 @@ fn match_bytes8(s: &SrcBuf, st: U32, len: U32, c0: U8, c1: U8, c2: U8, c3: U8, c
 }
 
 fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
+    if len == 1 && s.bytes[st] == 95 {
+        return TK_UNDERSCORE
+    }
     if match_bytes2(s, st, len, 102, 110) {
         return TK_KW_FN
     }
@@ -224,6 +241,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes4(s, st, len, 116, 114, 117, 101) {
         return TK_KW_TRUE
     }
+    if match_bytes4(s, st, len, 101, 110, 117, 109) {
+        return TK_KW_ENUM
+    }
     if match_bytes5(s, st, len, 119, 104, 105, 108, 101) {
         return TK_KW_WHILE
     }
@@ -232,6 +252,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     }
     if match_bytes5(s, st, len, 99, 111, 110, 115, 116) {
         return TK_KW_CONST
+    }
+    if match_bytes5(s, st, len, 109, 97, 116, 99, 104) {
+        return TK_KW_MATCH
     }
     if match_bytes6(s, st, len, 114, 101, 116, 117, 114, 110) {
         return TK_KW_RETURN
@@ -376,26 +399,38 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                                         kind = TK_DOTDOT
                                         adv = 2
                                     } else {
-                                        kind = match b0 {
-                                            40 => TK_LPAREN,
-                                            41 => TK_RPAREN,
-                                            123 => TK_LBRACE,
-                                            125 => TK_RBRACE,
-                                            44 => TK_COMMA,
-                                            46 => TK_DOT,
-                                            58 => TK_COLON,
-                                            59 => TK_SEMI,
-                                            33 => TK_BANG,
-                                            61 => TK_EQ,
-                                            60 => TK_LT,
-                                            62 => TK_GT,
-                                            43 => TK_PLUS,
-                                            45 => TK_MINUS,
-                                            42 => TK_STAR,
-                                            47 => TK_SLASH,
-                                            37 => TK_PERCENT,
-                                            64 => TK_AT,
-                                            _ => 0,
+                                        if b0 == 61 && b1 == 62 {
+                                            kind = TK_FAT_ARROW
+                                            adv = 2
+                                        } else {
+                                            if b0 == 58 && b1 == 58 {
+                                                kind = TK_COLONCOLON
+                                                adv = 2
+                                            } else {
+                                                kind = match b0 {
+                                                    40 => TK_LPAREN,
+                                                    41 => TK_RPAREN,
+                                                    91 => TK_LBRACKET,
+                                                    93 => TK_RBRACKET,
+                                                    123 => TK_LBRACE,
+                                                    125 => TK_RBRACE,
+                                                    44 => TK_COMMA,
+                                                    46 => TK_DOT,
+                                                    58 => TK_COLON,
+                                                    59 => TK_SEMI,
+                                                    33 => TK_BANG,
+                                                    61 => TK_EQ,
+                                                    60 => TK_LT,
+                                                    62 => TK_GT,
+                                                    43 => TK_PLUS,
+                                                    45 => TK_MINUS,
+                                                    42 => TK_STAR,
+                                                    47 => TK_SLASH,
+                                                    37 => TK_PERCENT,
+                                                    64 => TK_AT,
+                                                    _ => 0,
+                                                }
+                                            }
                                         }
                                     }
                                 }
