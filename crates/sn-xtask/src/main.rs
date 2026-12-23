@@ -39,6 +39,9 @@ fn print_usage() {
     println!(
         "  g2 [flags]              Run pure-Rust G2 local-LLM benchmark and BPE checks via Ollama"
     );
+    println!(
+        "  bench <subcmd> [flags]  Run pure-Rust verify, bpe, fixtures, g0, or sram benchmarks"
+    );
     println!("  install-hooks           Configure git core.hooksPath .githooks");
     println!("  hook pre-commit         Run docs, plan, agents, gates, and fmt checks");
     println!("  hook commit-msg <file>  Verify DCO 1.1 Signed-off-by trailer");
@@ -87,6 +90,7 @@ fn run() -> Result<(), String> {
         "release" => sn_xtask::release::run(&root, &args[1..]),
         "sn-diff" => sn_xtask::sn_diff::run(&root, &args[1..]),
         "g2" => sn_xtask::g2::run(&root, &args[1..]),
+        "bench" => sn_xtask::bench::run(&root, &args[1..]),
         "install-hooks" => sn_xtask::hook::install_hooks(&root),
         "hook" => match args.get(1).map(String::as_str) {
             Some("pre-commit") => sn_xtask::hook::pre_commit(&root),

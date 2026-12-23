@@ -5720,37 +5720,65 @@ pub fn run(a: Adder, x: U64) -> U64 ! {} {
     Ok(())
 }
 
+fn run_xtask_bench(args: &[&str]) -> Result<std::process::Output, String> {
+    static BUILT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or_else(|| "failed locating repo root".to_owned())?;
+    let xtask_manifest = repo_root.join("crates/sn-xtask/Cargo.toml");
+    let build_res = BUILT.get_or_init(|| {
+        let out = Command::new("cargo")
+            .current_dir(repo_root)
+            .args(["build", "--quiet", "--manifest-path"])
+            .arg(&xtask_manifest)
+            .output()
+            .map_err(|e| format!("failed building sn-xtask: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "cargo build sn-xtask failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            ))
+        }
+    });
+    if let Err(err) = build_res {
+        return Err(err.clone());
+    }
+    Command::new("cargo")
+        .current_dir(repo_root)
+        .args(["run", "--quiet", "--manifest-path"])
+        .arg(&xtask_manifest)
+        .arg("--")
+        .arg("bench")
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed running cargo xtask bench {args:?}: {e}"))
+}
+
 #[test]
 fn cp3_rp2350_check_sram_script_contract() -> Result<(), String> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let script = manifest_dir.join("probes/rp2350/check_sram.py");
-
-    let self_test = Command::new("python3")
-        .arg(&script)
-        .arg("--self-test")
-        .output()
-        .map_err(|e| format!("failed spawning python3 check_sram.py --self-test: {e}"))?;
+    let self_test = run_xtask_bench(&["sram", "--self-test"])?;
     assert!(
         self_test.status.success(),
-        "check_sram.py --self-test failed: stdout={} stderr={}",
+        "bench sram --self-test failed: stdout={} stderr={}",
         String::from_utf8_lossy(&self_test.stdout),
         String::from_utf8_lossy(&self_test.stderr)
     );
 
-    let default_run = Command::new("python3")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("failed spawning python3 check_sram.py: {e}"))?;
+    let default_run = run_xtask_bench(&["sram"])?;
     assert!(
         default_run.status.success(),
-        "check_sram.py default failed: stdout={} stderr={}",
+        "bench sram default failed: stdout={} stderr={}",
         String::from_utf8_lossy(&default_run.stdout),
         String::from_utf8_lossy(&default_run.stderr)
     );
     let out_str = String::from_utf8_lossy(&default_run.stdout);
     assert!(
         out_str.contains("\"status\":"),
-        "expected JSON status in check_sram.py output: {out_str}"
+        "expected JSON status in bench sram output: {out_str}"
     );
     Ok(())
 }
@@ -6339,51 +6367,41 @@ fn cp4_bench_blood_harness_verifiers_and_fixtures() -> Result<(), String> {
     assert!(eval_text.contains("5b22354522fbf5e11ea254f064f26bdf06eeab5a"));
     assert!(eval_text.contains("shulini_minimal"));
 
-    let verify_out = Command::new("python3")
-        .arg(bench_dir.join("verify.py"))
-        .arg("--self-test")
-        .arg("--check-tasks")
-        .arg(&tasks_yaml)
-        .output()
-        .map_err(|e| format!("failed spawning verify.py: {e}"))?;
+    let tasks_yaml_str = tasks_yaml.to_string_lossy().into_owned();
+    let verify_out = run_xtask_bench(&["verify", "--self-test", "--check-tasks", &tasks_yaml_str])?;
     assert!(
         verify_out.status.success(),
-        "verify.py failed: stdout={} stderr={}",
+        "bench verify failed: stdout={} stderr={}",
         String::from_utf8_lossy(&verify_out.stdout),
         String::from_utf8_lossy(&verify_out.stderr)
     );
 
-    let tok_out = Command::new("python3")
-        .arg(bench_dir.join("tokenize_bpe.py"))
-        .arg("--self-test")
-        .output()
-        .map_err(|e| format!("failed spawning tokenize_bpe.py: {e}"))?;
+    let tok_out = run_xtask_bench(&["bpe", "--self-test"])?;
     assert!(
         tok_out.status.success(),
-        "tokenize_bpe.py failed: stderr={}",
+        "bench bpe failed: stderr={}",
         String::from_utf8_lossy(&tok_out.stderr)
     );
 
-    let gen_script = bench_dir.join("gen_fixtures.py");
-    let gen_self = Command::new("python3")
-        .arg(&gen_script)
-        .arg("--self-test")
-        .output()
-        .map_err(|e| format!("failed spawning gen_fixtures.py --self-test: {e}"))?;
+    let gen_self = run_xtask_bench(&["fixtures", "--self-test"])?;
     assert!(
         gen_self.status.success(),
-        "gen_fixtures.py --self-test failed: stderr={}",
+        "bench fixtures --self-test failed: stderr={}",
         String::from_utf8_lossy(&gen_self.stderr)
     );
 
     let dir = temp_dir("cp4-fixture");
     let fixture_path = dir.join("synth200.sn");
-    let gen_out = Command::new("python3")
-        .arg(&gen_script)
-        .args(["--loc", "200", "--seed", "42", "--out"])
-        .arg(&fixture_path)
-        .output()
-        .map_err(|e| format!("failed generating fixture: {e}"))?;
+    let fixture_path_str = fixture_path.to_string_lossy().into_owned();
+    let gen_out = run_xtask_bench(&[
+        "fixtures",
+        "--loc",
+        "200",
+        "--seed",
+        "42",
+        "--out",
+        &fixture_path_str,
+    ])?;
     assert!(gen_out.status.success());
     let fixture_src = fs::read_to_string(&fixture_path).map_err(|e| e.to_string())?;
     let _ = fs::remove_dir_all(&dir);
@@ -6396,14 +6414,10 @@ fn cp4_bench_blood_harness_verifiers_and_fixtures() -> Result<(), String> {
 fn cp4_run_g0_script_self_test() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let bench_dir = manifest_dir.join("bench/blood");
-    let self_out = Command::new("python3")
-        .arg(bench_dir.join("run_g0.py"))
-        .arg("--self-test")
-        .output()
-        .map_err(|e| format!("failed spawning run_g0.py --self-test: {e}"))?;
+    let self_out = run_xtask_bench(&["g0", "--self-test"])?;
     assert!(
         self_out.status.success(),
-        "run_g0.py --self-test failed: stdout={} stderr={}",
+        "bench g0 --self-test failed: stdout={} stderr={}",
         String::from_utf8_lossy(&self_out.stdout),
         String::from_utf8_lossy(&self_out.stderr)
     );

@@ -665,7 +665,7 @@ fn extract_code_block(reply: &str) -> String {
     best.unwrap_or(reply.trim()).to_owned()
 }
 
-fn find_in_path(tool: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(tool: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     let ext = std::env::consts::EXE_SUFFIX;
     for dir in std::env::split_paths(&path_var) {
@@ -1222,7 +1222,7 @@ fn parse_tasks_yaml(raw: &str) -> Result<Vec<TaskSpec>, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust 20-label verifier engine (parity with bench/blood/verify.py)
+// Pure-Rust 20-label verifier engine for crates/srx-sn/bench/llm/tasks.yaml
 // ---------------------------------------------------------------------------
 
 fn contains_word(src: &str, kw: &str) -> bool {
@@ -1477,7 +1477,7 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn json_escape_inner(raw: &str) -> String {
+pub(crate) fn json_escape_inner(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 16);
     for ch in raw.chars() {
         match ch {

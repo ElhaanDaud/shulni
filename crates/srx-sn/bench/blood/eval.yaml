@@ -93,8 +93,8 @@ novel_api_recall_controls:
   - id: "R-02"
     description: "Recall ConditionedEntropy PCN 28 power-loss reseed invariant via guide pull card"
 
-verifier_runner: "./verify.py"
-bpe_counter: "./tokenize_bpe.py"
-fixture_generator: "./gen_fixtures.py"
+verifier_runner: "cargo xtask bench verify"
+bpe_counter: "cargo xtask g2 --count-bpe-only"
+fixture_generator: "cargo xtask bench fixtures"
 missing_hardware_exit_code: 0
 missing_hardware_status: "unmeasured"

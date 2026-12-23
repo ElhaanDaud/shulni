@@ -21,10 +21,7 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 
 * `eval.yaml`: References `T-01`–`T-30` by ID from `../llm/tasks.yaml`, maps legacy key `shulini_minimal`, and defines `5` evaluation arms.
 * `main.blood`: Implements the `100,000`-round 3-handler wrapping `u64` workload matching `probes/blood/baseline.c` and `probes/blood/main.sn`.
-* `verify.py`: Runs executable checks for all `20` verifier labels from `../llm/tasks.yaml`.
-* `tokenize_bpe.py`: Counts exact `Qwen/Qwen2.5-Coder-7B-Instruct` BPE tokens out-of-process with zero network access.
-* `gen_fixtures.py`: Generates deterministic seeded `.sn` corpora (`10k LOC` for `G1`, `100k LOC` for cache-cap tests).
-* `run_g0.py`: Runs `G0` ARM64 `-O2` parity timing and `G1` `10k LOC` check timing, and reports absent tools as `unmeasured`.
+* `crates/sn-xtask/src/bench.rs`: Provides pure-Rust `cargo xtask bench verify`, `bpe`, `fixtures`, `g0`, and `sram` subcommands with zero external dependencies.
 * `RESULTS.md`: Records the live Apple M5 Max `G0`/`G1` receipt and threshold diagnoses.
 * `G2_RESULTS.md`: Records the live `qwen2.5-coder:7b` `G2` receipt and exact BPE counts from `cargo xtask g2` (`crates/sn-xtask/src/g2.rs`).
 
@@ -40,12 +37,12 @@ This directory holds the supplemental `G0` hardware and `G2` local-LLM evaluatio
 ```bash
 cargo xtask g2 --self-test
 cargo xtask g2 --count-bpe-only --model qwen2.5-coder:7b --srx-sn target/release/srx-sn
-python3 crates/srx-sn/bench/blood/verify.py --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml
-python3 crates/srx-sn/bench/blood/tokenize_bpe.py --self-test
-python3 crates/srx-sn/bench/blood/gen_fixtures.py --self-test
-python3 crates/srx-sn/bench/blood/run_g0.py --self-test
-python3 crates/srx-sn/bench/blood/gen_fixtures.py --loc 10000 --seed 42 --out target/sn/bench10k.sn
-python3 crates/srx-sn/probes/rp2350/check_sram.py --self-test
+cargo xtask bench verify --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml
+cargo xtask bench bpe --self-test
+cargo xtask bench fixtures --self-test
+cargo xtask bench g0 --self-test
+cargo xtask bench fixtures --loc 10000 --seed 42 --out target/sn/bench10k.sn
+cargo xtask bench sram --self-test
 ```
 
 For `G0` ARM64 timing, compile `probes/blood/baseline.c`, lowered `probes/blood/main.sn`, and `probes/blood/bench_driver.c` with `-std=c11 -O2`. Record Blood `-O3` (and `--lto=thin` separately) as reference timing only.

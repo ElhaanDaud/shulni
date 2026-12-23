@@ -1,4 +1,4 @@
-# Phase 1 `G0` and `G1` Measurement Receipt (`run_g0.py`)
+# Phase 1 `G0` and `G1` Measurement Receipt (`cargo xtask bench g0`)
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Harness README](./README.md) | [Eval Manifest](./eval.yaml) | [RFC Blood Matrix](../../../../design/rfc-blood-matrix.md)
 
-This receipt records the live ARM64 `G0` and `G1` run from `crates/srx-sn/bench/blood/run_g0.py` after direct constant-safe `div`/`rem`/`shl`/`shr` lowering in `c11.rs`.
+This receipt records the live ARM64 `G0` and `G1` run from `cargo xtask bench g0` after direct constant-safe `div`/`rem`/`shl`/`shr` lowering in `c11.rs`.
 
 ## 1. Environment Metadata
 
@@ -28,7 +28,7 @@ This receipt records the live ARM64 `G0` and `G1` run from `crates/srx-sn/bench/
 | `G0` C11 `switch` | `srx_blood_switch_run` (`-O2`) | `p50 = 174,000 ns`, `p95 = 295,000 ns`, `p99 = 396,000 ns` | Baseline (`switch`) |
 | `G0` Shulni lowered | `sn_dispatch_batch` (`-O2`) | `p50 = 195,000 ns`, `p95 = 305,000 ns`, `p99 = 405,000 ns` | `+12.07%` vs `switch`, `+96.97%` vs `fnptr` |
 | `G1` `10k LOC` cold CLI | `10` warmup, `100` measured `srx-sn check` processes | `p50 = 33.264 ms`, `p95 = 46.314 ms`, `p99 = 55.478 ms` | **PASS** (`<= 100 ms`) |
-| `G2` verifier coverage | `verify.py --self-test --check-tasks ../llm/tasks.yaml` | `20 / 20` labels covered | **PASS** |
+| `G2` verifier coverage | `cargo xtask bench verify --self-test --check-tasks crates/srx-sn/bench/llm/tasks.yaml` | `20 / 20` labels covered | **PASS** |
 | `G2` `7B` live eval and BPE | `cargo xtask g2 --model qwen2.5-coder:7b` | `stdlib-index = 829 / 2000`; `360` trials in [G2_RESULTS.md](./G2_RESULTS.md) | **PASS** (BPE) / **MEASURED** |
 | `anomalyco/blood` `-O3` | `blood` binary | Absent on host | `Unmeasured` |
 | `RP2350` SRAM (`G5`) | `arm-none-eabi-gcc` | Absent on host | `Unmeasured` |
@@ -43,5 +43,5 @@ This receipt records the live ARM64 `G0` and `G1` run from `crates/srx-sn/bench/
 
 ## 4. Follow-Up Actions
 
-* Run `qwen2.5-coder:14b`, `anomalyco/blood -O3`, and `arm-none-eabi-gcc` `check_sram.py` when those tools are installed.
+* Run `qwen2.5-coder:14b`, `anomalyco/blood -O3`, and `arm-none-eabi-gcc` `cargo xtask bench sram` when those tools are installed.
 * Evaluate non-if-converted dispatch (or unrolled 3-way loop lowering) if `G0` requires beating indirect `blr x8` on Apple Clang 21.
