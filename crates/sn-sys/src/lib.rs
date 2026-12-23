@@ -10,6 +10,7 @@ pub mod reactor;
 pub mod sha3;
 pub mod spsc;
 pub mod vault;
+pub mod x25519;
 
 pub use aead::{
     CHACHA20_KEY_BYTES, CHACHA20_NONCE_BYTES, HCHACHA20_NONCE_BYTES, POLY1305_KEY_BYTES,
@@ -37,3 +38,4 @@ pub use sha3::{
 };
 pub use spsc::{RingFull, SpscRing};
 pub use vault::McuStaticVault;
+pub use x25519::{X25519_BASEPOINT, X25519_KEY_BYTES, x25519, x25519_basepoint, x25519_checked};

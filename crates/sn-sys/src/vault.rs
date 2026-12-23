@@ -6,13 +6,17 @@
 use core::hint::black_box;
 
 use sn_base::{
-    Aad, AeadKey, CryptoError, CryptoSuite, PQC_ENVELOPE_HEADER_BYTES, PqcEnvelopeHeader, Secret,
-    Seed32, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, ct_eq_bytes,
+    Aad, AeadKey, CryptoError, CryptoSuite, KemDecapKey, PQC_ENVELOPE_HEADER_BYTES,
+    PqcEnvelopeHeader, Secret, Seed32, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES,
+    XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, ct_eq_bytes,
     validate_suite_for_profile,
 };
 
 use crate::aead::{xchacha20_poly1305_open_parts, xchacha20_poly1305_seal_parts};
+use crate::digest::{hkdf_sha256_expand, hkdf_sha256_extract};
 use crate::entropy::{ConditionedEntropy, SiliconStepping};
+use crate::sha3::xwing_combine;
+use crate::x25519::{X25519_KEY_BYTES, x25519_basepoint, x25519_checked};
 
 const SLOT_SECRET_BYTES: usize = 32;
 
@@ -22,6 +26,7 @@ enum SlotKind {
     AeadKey,
     Seed32,
     SharedSecret,
+    KemDecapKey,
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +185,96 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         bytes: &[u8; SLOT_SECRET_BYTES],
     ) -> Result<Secret<SharedSecret>, CryptoError> {
         self.alloc_slot(SlotKind::SharedSecret, bytes)
+    }
+
+    /// Generates an `X25519` keypair storing the private scalar inside the vault.
+    pub fn generate_x25519_keypair(
+        &mut self,
+    ) -> Result<([u8; X25519_KEY_BYTES], Secret<KemDecapKey>), CryptoError> {
+        let mut sk = [0u8; X25519_KEY_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut sk)?;
+        let pk = x25519_basepoint(&sk);
+        let res = self.alloc_slot(SlotKind::KemDecapKey, &sk);
+        zeroize_bytes(&mut sk);
+        res.map(|handle| (pk, handle))
+    }
+
+    /// Runs constant-time `X25519` DH, rejecting low-order peer points.
+    pub fn x25519_dh(
+        &mut self,
+        sk: &Secret<KemDecapKey>,
+        peer_pk: &[u8; X25519_KEY_BYTES],
+    ) -> Result<Secret<SharedSecret>, CryptoError> {
+        let mut sk_bytes =
+            *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::KemDecapKey)?;
+        let ss_res = x25519_checked(&sk_bytes, peer_pk);
+        zeroize_bytes(&mut sk_bytes);
+        let mut ss = ss_res?;
+        let res = self.alloc_slot(SlotKind::SharedSecret, &ss);
+        zeroize_bytes(&mut ss);
+        res
+    }
+
+    /// Encapsulates the `X25519` leg and combines with `mlkem_ss` per `X-Wing` (`ADR-0010`).
+    pub fn xwing_encap_x25519_combine(
+        &mut self,
+        mlkem_ss: &[u8; XWING_SS_M_BYTES],
+        peer_x_pk: &[u8; XWING_PK_X_BYTES],
+    ) -> Result<([u8; XWING_CT_X_BYTES], Secret<SharedSecret>), CryptoError> {
+        let mut eph_sk = [0u8; X25519_KEY_BYTES];
+        self.entropy.fill_conditioned_bytes(&mut eph_sk)?;
+        let ct_x = x25519_basepoint(&eph_sk);
+        let ss_x_res = x25519_checked(&eph_sk, peer_x_pk);
+        zeroize_bytes(&mut eph_sk);
+        let mut ss_x = ss_x_res?;
+        let mut combined = xwing_combine(mlkem_ss, &ss_x, &ct_x, peer_x_pk);
+        zeroize_bytes(&mut ss_x);
+        let res = self.alloc_slot(SlotKind::SharedSecret, &combined);
+        zeroize_bytes(&mut combined);
+        res.map(|handle| (ct_x, handle))
+    }
+
+    /// Decapsulates the `X25519` leg and combines with `mlkem_ss` per `X-Wing` (`ADR-0010`).
+    pub fn xwing_decap_x25519_combine(
+        &mut self,
+        mlkem_ss: &[u8; XWING_SS_M_BYTES],
+        x_sk: &Secret<KemDecapKey>,
+        ct_x: &[u8; XWING_CT_X_BYTES],
+        own_x_pk: &[u8; XWING_PK_X_BYTES],
+    ) -> Result<Secret<SharedSecret>, CryptoError> {
+        let mut sk_bytes =
+            *self.get_slot_bytes(x_sk.index(), x_sk.generation(), SlotKind::KemDecapKey)?;
+        let ss_x_res = x25519_checked(&sk_bytes, ct_x);
+        zeroize_bytes(&mut sk_bytes);
+        let mut ss_x = ss_x_res?;
+        let mut combined = xwing_combine(mlkem_ss, &ss_x, ct_x, own_x_pk);
+        zeroize_bytes(&mut ss_x);
+        let res = self.alloc_slot(SlotKind::SharedSecret, &combined);
+        zeroize_bytes(&mut combined);
+        res
+    }
+
+    /// Derives an opaque `AeadKey` from a vault `SharedSecret` via `HKDF-SHA256`.
+    pub fn derive_aead_key_from_shared(
+        &mut self,
+        shared: &Secret<SharedSecret>,
+        salt: &[u8],
+        info: &[u8],
+    ) -> Result<Secret<AeadKey>, CryptoError> {
+        let shared_bytes =
+            *self.get_slot_bytes(shared.index(), shared.generation(), SlotKind::SharedSecret)?;
+        let mut prk = hkdf_sha256_extract(salt, &shared_bytes);
+        let mut sb = shared_bytes;
+        zeroize_bytes(&mut sb);
+        let mut key_out = [0u8; SLOT_SECRET_BYTES];
+        let expand_res = hkdf_sha256_expand(&prk, info, &mut key_out);
+        zeroize_bytes(&mut prk);
+        let res = match expand_res {
+            Ok(()) => self.alloc_slot(SlotKind::AeadKey, &key_out),
+            Err(e) => Err(e),
+        };
+        zeroize_bytes(&mut key_out);
+        res
     }
 
     /// Seals `plaintext` with an internal conditioned 24-byte nonce (`out = nonce || ct || tag`).
@@ -403,5 +498,10 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
         handle: Secret<SharedSecret>,
     ) -> Result<(), CryptoError> {
         self.revoke_slot(handle.index(), handle.generation(), SlotKind::SharedSecret)
+    }
+
+    /// Revokes and zeroizes a `KemDecapKey` handle, advancing the slot generation.
+    pub fn revoke_kem_decap_key(&mut self, handle: Secret<KemDecapKey>) -> Result<(), CryptoError> {
+        self.revoke_slot(handle.index(), handle.generation(), SlotKind::KemDecapKey)
     }
 }

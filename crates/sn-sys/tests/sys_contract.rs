@@ -11,11 +11,11 @@ use sn_sys::{
     CoreReactor, ENTROPY_COMPLIANCE_LABEL, HKDF_SHA256_MAX_OUTPUT_BYTES, IdleWaitMode,
     MAX_BYTES_PER_RESEED, McuStaticVault, PERIODIC_IDLE_TIMERS, ReactorError, RepetitionCountTest,
     RingFull, SHA3_256_DIGEST_BYTES, SHA3_512_DIGEST_BYTES, SHA512_DIGEST_BYTES, SQPOLL_ENABLED,
-    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, chacha20_poly1305_open,
-    chacha20_poly1305_seal, compsig_prehash_m_prime, hchacha20, hkdf_sha256_expand,
-    hkdf_sha256_extract, hmac_sha256, poly1305_mac, sha3_256_digest, sha3_512_digest,
-    sha256_digest, sha512_digest, shake256_xof, xchacha20_poly1305_open, xchacha20_poly1305_seal,
-    xwing_combine,
+    STARTUP_HEALTH_SAMPLES, Sha3_256, Shake256, SiliconStepping, SpscRing, X25519_BASEPOINT,
+    chacha20_poly1305_open, chacha20_poly1305_seal, compsig_prehash_m_prime, hchacha20,
+    hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, poly1305_mac, sha3_256_digest,
+    sha3_512_digest, sha256_digest, sha512_digest, shake256_xof, x25519, x25519_basepoint,
+    x25519_checked, xchacha20_poly1305_open, xchacha20_poly1305_seal, xwing_combine,
 };
 
 #[test]
@@ -667,5 +667,151 @@ fn mcu_static_vault_enforces_sn_inv_01_envelopes_wrap_and_revocation() -> Result
     vault.revoke_shared_secret(h1)?;
     vault.revoke_shared_secret(h1b)?;
     vault.revoke_shared_secret(h2)?;
+    Ok(())
+}
+
+#[test]
+fn x25519_matches_rfc7748_vectors_and_rejects_low_order_points() -> Result<(), CryptoError> {
+    // RFC 7748 §5.2 test vector 1
+    let s1 = hex_decode::<32>("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+    let u1 = hex_decode::<32>("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+    let e1 = hex_decode::<32>("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552");
+    assert_eq!(x25519(&s1, &u1), e1);
+
+    // RFC 7748 §5.2 test vector 2
+    let s2 = hex_decode::<32>("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d");
+    let u2 = hex_decode::<32>("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493");
+    let e2 = hex_decode::<32>("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957");
+    assert_eq!(x25519(&s2, &u2), e2);
+
+    // RFC 7748 §5.2 iterated test (1 and 1,000 iterations)
+    let mut k = X25519_BASEPOINT;
+    let mut u = X25519_BASEPOINT;
+    for iter in 1..=1000usize {
+        let next = x25519(&k, &u);
+        u = k;
+        k = next;
+        if iter == 1 {
+            assert_eq!(
+                k,
+                hex_decode::<32>(
+                    "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"
+                )
+            );
+        }
+    }
+    assert_eq!(
+        k,
+        hex_decode::<32>("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")
+    );
+
+    // RFC 7748 §6.1 Alice and Bob DH
+    let a = hex_decode::<32>("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    let b = hex_decode::<32>("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    let pk_a = x25519_basepoint(&a);
+    let pk_b = x25519_basepoint(&b);
+    assert_eq!(
+        pk_a,
+        hex_decode::<32>("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    );
+    assert_eq!(
+        pk_b,
+        hex_decode::<32>("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    );
+    let shared_ab = x25519_checked(&a, &pk_b)?;
+    let shared_ba = x25519_checked(&b, &pk_a)?;
+    let expected_k =
+        hex_decode::<32>("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    assert_eq!(shared_ab, expected_k);
+    assert_eq!(shared_ba, expected_k);
+
+    // Low-order points rejected in constant time.
+    let low_zero = [0u8; 32];
+    let mut low_one = [0u8; 32];
+    low_one[0] = 1;
+    assert_eq!(
+        x25519_checked(&a, &low_zero),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        x25519_checked(&a, &low_one),
+        Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}
+
+#[test]
+fn vault_xwing_kem_hkdf_to_xchacha_envelope_end_to_end() -> Result<(), CryptoError> {
+    let mut alice = McuStaticVault::<16>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut bob = McuStaticVault::<16>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+
+    let mut samples_a = [0u8; STARTUP_HEALTH_SAMPLES];
+    let mut samples_b = [0u8; STARTUP_HEALTH_SAMPLES];
+    for i in 0..STARTUP_HEALTH_SAMPLES {
+        samples_a[i] = (i as u8).wrapping_mul(29).wrapping_add(3);
+        samples_b[i] = (i as u8).wrapping_mul(53).wrapping_add(17);
+    }
+    alice.entropy_mut().feed_raw_slice(&samples_a)?;
+    bob.entropy_mut().feed_raw_slice(&samples_b)?;
+
+    let (bob_pk, bob_sk) = bob.generate_x25519_keypair()?;
+    let mlkem_ss = [0xA7u8; 32];
+    let (ct_x, alice_ss) = alice.xwing_encap_x25519_combine(&mlkem_ss, &bob_pk)?;
+    let bob_ss = bob.xwing_decap_x25519_combine(&mlkem_ss, &bob_sk, &ct_x, &bob_pk)?;
+
+    let salt = b"srx-xwing-salt-v1";
+    let info = b"srx-aead-key-v1";
+    let alice_key = alice.derive_aead_key_from_shared(&alice_ss, salt, info)?;
+    let bob_key = bob.derive_aead_key_from_shared(&bob_ss, salt, info)?;
+
+    let aad = Aad::new(b"xwing-session-42");
+    let msg = b"shulni-hybrid-pqc-envelope-payload";
+    let mut envelope = [0u8; 256];
+    let elen = alice.seal_envelope(
+        CryptoSuite::XChaCha20Poly1305,
+        42,
+        &alice_key,
+        aad,
+        msg,
+        &mut envelope,
+    )?;
+
+    let mut plain = [0u8; 128];
+    let (hdr, plen) = bob.open_envelope(&bob_key, aad, &envelope[..elen], &mut plain)?;
+    assert_eq!(hdr.key_id, 42);
+    assert_eq!(plen, msg.len());
+    assert_eq!(&plain[..plen], msg);
+
+    // Mismatched ML-KEM shared secret fails closed.
+    let wrong_ss = bob.xwing_decap_x25519_combine(&[0x55u8; 32], &bob_sk, &ct_x, &bob_pk)?;
+    let wrong_key = bob.derive_aead_key_from_shared(&wrong_ss, salt, info)?;
+    assert_eq!(
+        bob.open_envelope(&wrong_key, aad, &envelope[..elen], &mut plain),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Low-order peer point fails closed in encap and decap.
+    assert_eq!(
+        alice
+            .xwing_encap_x25519_combine(&mlkem_ss, &[0u8; 32])
+            .err(),
+        Some(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        bob.xwing_decap_x25519_combine(&mlkem_ss, &bob_sk, &[0u8; 32], &bob_pk)
+            .err(),
+        Some(CryptoError::VerificationFailed)
+    );
+
+    // Revoking bob_sk invalidates stale handle.
+    let old_idx = bob_sk.index();
+    let old_gen = bob_sk.generation();
+    bob.revoke_kem_decap_key(bob_sk)?;
+    let stale_sk: Secret<_> =
+        Secret::from_slab_handle(old_idx, old_gen).ok_or(CryptoError::InvalidHandle)?;
+    assert_eq!(
+        bob.x25519_dh(&stale_sk, &bob_pk).err(),
+        Some(CryptoError::InvalidHandle)
+    );
     Ok(())
 }
