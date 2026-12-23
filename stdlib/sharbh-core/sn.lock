@@ -1,0 +1,76 @@
+schema_version = 1
+package_name = "sharbh_core"
+package_version = "0.3.0"
+manifest_sha256 = "8099eed8a5993d64385fa2dddbb906be69204035f214783aacd997d269ed0d10"
+
+[[module]]
+name = "agent"
+path = "src/agent.sn"
+sha256 = "16c7904ffdf229fdb448a9d498a97097bf23e9b11cced11ef68bdd0845786aff"
+imports = []
+
+[[module]]
+name = "editor"
+path = "src/editor.sn"
+sha256 = "4662ced40f320c5fcacb9780d71c02ee2c661e79862a99b20e0f24e8448c18d3"
+imports = []
+
+[[module]]
+name = "kit"
+path = "src/kit.sn"
+sha256 = "130520424a3a5a928d005a93f7a5d9e46ca7d583f33f3d15aaa6cedf1685962d"
+imports = []
+
+[[module]]
+name = "lint"
+path = "src/lint.sn"
+sha256 = "44a71b7bc2a959d035ccdeebbb4f1666e555f4173041e13d5463e7c7c372e079"
+imports = []
+
+[[module]]
+name = "pty"
+path = "src/pty.sn"
+sha256 = "05f4f013b760dd115681b1674cfc1d58993c17959c663c5575bac6248ca7af91"
+imports = ["sn_sys::spsc"]
+
+[[module]]
+name = "sharbh_core"
+path = "src/lib.sn"
+sha256 = "9318d5925a4379efe6be769b7c2e08dac70efd4080ca21514f40d2b81845a905"
+imports = ["agent", "editor", "kit", "lint", "pty", "sn_sys::spsc", "srxd", "vcs"]
+
+[[module]]
+name = "sn_base::lease"
+path = "sn_base/src/lease.sn"
+sha256 = "25d2ea98c5e0c87311d5360429fedf407911c1647be11700a6f82c91f0e947fb"
+imports = []
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "e435b5a85d9a7470626c6448f0f91e3a09e921336ed72c36827d8f3489446fa7"
+imports = []
+
+[[module]]
+name = "sn_sys::reactor"
+path = "sn_sys/src/reactor.sn"
+sha256 = "b20cfb0c10426e0b286658c4313125d164bc69b4902c8b9c0be9f5af4aafbb5f"
+imports = ["sn_base::lease"]
+
+[[module]]
+name = "sn_sys::spsc"
+path = "sn_sys/src/spsc.sn"
+sha256 = "b8e47537a5af7fefa1a5cd099bb9bc4d511e99f9644b8652b42319a64798c82b"
+imports = []
+
+[[module]]
+name = "srxd"
+path = "src/srxd.sn"
+sha256 = "31cc53cc568a3b12fc08d97b4336aa9bae195aedfb87c8d0f410a557ee03adc1"
+imports = ["sn_base::lease", "sn_base::math", "sn_sys::reactor"]
+
+[[module]]
+name = "vcs"
+path = "src/vcs.sn"
+sha256 = "845c8a83249921d2a15a291aeadda7c78cb25743f8372ecf3515519d1193e911"
+imports = []

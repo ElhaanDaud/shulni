@@ -1,0 +1,129 @@
+use sn_base::lease::LeaseError
+use sn_base::lease::SlabPool16
+use sn_base::lease::slab_acquire
+use sn_base::lease::slab_begin_drain
+use sn_base::lease::slab_complete_drain
+use sn_base::lease::slab_new
+use sn_base::lease::slab_release_live
+use sn_base::math::SRX_ABI_VERSION
+use sn_sys::reactor::PERIODIC_IDLE_TIMERS
+use sn_sys::reactor::SQPOLL_ENABLED
+
+pub struct DaemonState16 {
+    pool: SlabPool16,
+    session_kinds: [U32; 16],
+    abi_version: U32,
+    active_sessions: U32,
+    total_accepted: U64,
+}
+
+pub enum DaemonError {
+    AbiMismatch,
+    PoolExhausted,
+    StaleSession,
+    DrainActive,
+}
+
+fn is_lease_err_handle(r: Result<Handle<U64>, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_lease_err_u32(r: Result<U32, LeaseError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn map_daemon_err(err: LeaseError) -> DaemonError {
+    match err {
+        LeaseError::SlabExhausted => DaemonError::PoolExhausted,
+        LeaseError::StaleGeneration => DaemonError::StaleSession,
+        LeaseError::InvalidSlot => DaemonError::StaleSession,
+        LeaseError::NotLive => DaemonError::DrainActive,
+        LeaseError::NotDraining => DaemonError::StaleSession,
+    }
+}
+
+pub fn daemon_new() -> DaemonState16 ! {} {
+    DaemonState16 { pool: slab_new(4), session_kinds: [0; 16], abi_version: SRX_ABI_VERSION, active_sessions: 0, total_accepted: 0 }
+}
+
+pub fn daemon_verify_handshake(d: &DaemonState16, caller_abi: U32) -> Result<U32, DaemonError> ! {} {
+    if caller_abi != d.abi_version || PERIODIC_IDLE_TIMERS != 0 || SQPOLL_ENABLED {
+        return Err(DaemonError::AbiMismatch)
+    }
+    Ok(0)
+}
+
+pub fn daemon_open_session(d: &mut DaemonState16, caller_abi: U32, kind: U32) -> Result<Handle<U64>, DaemonError> ! {} {
+    if caller_abi != d.abi_version {
+        return Err(DaemonError::AbiMismatch)
+    }
+    let res = slab_acquire(&mut d.pool)
+    if is_lease_err_handle(res) {
+        let err = match res {
+            Ok(_v) => LeaseError::SlabExhausted,
+            Err(e) => e,
+        }
+        return Err(map_daemon_err(err))
+    }
+    let h = match res {
+        Ok(v) => v,
+        Err(_e) => Handle::new(0, 0),
+    }
+    let idx = h.index()
+    d.session_kinds[idx] = kind
+    d.active_sessions += 1
+    d.total_accepted += 1
+    Ok(h)
+}
+
+pub fn daemon_drain_session(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32, DaemonError> ! {} {
+    let res = slab_begin_drain(&mut d.pool, h)
+    if is_lease_err_u32(res) {
+        let err = match res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        return Err(map_daemon_err(err))
+    }
+    Ok(0)
+}
+
+pub fn daemon_finish_drain(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32, DaemonError> ! {} {
+    let res = slab_complete_drain(&mut d.pool, h)
+    if is_lease_err_u32(res) {
+        let err = match res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        return Err(map_daemon_err(err))
+    }
+    let idx = h.index()
+    d.session_kinds[idx] = 0
+    if d.active_sessions > 0 {
+        d.active_sessions -= 1
+    }
+    Ok(0)
+}
+
+pub fn daemon_close_session(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32, DaemonError> ! {} {
+    let res = slab_release_live(&mut d.pool, h)
+    if is_lease_err_u32(res) {
+        let err = match res {
+            Ok(_v) => LeaseError::InvalidSlot,
+            Err(e) => e,
+        }
+        return Err(map_daemon_err(err))
+    }
+    let idx = h.index()
+    d.session_kinds[idx] = 0
+    if d.active_sessions > 0 {
+        d.active_sessions -= 1
+    }
+    Ok(0)
+}

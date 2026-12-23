@@ -1,0 +1,53 @@
+pub struct EditorEditOp {
+    start_byte: U32,
+    end_byte: U32,
+    insert_len: U32,
+    lines_delta: U32,
+}
+
+pub struct EditorViewport {
+    first_line: U32,
+    line_count: U32,
+    byte_len: U32,
+    revision: U64,
+}
+
+pub struct EditorBufferState {
+    byte_len: U32,
+    line_count: U32,
+    revision: U64,
+    dirty: Bool,
+}
+
+pub enum EditorError {
+    InvalidRange,
+    BatchTooLarge,
+}
+
+pub const EDITOR_MAX_BATCH: U32 = 64
+
+pub fn editor_new(initial_bytes: U32, initial_lines: U32) -> EditorBufferState ! {} {
+    EditorBufferState { byte_len: initial_bytes, line_count: initial_lines, revision: 0, dirty: false }
+}
+
+pub fn editor_apply_edit(b: &mut EditorBufferState, op: EditorEditOp) -> Result<EditorViewport, EditorError> ! {} {
+    if op.start_byte > op.end_byte || op.end_byte > b.byte_len {
+        return Err(EditorError::InvalidRange)
+    }
+    let removed = op.end_byte - op.start_byte
+    let base_len = b.byte_len - removed
+    if op.insert_len > 4294967295 - base_len {
+        return Err(EditorError::BatchTooLarge)
+    }
+    b.byte_len = base_len + op.insert_len
+    if op.lines_delta <= 4294967295 - b.line_count {
+        b.line_count += op.lines_delta
+    }
+    b.revision += 1
+    b.dirty = true
+    Ok(EditorViewport { first_line: 0, line_count: b.line_count, byte_len: b.byte_len, revision: b.revision })
+}
+
+pub fn editor_mark_saved(b: &mut EditorBufferState) -> Unit ! {} {
+    b.dirty = false
+}

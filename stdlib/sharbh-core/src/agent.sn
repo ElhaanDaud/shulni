@@ -1,0 +1,41 @@
+pub struct AgentSession {
+    session_id: U64,
+    remaining_fuel: U32,
+    policy_allow_mask: U64,
+    committed_batches: U32,
+}
+
+pub enum AgentError {
+    BatchTooLarge,
+    PolicyDenied,
+    FuelExhausted,
+}
+
+pub const MAX_CAS_BATCH_K: U32 = 4
+
+pub fn agent_new(session_id: U64, fuel: U32, policy_allow_mask: U64) -> AgentSession ! {} {
+    AgentSession { session_id: session_id, remaining_fuel: fuel, policy_allow_mask: policy_allow_mask, committed_batches: 0 }
+}
+
+pub fn agent_authorize_tool(a: &AgentSession, tool_bit: U32) -> Result<U32, AgentError> ! {} {
+    if tool_bit >= 64 {
+        return Err(AgentError::PolicyDenied)
+    }
+    let bit = 1 << tool_bit
+    if a.policy_allow_mask & bit == 0 {
+        return Err(AgentError::PolicyDenied)
+    }
+    Ok(0)
+}
+
+pub fn agent_commit_cas_batch(a: &mut AgentSession, batch_k: U32, fuel_cost: U32) -> Result<U32, AgentError> ! {} {
+    if batch_k == 0 || batch_k > MAX_CAS_BATCH_K {
+        return Err(AgentError::BatchTooLarge)
+    }
+    if fuel_cost > a.remaining_fuel {
+        return Err(AgentError::FuelExhausted)
+    }
+    a.remaining_fuel -= fuel_cost
+    a.committed_batches += 1
+    Ok(a.committed_batches)
+}

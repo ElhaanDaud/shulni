@@ -1,0 +1,54 @@
+pub struct VcsGraph16 {
+    active_mask: U32,
+    parent_idx: [U32; 16],
+    commit_count: U32,
+    require_ssh_sign: Bool,
+}
+
+pub enum VcsError {
+    WorktreeFull,
+    UnsignedCommit,
+    ForcePushMainDenied,
+    InvalidParent,
+}
+
+pub fn vcs_new() -> VcsGraph16 ! {} {
+    VcsGraph16 { active_mask: 0, parent_idx: [0; 16], commit_count: 0, require_ssh_sign: true }
+}
+
+pub fn vcs_open_worktree(g: &mut VcsGraph16, slot: U32, parent: U32) -> Result<U32, VcsError> ! {} {
+    if slot >= 16 {
+        return Err(VcsError::WorktreeFull)
+    }
+    if parent == slot || parent >= 16 {
+        return Err(VcsError::InvalidParent)
+    }
+    let bit = 1 << slot
+    if g.active_mask & bit != 0 {
+        return Err(VcsError::WorktreeFull)
+    }
+    g.active_mask |= bit
+    g.parent_idx[slot] = parent
+    Ok(slot)
+}
+
+pub fn vcs_record_commit(g: &mut VcsGraph16, signed: Bool, is_main: Bool, force_push: Bool) -> Result<U32, VcsError> ! {} {
+    if g.require_ssh_sign && !signed {
+        return Err(VcsError::UnsignedCommit)
+    }
+    if is_main && force_push {
+        return Err(VcsError::ForcePushMainDenied)
+    }
+    g.commit_count += 1
+    Ok(g.commit_count)
+}
+
+pub fn vcs_close_worktree(g: &mut VcsGraph16, slot: U32) -> Result<U32, VcsError> ! {} {
+    if slot >= 16 {
+        return Err(VcsError::InvalidParent)
+    }
+    let bit = 1 << slot
+    g.active_mask &= ~bit
+    g.parent_idx[slot] = 0
+    Ok(0)
+}

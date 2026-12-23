@@ -1709,15 +1709,20 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 }
                 Stmt::IndexAssign {
                     name,
+                    fields,
                     index,
                     op,
                     value,
                     ..
                 } => {
-                    let (base_name, field_path) = if let Some((b, f)) = name.split_once('.') {
-                        (b, f.split('.').map(str::to_owned).collect::<Vec<_>>())
+                    let (base_name, field_path) = if fields.is_empty() {
+                        if let Some((b, f)) = name.split_once('.') {
+                            (b, f.split('.').map(str::to_owned).collect::<Vec<_>>())
+                        } else {
+                            (name.as_str(), Vec::new())
+                        }
                     } else {
-                        (name.as_str(), Vec::new())
+                        (name.as_str(), fields.clone())
                     };
                     let Some(binding) = self.lookup(base_name) else {
                         let _ = self.lower_expr(index);
@@ -2277,14 +2282,26 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 }
             },
             Expr::Borrow { is_mut, target, .. } => {
-                if let Expr::Ident(vname, _) = target.as_ref()
+                if let Some((vname, chain)) = collect_field_chain(target)
                     && let Some(b) = self.lookup(vname)
                     && (self.mod_ctx.is_composite(&b.ty) || matches!(b.ty, IrTy::Ref { .. }))
                 {
+                    if chain.is_empty() {
+                        self.emit_local_get(b.local_idx);
+                        return IrTy::Ref {
+                            is_mut: *is_mut,
+                            inner: Box::new(unwrap_ref_ty(&b.ty)),
+                        };
+                    }
+                    let (_, field_off, field_ty) = self.resolve_field_path(&b.ty, &chain);
                     self.emit_local_get(b.local_idx);
+                    if field_off > 0 {
+                        self.emit_i32_const(field_off as i32);
+                        self.code.push(0x6A); // i32.add
+                    }
                     return IrTy::Ref {
                         is_mut: *is_mut,
-                        inner: Box::new(unwrap_ref_ty(&b.ty)),
+                        inner: Box::new(field_ty),
                     };
                 }
                 let ty = self.lower_expr(target);
@@ -3094,6 +3111,24 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_local_get(addr);
         }
         ret_ty
+    }
+}
+
+fn collect_field_chain(expr: &Expr) -> Option<(&str, Vec<String>)> {
+    let mut rev_fields = Vec::new();
+    let mut cur = expr;
+    loop {
+        match cur {
+            Expr::Ident(name, _) => {
+                rev_fields.reverse();
+                return Some((name.as_str(), rev_fields));
+            }
+            Expr::Field { target, name, .. } => {
+                rev_fields.push(name.clone());
+                cur = target;
+            }
+            _ => return None,
+        }
     }
 }
 

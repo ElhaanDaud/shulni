@@ -1,0 +1,79 @@
+use sn_sys::spsc::RingError
+use sn_sys::spsc::SpscRing16
+use sn_sys::spsc::spsc_new
+use sn_sys::spsc::spsc_pop
+use sn_sys::spsc::spsc_push
+
+pub struct PtyTerm16 {
+    cols: U32,
+    rows: U32,
+    cursor_col: U32,
+    cursor_row: U32,
+    tx_ring: SpscRing16,
+    dropped_ctl: U32,
+}
+
+pub enum PtyError {
+    InvalidGrid,
+    QueueFull,
+}
+
+fn is_ring_err(r: Result<U32, RingError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn pty_new(cols: U32, rows: U32) -> Result<PtyTerm16, PtyError> ! {} {
+    if cols == 0 || cols > 512 || rows == 0 || rows > 256 {
+        return Err(PtyError::InvalidGrid)
+    }
+    Ok(PtyTerm16 { cols: cols, rows: rows, cursor_col: 0, cursor_row: 0, tx_ring: spsc_new(), dropped_ctl: 0 })
+}
+
+pub fn pty_resize(p: &mut PtyTerm16, cols: U32, rows: U32) -> Result<U32, PtyError> ! {} {
+    if cols == 0 || cols > 512 || rows == 0 || rows > 256 {
+        return Err(PtyError::InvalidGrid)
+    }
+    p.cols = cols
+    p.rows = rows
+    if p.cursor_col >= cols {
+        p.cursor_col = cols - 1
+    }
+    if p.cursor_row >= rows {
+        p.cursor_row = rows - 1
+    }
+    Ok(0)
+}
+
+pub fn pty_enqueue_byte(p: &mut PtyTerm16, byte: U8) -> Result<U32, PtyError> ! {} {
+    if byte == 0 || byte == 127 {
+        p.dropped_ctl += 1
+        return Ok(0)
+    }
+    if is_ring_err(spsc_push(&mut p.tx_ring, byte)) {
+        return Err(PtyError::QueueFull)
+    }
+    if byte == 10 {
+        p.cursor_col = 0
+        if p.cursor_row + 1 < p.rows {
+            p.cursor_row += 1
+        }
+    } else {
+        if byte == 13 {
+            p.cursor_col = 0
+        } else {
+            if byte >= 32 {
+                if p.cursor_col + 1 < p.cols {
+                    p.cursor_col += 1
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+pub fn pty_drain_next(p: &mut PtyTerm16) -> Option<U64> ! {} {
+    spsc_pop(&mut p.tx_ring)
+}

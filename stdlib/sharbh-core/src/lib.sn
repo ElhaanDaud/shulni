@@ -1,0 +1,247 @@
+pub use agent::AgentError
+pub use agent::AgentSession
+pub use agent::MAX_CAS_BATCH_K
+pub use agent::agent_authorize_tool
+pub use agent::agent_commit_cas_batch
+pub use agent::agent_new
+pub use editor::EDITOR_MAX_BATCH
+pub use editor::EditorBufferState
+pub use editor::EditorEditOp
+pub use editor::EditorError
+pub use editor::EditorViewport
+pub use editor::editor_apply_edit
+pub use editor::editor_mark_saved
+pub use editor::editor_new
+pub use kit::FRAME_BUDGET_US_60FPS
+pub use kit::KitBudget
+pub use kit::KitError
+pub use kit::SBC_MAX_RSS_KIB
+pub use kit::SurfaceKind
+pub use kit::kit_validate_budget
+pub use lint::LintKind
+pub use lint::LintViolation
+pub use lint::STE_MAX_DESC_WORDS
+pub use lint::STE_MAX_NOUN_CLUSTER
+pub use lint::STE_MAX_PROC_WORDS
+pub use lint::SentenceMetrics
+pub use lint::lint_check_sentence
+pub use pty::PtyError
+pub use pty::PtyTerm16
+pub use pty::pty_drain_next
+pub use pty::pty_enqueue_byte
+pub use pty::pty_new
+pub use pty::pty_resize
+pub use srxd::DaemonError
+pub use srxd::DaemonState16
+pub use srxd::daemon_close_session
+pub use srxd::daemon_drain_session
+pub use srxd::daemon_finish_drain
+pub use srxd::daemon_new
+pub use srxd::daemon_open_session
+pub use srxd::daemon_verify_handshake
+pub use vcs::VcsError
+pub use vcs::VcsGraph16
+pub use vcs::vcs_close_worktree
+pub use vcs::vcs_new
+pub use vcs::vcs_open_worktree
+pub use vcs::vcs_record_commit
+
+fn is_err_daemon_u32(r: Result<U32, DaemonError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_daemon_handle(r: Result<Handle<U64>, DaemonError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_pty_init(r: Result<PtyTerm16, PtyError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_pty_u32(r: Result<U32, PtyError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_editor(r: Result<EditorViewport, EditorError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_kit(r: Result<U32, KitError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_agent(r: Result<U32, AgentError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_vcs(r: Result<U32, VcsError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+pub fn sharbh_core_parity_suite() -> U32 ! {} {
+    let daemon = daemon_new()
+    if is_err_daemon_u32(daemon_verify_handshake(&daemon, 1)) {
+        return 1
+    }
+    if !is_err_daemon_u32(daemon_verify_handshake(&daemon, 99)) {
+        return 2
+    }
+    let rs = daemon_open_session(&mut daemon, 1, 7)
+    if is_err_daemon_handle(rs) {
+        return 3
+    }
+    let sh = match rs {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if daemon.active_sessions != 1 || daemon.total_accepted != 1 {
+        return 4
+    }
+    if is_err_daemon_u32(daemon_drain_session(&mut daemon, sh)) {
+        return 5
+    }
+    if is_err_daemon_u32(daemon_finish_drain(&mut daemon, sh)) {
+        return 6
+    }
+    if !is_err_daemon_u32(daemon_close_session(&mut daemon, sh)) {
+        return 7
+    }
+    let r_pty = pty_new(80, 24)
+    if is_err_pty_init(r_pty) {
+        return 10
+    }
+    let pty = match r_pty {
+        Ok(p) => p,
+        Err(_e) => PtyTerm16 { cols: 80, rows: 24, cursor_col: 0, cursor_row: 0, tx_ring: sn_sys::spsc::spsc_new(), dropped_ctl: 0 },
+    }
+    if is_err_pty_u32(pty_enqueue_byte(&mut pty, 0)) {
+        return 11
+    }
+    if is_err_pty_u32(pty_enqueue_byte(&mut pty, 65)) {
+        return 12
+    }
+    if is_err_pty_u32(pty_enqueue_byte(&mut pty, 10)) {
+        return 13
+    }
+    if pty.dropped_ctl != 1 || pty.cursor_row != 1 {
+        return 14
+    }
+    let got_a = match pty_drain_next(&mut pty) {
+        Some(v) => v == 65,
+        None => false,
+    }
+    if !got_a {
+        return 15
+    }
+    if is_err_pty_u32(pty_resize(&mut pty, 40, 12)) {
+        return 16
+    }
+    let buf = editor_new(20, 2)
+    let bad_edit = EditorEditOp { start_byte: 10, end_byte: 5, insert_len: 1, lines_delta: 0 }
+    if !is_err_editor(editor_apply_edit(&mut buf, bad_edit)) {
+        return 20
+    }
+    let good_edit = EditorEditOp { start_byte: 4, end_byte: 8, insert_len: 10, lines_delta: 1 }
+    if is_err_editor(editor_apply_edit(&mut buf, good_edit)) {
+        return 21
+    }
+    if buf.byte_len != 26 || buf.line_count != 3 || buf.revision != 1 || !buf.dirty {
+        return 22
+    }
+    editor_mark_saved(&mut buf)
+    if buf.dirty {
+        return 23
+    }
+    let ok_kit = KitBudget { surface: SurfaceKind::Desktop, rss_kib: 16384, frame_us: 8000, theme_token_id: 14 }
+    if is_err_kit(kit_validate_budget(&ok_kit)) {
+        return 30
+    }
+    let bad_kit = KitBudget { surface: SurfaceKind::Cli, rss_kib: 40000, frame_us: 8000, theme_token_id: 14 }
+    if !is_err_kit(kit_validate_budget(&bad_kit)) {
+        return 31
+    }
+    let agent = agent_new(42, 100, 5)
+    if is_err_agent(agent_authorize_tool(&agent, 2)) {
+        return 40
+    }
+    if !is_err_agent(agent_authorize_tool(&agent, 1)) {
+        return 41
+    }
+    if !is_err_agent(agent_commit_cas_batch(&mut agent, 5, 10)) {
+        return 42
+    }
+    if is_err_agent(agent_commit_cas_batch(&mut agent, 3, 25)) {
+        return 43
+    }
+    if agent.remaining_fuel != 75 || agent.committed_batches != 1 {
+        return 44
+    }
+    let vcs = vcs_new()
+    if !is_err_vcs(vcs_open_worktree(&mut vcs, 1, 1)) {
+        return 50
+    }
+    if is_err_vcs(vcs_open_worktree(&mut vcs, 1, 0)) {
+        return 51
+    }
+    if !is_err_vcs(vcs_record_commit(&mut vcs, false, false, false)) {
+        return 52
+    }
+    if !is_err_vcs(vcs_record_commit(&mut vcs, true, true, true)) {
+        return 53
+    }
+    if is_err_vcs(vcs_record_commit(&mut vcs, true, true, false)) {
+        return 54
+    }
+    if is_err_vcs(vcs_close_worktree(&mut vcs, 1)) {
+        return 55
+    }
+    let clean = SentenceMetrics { kind: LintKind::Procedural, word_count: 14, max_noun_cluster: 2, has_filler_verb: false, has_contraction: false, has_secret_prefix: false }
+    let clean_ok = match lint_check_sentence(&clean) {
+        LintViolation::Ok => true,
+        _ => false,
+    }
+    if !clean_ok {
+        return 60
+    }
+    let too_long = SentenceMetrics { kind: LintKind::Procedural, word_count: 22, max_noun_cluster: 2, has_filler_verb: false, has_contraction: false, has_secret_prefix: false }
+    let caught_len = match lint_check_sentence(&too_long) {
+        LintViolation::SentenceTooLong => true,
+        _ => false,
+    }
+    if !caught_len {
+        return 61
+    }
+    let secret = SentenceMetrics { kind: LintKind::Descriptive, word_count: 5, max_noun_cluster: 1, has_filler_verb: false, has_contraction: false, has_secret_prefix: true }
+    let caught_sec = match lint_check_sentence(&secret) {
+        LintViolation::SecretPrefixLeak => true,
+        _ => false,
+    }
+    if !caught_sec {
+        return 62
+    }
+    0
+}

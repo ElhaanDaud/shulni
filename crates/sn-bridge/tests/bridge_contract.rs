@@ -412,3 +412,155 @@ fn cli_binary_list_check_and_emit_roundtrip() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let pkg_dir = repo_root.join("stdlib/sharbh-core");
+    let src_dir = pkg_dir.join("src");
+
+    // 1. Canonical formatting idempotence across all 8 .sn files.
+    let entries = fs::read_dir(&src_dir).map_err(|e| format!("read {src_dir:?}: {e}"))?;
+    let mut sn_count = 0usize;
+    for entry in entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("sn") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path).map_err(|e| format!("read {path:?}: {e}"))?;
+        let ast = srx_sn::frontend::parse_module(&path.display().to_string(), &raw)
+            .map_err(|e| format!("parse {path:?}: {e:?}"))?;
+        let formatted = srx_sn::frontend::format_module(&ast);
+        assert_eq!(raw, formatted, "non-canonical formatting in {path:?}");
+        sn_count += 1;
+    }
+    assert_eq!(sn_count, 8, "expected 7 ADE core modules + lib.sn");
+
+    // 2. McuStaticVault (G5) zero-Alloc check + 256 KiB SRAM bound + SHA-256 sn.lock verification.
+    let manifest_path = pkg_dir.join("sn.toml");
+    let (loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
+        &manifest_path,
+        srx_sn::ir::TargetProfile::McuStaticVault,
+    )
+    .map_err(|e| format!("check sharbh_core mcu: {e:?}"))?;
+    for f in &ir_mod.functions {
+        assert!(
+            !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
+            "sharbh_core::{} unexpectedly requires Alloc",
+            f.name
+        );
+    }
+    let total_struct_bytes = ir_mod.structs.iter().map(|s| s.size).sum::<usize>();
+    let max_frame_bytes = ir_mod
+        .functions
+        .iter()
+        .map(|f| f.frame_layout.frame_bytes)
+        .max()
+        .unwrap_or(0);
+    assert!(
+        total_struct_bytes.saturating_add(max_frame_bytes) < 256 * 1024,
+        "sharbh_core exceeds 256 KiB static SRAM budget: structs={total_struct_bytes} frame={max_frame_bytes}"
+    );
+    let lock_text =
+        fs::read_to_string(pkg_dir.join("sn.lock")).map_err(|e| format!("read sn.lock: {e}"))?;
+    srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+
+    let dir = temp_dir("sharbh-core-tier12");
+
+    // 3. Backend Tier 1: strict ISO C11 (+ UBSan on Unix/macOS) execution.
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let out_dir = dir.join("c11");
+        let abi_dir = out_dir.join("abi");
+        let c11_art = srx_sn::c11::emit_c11(&ir_mod, "sharbh_core")
+            .map_err(|e| format!("emit_c11 sharbh_core: {e:?}"))?;
+        srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "sharbh_core")?;
+        let driver = out_dir.join("driver.c");
+        fs::write(
+            &driver,
+            "#include \"sharbh_core.h\"\nint main(void) { return sn_sharbh_core_parity_suite() == 0u ? 0 : 1; }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let bin = out_dir.join(if is_msvc { "run.exe" } else { "run" });
+        let mut cmd = Command::new(&cc);
+        cmd.current_dir(&out_dir);
+        if is_msvc {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
+                .arg(format!("/I{}", abi_dir.display()))
+                .arg("sharbh_core.c")
+                .arg("driver.c")
+                .arg(format!("/Fe:{}", bin.display()));
+        } else {
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsanitize=undefined",
+                "-I",
+            ])
+            .arg(&abi_dir)
+            .arg("sharbh_core.c")
+            .arg("driver.c")
+            .arg("-o")
+            .arg(&bin);
+        }
+        let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+        assert!(
+            build.status.success(),
+            "C11 compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin)
+            .output()
+            .map_err(|e| format!("run sharbh_core c11: {e}"))?;
+        assert!(
+            run.status.success(),
+            "C11 sharbh_core_parity_suite failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 4. Backend Tier 2: wasm32 / WASI 0.3 binary emission, size budget, and Node.js V8 parity.
+    let wasm_art = srx_sn::wasm::emit_wasm(&ir_mod, "sharbh_core")
+        .map_err(|e| format!("emit_wasm sharbh_core: {e:?}"))?;
+    assert!(wasm_art.wasm_bytes.starts_with(b"\0asm\x01\0\0\0"));
+    assert!(
+        wasm_art.wasm_bytes.len() <= 64 * 1024,
+        "sharbh_core.wasm exceeded 64 KiB budget: {} B",
+        wasm_art.wasm_bytes.len()
+    );
+    assert!(!wasm_art.wit_source.is_empty());
+
+    if Command::new("node").arg("--version").output().is_ok() {
+        let wasm_path = dir.join("sharbh_core.wasm");
+        fs::write(&wasm_path, &wasm_art.wasm_bytes).map_err(|e| e.to_string())?;
+        let wasm_json_path = wasm_path
+            .display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let js = format!(
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});process.exit(i.exports.sharbh_core_parity_suite()===0?0:1);"
+        );
+        let out = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| format!("spawn node: {e}"))?;
+        assert!(
+            out.status.success(),
+            "WASM sharbh_core_parity_suite failed ({:?}): {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
