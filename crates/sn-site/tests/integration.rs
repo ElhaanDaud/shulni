@@ -214,7 +214,7 @@ flowchart TD
 #[test]
 fn ingest_validates_expected_counts() -> Result<(), String> {
     let data = ingest_repo(&repo_root()).map_err(|e| e.to_string())?;
-    assert_eq!(data.crates.len(), 5);
+    assert_eq!(data.crates.len(), 6);
     assert_eq!(data.gates.primary.len(), 18);
     assert_eq!(data.gates.pqc.len(), 7);
     assert_eq!(data.g2.tasks.len(), 30);
