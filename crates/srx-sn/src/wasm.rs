@@ -1232,6 +1232,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         if self.mod_ctx.is_composite(to) {
             return;
         }
+        if is_float_ty(from) && !is_float_ty(to) {
+            self.refuse_float(
+                "WASM_FLOAT_TO_INT",
+                format!("Implicit conversion from {from:?} to {to:?} is forbidden in wasm32 emit."),
+            );
+            return;
+        }
         let from_vt = self.mod_ctx.val_type(from).unwrap_or(ValType::I64);
         let to_vt = self.mod_ctx.val_type(to).unwrap_or(ValType::I64);
         let from_signed = is_signed_int_ty(from);
@@ -1324,10 +1331,24 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 }
             }
             Some(ValType::I64) => {}
-            Some(ValType::F64) => self.code.push(0xB0), // i64.trunc_f64_s
-            Some(ValType::F32) => self.code.push(0xAE), // i64.trunc_f32_s
+            Some(ValType::F64 | ValType::F32) => self.refuse_float(
+                "WASM_FLOAT_TO_INT",
+                format!("Implicit conversion from {ty:?} to I64 is forbidden in wasm32 emit."),
+            ),
             None => self.emit_i64_const(0),
         }
+    }
+
+    fn refuse_float(&mut self, code: &str, message: String) {
+        self.errors.push(Diagnostic {
+            code: code.to_owned(),
+            file: self.file_path.to_owned(),
+            span: Span::single(1, 1),
+            fn_name: self.fn_name.to_owned(),
+            message,
+            fix_kind: FixKind::Mechanical,
+            delta: String::new(),
+        });
     }
 
     fn emit_epilogue_restore_sp(&mut self) {
@@ -2341,6 +2362,14 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             Expr::Unary { op, expr, .. } => match op {
                 UnOp::Not => {
                     let ty = self.lower_expr(expr);
+                    if is_float_ty(&ty) {
+                        self.refuse_float(
+                            "WASM_FLOAT_OP",
+                            format!(
+                                "Operator '!' does not accept a float operand ({ty:?}) in wasm32 emit."
+                            ),
+                        );
+                    }
                     if self.mod_ctx.val_type(&ty) == Some(ValType::I64) {
                         self.code.push(0x50); // i64.eqz
                     } else {

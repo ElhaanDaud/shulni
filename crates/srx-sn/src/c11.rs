@@ -1919,7 +1919,8 @@ fn lower_yield_stmts(
             };
 
             ctx.out = std::mem::take(&mut blocks[cur_state]);
-            let (cval, _) = ctx.lower_expr(cond, 3);
+            let (cval, cty) = ctx.lower_expr(cond, 3);
+            ctx.refuse_float_cond("'if' condition", &cty);
             ctx.writeln(3, &format!("if ((uint64_t)({cval}) != 0u) {{"));
             ctx.writeln(4, &format!("sn_frame.state = {then_state}u;"));
             ctx.writeln(3, "} else {");
@@ -1981,7 +1982,8 @@ fn lower_yield_stmts(
                 };
 
                 ctx.out = std::mem::take(&mut blocks[cur_state]);
-                let (sval, _) = ctx.lower_expr(scrutinee, 3);
+                let (sval, s_ty) = ctx.lower_expr(scrutinee, 3);
+                ctx.refuse_float_cond("'match' scrutinee", &s_ty);
                 let s_tmp = ctx.fresh_tmp();
                 ctx.writeln(3, &format!("uint64_t {s_tmp} = (uint64_t)({sval});"));
                 let mut non_default_emitted = 0usize;
@@ -2074,7 +2076,8 @@ fn lower_yield_stmts(
             blocks[cur_state] = std::mem::take(&mut ctx.out);
 
             ctx.out = std::mem::take(&mut blocks[hdr_state]);
-            let (cval, _) = ctx.lower_expr(cond, 3);
+            let (cval, cty) = ctx.lower_expr(cond, 3);
+            ctx.refuse_float_cond("'while' condition", &cty);
             ctx.writeln(3, &format!("if ((uint64_t)({cval}) != 0u) {{"));
             ctx.writeln(4, &format!("sn_frame.state = {body_state}u;"));
             ctx.writeln(3, "} else {");
@@ -2386,6 +2389,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     }
 
     fn coerce_val(&mut self, expr: &str, from: &IrTy, to: &IrTy) -> String {
+        self.refuse_float_to_int(from, to);
         if from == to || matches!(to, IrTy::Unit) {
             return expr.to_owned();
         }
@@ -2537,6 +2541,50 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 .push((c.span.line, c.span.col, c_start, c_end));
         }
         self.scopes.pop();
+    }
+
+    fn refuse_float_to_int(&mut self, from: &IrTy, to: &IrTy) {
+        let mod_ctx = self.mod_ctx;
+        let is_aggregate =
+            |n: &str| mod_ctx.structs.contains_key(n) || mod_ctx.tagged_enums.contains_key(n);
+        if is_float_ty(from) && to.has_int_repr(is_aggregate) {
+            self.push_float_error(
+                "C11_FLOAT_TO_INT",
+                format!("Implicit conversion from {from:?} to {to:?} is forbidden in C11 emit."),
+            );
+        }
+    }
+
+    fn refuse_float_cond(&mut self, site: &str, ty: &IrTy) {
+        if is_float_ty(ty) {
+            self.push_float_error(
+                "C11_FLOAT_COND",
+                format!("The {site} does not accept a float value ({ty:?}) in C11 emit."),
+            );
+        }
+    }
+
+    fn refuse_float_operand(&mut self, sym: &str, operands: [&IrTy; 2]) {
+        if let Some(float_ty) = operands.into_iter().find(|t| is_float_ty(t)) {
+            self.push_float_error(
+                "C11_FLOAT_OP",
+                format!(
+                    "Operator '{sym}' does not accept a float operand ({float_ty:?}) in C11 emit."
+                ),
+            );
+        }
+    }
+
+    fn push_float_error(&mut self, code: &str, message: String) {
+        self.errors.push(Diagnostic {
+            code: code.to_owned(),
+            file: self.file_path.to_owned(),
+            span: Span::single(1, 1),
+            fn_name: self.fn_name.to_owned(),
+            message,
+            fix_kind: FixKind::Mechanical,
+            delta: String::new(),
+        });
     }
 
     fn emit_return_coerced(&mut self, val_expr: &str, val_ty: &IrTy, indent: usize) {
@@ -2768,7 +2816,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         let deref_data = fields.is_empty() && via_ptr;
                         (lhs_expr, target_ty, deref_data)
                     });
-                    let (idx_expr, _) = self.lower_expr(index, indent);
+                    let (idx_expr, idx_ty) = self.lower_expr(index, indent);
+                    self.refuse_float_to_int(&idx_ty, &IrTy::U64);
                     let idx_tmp = self.fresh_tmp();
                     self.writeln(
                         indent,
@@ -2794,7 +2843,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.writeln(indent, "for (;;) {");
                     self.scopes.push(BTreeMap::new());
                     self.loop_depth += 1;
-                    let (cval, _) = self.lower_expr(cond, indent + 1);
+                    let (cval, cty) = self.lower_expr(cond, indent + 1);
+                    self.refuse_float_cond("'while' condition", &cty);
                     self.writeln(
                         indent + 1,
                         &format!("if ((uint64_t)({cval}) == 0u) {{ break; }}"),
@@ -2925,6 +2975,17 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
             }
             Some(bin_op) => {
+                if matches!(
+                    bin_op,
+                    BinOp::Rem
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Shl
+                        | BinOp::Shr
+                ) {
+                    self.refuse_float_operand(op.as_str(), [target_ty, val_ty]);
+                }
                 let (res_expr, res_ty) = match bin_op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         if !matches!(bin_op, BinOp::Rem)
@@ -3182,9 +3243,11 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 BinOp::And => {
                     let res = self.fresh_tmp();
                     self.writeln(indent, &format!("uint8_t {res} = 0u;"));
-                    let (lval, _) = self.lower_expr(lhs, indent);
+                    let (lval, lty) = self.lower_expr(lhs, indent);
+                    self.refuse_float_operand(op.as_str(), [&lty, &IrTy::Unit]);
                     self.writeln(indent, &format!("if ((uint64_t)({lval}) != 0u) {{"));
-                    let (rval, _) = self.lower_expr(rhs, indent + 1);
+                    let (rval, rty) = self.lower_expr(rhs, indent + 1);
+                    self.refuse_float_operand(op.as_str(), [&rty, &IrTy::Unit]);
                     self.writeln(
                         indent + 1,
                         &format!("{res} = (uint8_t)((uint64_t)({rval}) != 0u ? 1u : 0u);"),
@@ -3197,11 +3260,13 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 BinOp::Or => {
                     let res = self.fresh_tmp();
                     self.writeln(indent, &format!("uint8_t {res} = 0u;"));
-                    let (lval, _) = self.lower_expr(lhs, indent);
+                    let (lval, lty) = self.lower_expr(lhs, indent);
+                    self.refuse_float_operand(op.as_str(), [&lty, &IrTy::Unit]);
                     self.writeln(indent, &format!("if ((uint64_t)({lval}) != 0u) {{"));
                     self.writeln(indent + 1, &format!("{res} = 1u;"));
                     self.writeln(indent, "} else {");
-                    let (rval, _) = self.lower_expr(rhs, indent + 1);
+                    let (rval, rty) = self.lower_expr(rhs, indent + 1);
+                    self.refuse_float_operand(op.as_str(), [&rty, &IrTy::Unit]);
                     self.writeln(
                         indent + 1,
                         &format!("{res} = (uint8_t)((uint64_t)({rval}) != 0u ? 1u : 0u);"),
@@ -3212,6 +3277,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     let (lval, lty) = self.lower_expr(lhs, indent);
                     let (rval, rty) = self.lower_expr(rhs, indent);
+                    if matches!(op, BinOp::Rem) {
+                        self.refuse_float_operand(op.as_str(), [&lty, &rty]);
+                    }
                     if !matches!(op, BinOp::Rem) && (is_float_ty(&lty) || is_float_ty(&rty)) {
                         let out_ty = if matches!(lty, IrTy::F64) || matches!(rty, IrTy::F64) {
                             IrTy::F64
@@ -3365,8 +3433,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     }
                 }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
-                    let (lval, _) = self.lower_expr(lhs, indent);
-                    let (rval, _) = self.lower_expr(rhs, indent);
+                    let (lval, lty) = self.lower_expr(lhs, indent);
+                    let (rval, rty) = self.lower_expr(rhs, indent);
+                    self.refuse_float_operand(op.as_str(), [&lty, &rty]);
                     let sym = op.as_str();
                     let tmp = self.fresh_tmp();
                     self.writeln(
@@ -3379,7 +3448,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
                 BinOp::Shl | BinOp::Shr => {
                     let (lval, lty) = self.lower_expr(lhs, indent);
-                    let (rval, _) = self.lower_expr(rhs, indent);
+                    let (rval, rty) = self.lower_expr(rhs, indent);
+                    self.refuse_float_operand(op.as_str(), [&lty, &rty]);
                     let width = shift_bit_width(&lty);
                     let tmp = self.fresh_tmp();
                     if let Expr::Int(k, _) = rhs.as_ref()
@@ -3433,8 +3503,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             },
             Expr::Call { callee, args, .. } => {
                 if (callee == "handle_new" || callee == "Handle::new") && args.len() == 2 {
-                    let (i_val, _) = self.lower_expr(&args[0], indent);
-                    let (g_val, _) = self.lower_expr(&args[1], indent);
+                    let (i_val, i_ty) = self.lower_expr(&args[0], indent);
+                    let (g_val, g_ty) = self.lower_expr(&args[1], indent);
+                    self.refuse_float_to_int(&i_ty, &IrTy::U32);
+                    self.refuse_float_to_int(&g_ty, &IrTy::U32);
                     let tmp = self.fresh_tmp();
                     self.writeln(
                         indent,
@@ -3449,8 +3521,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     return (tmp, ret_ty);
                 }
                 if callee == "ct_eq" && args.len() == 2 {
-                    let (a0, _) = self.lower_expr(&args[0], indent);
-                    let (a1, _) = self.lower_expr(&args[1], indent);
+                    let (a0, a0_ty) = self.lower_expr(&args[0], indent);
+                    let (a1, a1_ty) = self.lower_expr(&args[1], indent);
+                    self.refuse_float_to_int(&a0_ty, &IrTy::U64);
+                    self.refuse_float_to_int(&a1_ty, &IrTy::U64);
                     let tmp = self.fresh_tmp();
                     self.writeln(
                         indent,
@@ -3691,7 +3765,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 else_body,
                 ..
             } => {
-                let (cval, _) = self.lower_expr(cond, indent);
+                let (cval, cty) = self.lower_expr(cond, indent);
+                self.refuse_float_cond("'if' condition", &cty);
                 let inferred_ty = self.infer_expr_ty(expr);
                 let res_ty = if !else_body.is_empty() {
                     expected_ty
@@ -3745,6 +3820,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 scrutinee, arms, ..
             } => {
                 let (sval, s_ty) = self.lower_expr(scrutinee, indent);
+                self.refuse_float_cond("'match' scrutinee", &s_ty);
                 let mut inferred_ty = IrTy::Unit;
                 for arm in arms {
                     let b_entry = arm
@@ -3910,7 +3986,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 if let Some(tmp) = &res_tmp
                                     && !matches!(aty, IrTy::Unit)
                                 {
-                                    let coerced = coerce_value(&aval, &aty, &res_ty, self.mod_ctx);
+                                    let coerced = self.coerce_val(&aval, &aty, &res_ty);
                                     self.writeln(indent + 1, &format!("{tmp} = {coerced};"));
                                 }
                                 self.writeln(indent + 1, "break;");
@@ -4024,6 +4100,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             }
             Expr::Unary { op, expr, .. } => {
                 let (val, ty) = self.lower_expr(expr, indent);
+                if matches!(op, UnOp::Not | UnOp::BitNot) {
+                    self.refuse_float_operand(op.as_str(), [&ty, &IrTy::Unit]);
+                }
                 match op {
                     UnOp::Not => {
                         let tmp = self.fresh_tmp();
@@ -4224,7 +4303,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     && let Some((cname, IrTy::Ref { inner, .. })) = self.lookup_var(vname)
                     && let IrTy::Array(elem_ty, len) = *inner
                 {
-                    let (ival, _) = self.lower_expr(index, indent);
+                    let (ival, ity) = self.lower_expr(index, indent);
+                    self.refuse_float_to_int(&ity, &IrTy::U64);
                     let idx_tmp = self.fresh_tmp();
                     self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
                     let trap = self.trap_stmt(SnFaultKind::Bounds, *span);
@@ -4242,7 +4322,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     return (out_tmp, (*elem_ty).clone());
                 }
                 let (tval, tty) = self.lower_expr(target, indent);
-                let (ival, _) = self.lower_expr(index, indent);
+                let (ival, ity) = self.lower_expr(index, indent);
+                self.refuse_float_to_int(&ity, &IrTy::U64);
                 if let IrTy::Array(elem_ty, len) = tty {
                     let idx_tmp = self.fresh_tmp();
                     self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
@@ -4291,7 +4372,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 span,
             } => {
                 let (bptr, bty) = self.lower_lvalue_ptr(base, indent);
-                let (ival, _) = self.lower_expr(index, indent);
+                let (ival, ity) = self.lower_expr(index, indent);
+                self.refuse_float_to_int(&ity, &IrTy::U64);
                 if let IrTy::Array(elem_ty, len) = bty {
                     let idx_tmp = self.fresh_tmp();
                     self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
