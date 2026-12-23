@@ -1,0 +1,367 @@
+//! Deterministic `SN-BUNDLE-V1` package bundler, `K-INV-12` scrubber, and verifier.
+
+use srx_sn::c11;
+use srx_sn::ir::TargetProfile;
+use srx_sn::pkg;
+use srx_sn::sha256::sha256_hex;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+const BUNDLE_MAGIC: &str = "SN-BUNDLE-V1";
+
+/// One deterministic file stored inside an `SN-BUNDLE-V1` archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleFile {
+    pub rel_path: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Verified package bundle ready for content-addressed storage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackedBundle {
+    pub name: String,
+    pub version: String,
+    pub manifest_sha256: String,
+    pub lock_sha256: String,
+    pub mcu_ready: bool,
+    pub module_count: u32,
+    pub bundle_sha256: String,
+    pub bundle_bytes: Vec<u8>,
+    pub files: Vec<BundleFile>,
+}
+
+/// Summary emitted after verifying and unpacking a bundle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BundleSummary {
+    pub name: String,
+    pub version: String,
+    pub manifest_sha256: String,
+    pub lock_sha256: String,
+    pub mcu_ready: bool,
+    pub module_count: u32,
+    pub file_count: u32,
+    pub bundle_sha256: String,
+}
+
+/// Fail-closed check rejecting absolute, empty, traversal, or control-character paths.
+pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
+    if rel.is_empty() {
+        return Err("Bundle path must not be empty.".to_owned());
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
+        return Err(format!("Unsafe bundle path rejected: '{rel}'."));
+    }
+    if rel.contains('\n') || rel.contains('\r') {
+        return Err(format!("Control character in bundle path: '{rel}'."));
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!(
+                "Path traversal or empty segment rejected: '{rel}'."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Serializes metadata and files into a canonical `SN-BUNDLE-V1` byte stream.
+pub fn encode_bundle(
+    name: &str,
+    version: &str,
+    manifest_sha256: &str,
+    lock_sha256: &str,
+    mcu_ready: bool,
+    module_count: u32,
+    mut files: Vec<BundleFile>,
+) -> Result<(Vec<u8>, String), String> {
+    files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    for f in &files {
+        validate_safe_rel_path(&f.rel_path)?;
+        let actual = sha256_hex(&f.bytes);
+        if actual != f.sha256 {
+            return Err(format!(
+                "File SHA-256 mismatch while encoding '{}': expected {}, got {actual}.",
+                f.rel_path, f.sha256
+            ));
+        }
+    }
+    let mut header = String::new();
+    let _ = writeln!(header, "{BUNDLE_MAGIC}");
+    let _ = writeln!(header, "name={name}");
+    let _ = writeln!(header, "version={version}");
+    let _ = writeln!(header, "manifest_sha256={manifest_sha256}");
+    let _ = writeln!(header, "lock_sha256={lock_sha256}");
+    let _ = writeln!(header, "mcu_ready={mcu_ready}");
+    let _ = writeln!(header, "module_count={module_count}");
+    let _ = writeln!(header, "file_count={}", files.len());
+    let _ = writeln!(header, "---");
+
+    let mut out = header.into_bytes();
+    for f in &files {
+        let mut rec = String::new();
+        let _ = writeln!(rec, "path={}", f.rel_path);
+        let _ = writeln!(rec, "len={}", f.bytes.len());
+        let _ = writeln!(rec, "sha256={}", f.sha256);
+        out.extend_from_slice(rec.as_bytes());
+        out.extend_from_slice(&f.bytes);
+        out.push(b'\n');
+    }
+    let digest = sha256_hex(&out);
+    Ok((out, digest))
+}
+
+/// Loads, lock-verifies, compiles, `K-INV-12`-scrubs, and bundles a `.sn` package.
+pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<PackedBundle, String> {
+    let loaded = pkg::load_package(manifest_path).map_err(|errs| {
+        errs.iter()
+            .map(|d| format!("[{}] {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let root_dir = &loaded.root_dir;
+    let lock_path = root_dir.join("sn.lock");
+    let lock_text = fs::read_to_string(&lock_path)
+        .map_err(|e| format!("Failed reading '{}': {e}", lock_path.display()))?;
+    pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+
+    // Ensure package compiles cleanly under the requested target profile.
+    let _checked = pkg::check_package_with_profile(manifest_path, profile).map_err(|errs| {
+        errs.iter()
+            .map(|d| format!("[{}] {}", d.code, d.message))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })?;
+    let mcu_ready = match profile {
+        TargetProfile::McuStaticVault => true,
+        TargetProfile::HostOsSlab => {
+            pkg::check_package_with_profile(manifest_path, TargetProfile::McuStaticVault).is_ok()
+        }
+    };
+
+    let manifest_bytes = fs::read(manifest_path)
+        .map_err(|e| format!("Failed reading '{}': {e}", manifest_path.display()))?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|e| format!("sn.toml is not valid UTF-8: {e}"))?;
+    c11::scrub_source_map_for_diagnostics(manifest_text)?;
+    c11::scrub_source_map_for_diagnostics(&lock_text)?;
+
+    let mut file_map: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    file_map.insert("sn.toml".to_owned(), manifest_bytes);
+    file_map.insert("sn.lock".to_owned(), lock_text.into_bytes());
+
+    let canonical_root = fs::canonicalize(root_dir).unwrap_or_else(|_| root_dir.clone());
+    let mut module_count = 0u32;
+    for m in &loaded.modules {
+        let canonical_file = fs::canonicalize(&m.file_path).unwrap_or_else(|_| m.file_path.clone());
+        let Ok(rel) = canonical_file.strip_prefix(&canonical_root) else {
+            continue; // External path dependency belongs in its own package bundle.
+        };
+        let rel_str = rel.display().to_string().replace('\\', "/");
+        validate_safe_rel_path(&rel_str)?;
+        c11::scrub_source_map_for_diagnostics(&m.raw_source)?;
+        file_map.insert(rel_str, m.raw_source.clone().into_bytes());
+        module_count = module_count.saturating_add(1);
+    }
+
+    let files: Vec<BundleFile> = file_map
+        .into_iter()
+        .map(|(rel_path, bytes)| {
+            let sha256 = sha256_hex(&bytes);
+            BundleFile {
+                rel_path,
+                sha256,
+                bytes,
+            }
+        })
+        .collect();
+
+    let manifest_sha256 = loaded.lock.manifest_sha256.clone();
+    let lock_sha256 = files
+        .iter()
+        .find(|f| f.rel_path == "sn.lock")
+        .map(|f| f.sha256.clone())
+        .unwrap_or_default();
+    let (bundle_bytes, bundle_sha256) = encode_bundle(
+        &loaded.manifest.name,
+        &loaded.manifest.version,
+        &manifest_sha256,
+        &lock_sha256,
+        mcu_ready,
+        module_count,
+        files.clone(),
+    )?;
+
+    Ok(PackedBundle {
+        name: loaded.manifest.name,
+        version: loaded.manifest.version,
+        manifest_sha256,
+        lock_sha256,
+        mcu_ready,
+        module_count,
+        bundle_sha256,
+        bundle_bytes,
+        files,
+    })
+}
+
+fn read_line_utf8<'a>(bytes: &'a [u8], pos: &mut usize) -> Result<&'a str, String> {
+    let rest = bytes
+        .get(*pos..)
+        .ok_or_else(|| "Unexpected EOF in bundle.".to_owned())?;
+    let rel_nl = rest
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or_else(|| "Missing newline in bundle header.".to_owned())?;
+    let line = std::str::from_utf8(&rest[..rel_nl])
+        .map_err(|e| format!("Invalid UTF-8 in bundle header: {e}"))?;
+    *pos += rel_nl + 1;
+    Ok(line)
+}
+
+/// Parses and verifies an `SN-BUNDLE-V1` byte stream against `expected_sha256` without writing to disk.
+pub fn parse_and_verify_bundle(
+    bytes: &[u8],
+    expected_sha256: &str,
+) -> Result<(BundleSummary, Vec<BundleFile>), String> {
+    let actual_sha256 = sha256_hex(bytes);
+    if actual_sha256 != expected_sha256 {
+        return Err(format!(
+            "Bundle SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}."
+        ));
+    }
+    let mut pos = 0usize;
+    let magic = read_line_utf8(bytes, &mut pos)?;
+    if magic != BUNDLE_MAGIC {
+        return Err(format!(
+            "Invalid bundle magic '{magic}', expected '{BUNDLE_MAGIC}'."
+        ));
+    }
+    let mut name = String::new();
+    let mut version = String::new();
+    let mut manifest_sha256 = String::new();
+    let mut lock_sha256 = String::new();
+    let mut mcu_ready = false;
+    let mut module_count = 0u32;
+    let mut file_count = 0u32;
+    loop {
+        let line = read_line_utf8(bytes, &mut pos)?;
+        if line == "---" {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("name=") {
+            name = v.to_owned();
+        } else if let Some(v) = line.strip_prefix("version=") {
+            version = v.to_owned();
+        } else if let Some(v) = line.strip_prefix("manifest_sha256=") {
+            manifest_sha256 = v.to_owned();
+        } else if let Some(v) = line.strip_prefix("lock_sha256=") {
+            lock_sha256 = v.to_owned();
+        } else if let Some(v) = line.strip_prefix("mcu_ready=") {
+            mcu_ready = v == "true";
+        } else if let Some(v) = line.strip_prefix("module_count=") {
+            module_count = v
+                .parse::<u32>()
+                .map_err(|e| format!("Bad module_count '{v}': {e}"))?;
+        } else if let Some(v) = line.strip_prefix("file_count=") {
+            file_count = v
+                .parse::<u32>()
+                .map_err(|e| format!("Bad file_count '{v}': {e}"))?;
+        } else {
+            return Err(format!("Unknown bundle header field '{line}'."));
+        }
+    }
+
+    let mut files = Vec::with_capacity(file_count as usize);
+    for _ in 0..file_count {
+        let path_line = read_line_utf8(bytes, &mut pos)?;
+        let rel_path = path_line
+            .strip_prefix("path=")
+            .ok_or_else(|| format!("Expected 'path=' in bundle, got '{path_line}'."))?
+            .to_owned();
+        validate_safe_rel_path(&rel_path)?;
+
+        let len_line = read_line_utf8(bytes, &mut pos)?;
+        let len_str = len_line
+            .strip_prefix("len=")
+            .ok_or_else(|| format!("Expected 'len=' in bundle, got '{len_line}'."))?;
+        let data_len = len_str
+            .parse::<usize>()
+            .map_err(|e| format!("Bad file len '{len_str}': {e}"))?;
+
+        let hash_line = read_line_utf8(bytes, &mut pos)?;
+        let expected_file_hash = hash_line
+            .strip_prefix("sha256=")
+            .ok_or_else(|| format!("Expected 'sha256=' in bundle, got '{hash_line}'."))?
+            .to_owned();
+
+        let end = pos
+            .checked_add(data_len)
+            .ok_or_else(|| "Bundle file length overflow.".to_owned())?;
+        let payload = bytes
+            .get(pos..end)
+            .ok_or_else(|| format!("Truncated bundle payload for '{rel_path}'."))?;
+        let actual_file_hash = sha256_hex(payload);
+        if actual_file_hash != expected_file_hash {
+            return Err(format!(
+                "File SHA-256 mismatch for '{rel_path}': expected {expected_file_hash}, got {actual_file_hash}."
+            ));
+        }
+        let text = std::str::from_utf8(payload)
+            .map_err(|e| format!("Non-UTF-8 file '{rel_path}' in bundle: {e}"))?;
+        c11::scrub_source_map_for_diagnostics(text)?;
+
+        pos = end;
+        if bytes.get(pos) != Some(&b'\n') {
+            return Err(format!("Missing record terminator after '{rel_path}'."));
+        }
+        pos += 1;
+        files.push(BundleFile {
+            rel_path,
+            sha256: expected_file_hash,
+            bytes: payload.to_vec(),
+        });
+    }
+    if pos != bytes.len() {
+        return Err(format!(
+            "Trailing garbage after bundle EOF ({} extra byte(s)).",
+            bytes.len().saturating_sub(pos)
+        ));
+    }
+    Ok((
+        BundleSummary {
+            name,
+            version,
+            manifest_sha256,
+            lock_sha256,
+            mcu_ready,
+            module_count,
+            file_count,
+            bundle_sha256: actual_sha256,
+        },
+        files,
+    ))
+}
+
+/// Verifies `bytes` against `expected_sha256` before unpacking files under `dest_dir`.
+pub fn verify_and_unpack_bundle(
+    bytes: &[u8],
+    expected_sha256: &str,
+    dest_dir: &Path,
+) -> Result<BundleSummary, String> {
+    let (summary, files) = parse_and_verify_bundle(bytes, expected_sha256)?;
+    fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Failed creating '{}': {e}", dest_dir.display()))?;
+    for f in files {
+        let target = dest_dir.join(&f.rel_path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+        }
+        fs::write(&target, &f.bytes)
+            .map_err(|e| format!("Failed writing '{}': {e}", target.display()))?;
+    }
+    Ok(summary)
+}

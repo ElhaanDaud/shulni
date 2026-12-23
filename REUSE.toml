@@ -12,7 +12,7 @@ path = [
   "AGENTS.md", "GEMINI.md", "README.md", "CONTRIBUTING.md", "GOVERNANCE.md", "MAINTAINERS.md",
   "SECURITY.md", "SUPPORT.md", "CONDUCT.md", "CHANGELOG.md", "DEFERRED.md",
   "LICENSE", "NOTICE", "DCO", "TRADEMARKS.md",
-  "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-bridge/**", "crates/sn-sys/**", "crates/sn-xtask/**", "crates/sn-verify/**",
+  "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-bridge/**", "crates/sn-reg/**", "crates/sn-sys/**", "crates/sn-xtask/**", "crates/sn-verify/**",
   "crates/sn-arcade/**", "crates/sn-arcade-sys/**", "crates/sn-site/**", "fuzz/**", "stdlib/**",
   "adr/**", "brand/**", "design/**", "dossiers/**", "features/**", "learn/**",
   "plan/**", "principles/**", "research/**", "scripts/**", "specs/**", "CHANGELOG.d/**"

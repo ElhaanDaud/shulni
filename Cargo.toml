@@ -6,6 +6,7 @@ members = [
     "crates/srx-sn",
     "crates/sn-lsp",
     "crates/sn-bridge",
+    "crates/sn-reg",
 ]
 exclude = [
     "crates/sn-site",

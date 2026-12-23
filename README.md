@@ -124,6 +124,7 @@ cargo xtask site check
 | [`srx-sn`](./crates/srx-sn) | Pure Rust `std` | `Apache-2.0` | Bootstrap compiler for Shulni (.sn), strict ISO C11 emitter, and edit-CAS harness. |
 | [`sn-lsp`](./crates/sn-lsp) | Pure Rust `std` | `Apache-2.0` | Zero-dependency pure-Rust Language Server Protocol (LSP) server for Shulni (.sn). |
 | [`sn-bridge`](./crates/sn-bridge) | Pure Rust `std` | `Apache-2.0` | Coarse-grained FoundationBridge codegen, ModuleSeam ABI checks, and host dispatch seams for Shulni. |
+| [`sn-reg`](./crates/sn-reg) | Pure Rust `std` | `Apache-2.0` | Zero-dependency pure-Rust SHA-256 content-addressed package registry for Shulni (.sn). |
 <!-- srx:sync:end:workspace_crates -->
 
 Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `crates/sn-site`, `crates/sn-verify`, `crates/sn-arcade`, and `crates/sn-arcade-sys`.
