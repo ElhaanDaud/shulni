@@ -148,6 +148,8 @@ struct FnHeader {
     ret_ty_raw: String,
     effects: Vec<String>,
     requires: Vec<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    requires_else: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1162,6 +1164,10 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
                 pos += "@crypto_leaf".len();
             } else if clean[pos..].starts_with("@allow_secret") {
                 pos += "@allow_secret".len();
+            } else if clean[pos..].starts_with("@no_trap") {
+                pos += "@no_trap".len();
+            } else if clean[pos..].starts_with("@trusted_extern") {
+                pos += "@trusted_extern".len();
             } else if starts_with_kw(&clean[pos..], "pub") {
                 is_pub = true;
                 pos += "pub".len();
@@ -1294,6 +1300,7 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
             let mut ret_ty_raw = "Unit".to_owned();
             let mut effects = Vec::new();
             let mut requires = Vec::new();
+            let mut requires_else = Vec::new();
 
             while header_end < bytes.len() && bytes[header_end].is_ascii_whitespace() {
                 header_end += 1;
@@ -1335,27 +1342,19 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
                 }
                 if starts_with_kw(&clean[header_end..], "requires") {
                     header_end += "requires".len();
-                    let c_start = header_end;
-                    while header_end < bytes.len()
-                        && bytes[header_end] != b'{'
-                        && !starts_with_kw(&clean[header_end..], "requires")
-                        && !starts_with_kw(&clean[header_end..], "ensures")
-                    {
-                        header_end += 1;
-                    }
-                    let expr = clean[c_start..header_end].trim();
+                    let (expr, next_pos) = scan_contract_clause(&clean, header_end);
+                    header_end = next_pos;
                     if !expr.is_empty() {
-                        requires.push(expr.to_owned());
+                        if has_top_level_kw(expr, "else") {
+                            requires_else.push(expr.to_owned());
+                        } else {
+                            requires.push(expr.to_owned());
+                        }
                     }
                 } else if starts_with_kw(&clean[header_end..], "ensures") {
                     header_end += "ensures".len();
-                    while header_end < bytes.len()
-                        && bytes[header_end] != b'{'
-                        && !starts_with_kw(&clean[header_end..], "requires")
-                        && !starts_with_kw(&clean[header_end..], "ensures")
-                    {
-                        header_end += 1;
-                    }
+                    let (_expr, next_pos) = scan_contract_clause(&clean, header_end);
+                    header_end = next_pos;
                 } else {
                     break;
                 }
@@ -1374,6 +1373,7 @@ fn parse_sn_file(raw: &str) -> ParsedFile {
                     ret_ty_raw,
                     effects,
                     requires,
+                    requires_else,
                 });
                 fn_idx += 1;
                 pos = end + 1;
@@ -1415,6 +1415,98 @@ fn parse_const_u64(raw: &str) -> Option<u64> {
     } else {
         None
     }
+}
+
+fn scan_contract_clause(src: &str, start: usize) -> (&str, usize) {
+    let bytes = src.as_bytes();
+    let mut i = start;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' if paren == 0 && bracket == 0 && brace == 0 => break,
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            _ if paren == 0
+                && bracket == 0
+                && brace == 0
+                && (starts_with_kw(&src[i..], "requires")
+                    || starts_with_kw(&src[i..], "ensures"))
+                && (i == start || !is_ident_char(bytes[i - 1])) =>
+            {
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (src[start..i].trim(), i)
+}
+
+fn has_top_level_kw(src: &str, kw: &str) -> bool {
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            _ if paren == 0
+                && bracket == 0
+                && brace == 0
+                && starts_with_kw(&src[i..], kw)
+                && (i == 0 || !is_ident_char(bytes[i - 1])) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
 }
 
 fn starts_with_kw(s: &str, kw: &str) -> bool {
@@ -2655,4 +2747,38 @@ fn json_escape(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_sn_file;
+
+    #[test]
+    fn parses_no_trap_trusted_extern_and_requires_else_separately() {
+        let src = "\
+@trusted_extern
+@no_trap
+extern fn ext_step(x: U64) -> U64 ! {}
+
+pub struct Pair {
+    a: U32,
+    b: U32,
+}
+
+@no_trap
+pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 }) requires x < 100 {
+    Pair { a: x, b: x }
+}
+";
+        let parsed = parse_sn_file(src);
+        assert_eq!(parsed.functions.len(), 1);
+        let f = &parsed.functions[0];
+        assert_eq!(f.name, "guarded_pair");
+        assert!(f.is_pub);
+        assert_eq!(f.requires, vec!["x < 100".to_owned()]);
+        assert_eq!(
+            f.requires_else,
+            vec!["x > 0 else (Pair { a: 0, b: 0 })".to_owned()]
+        );
+    }
 }

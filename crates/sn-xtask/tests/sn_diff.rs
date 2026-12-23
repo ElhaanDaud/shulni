@@ -436,3 +436,38 @@ pub enum Shape {
     );
     Ok(())
 }
+
+#[test]
+fn sn_diff_handles_no_trap_attribute_functions() -> Result<(), String> {
+    let tmp = TempDir::new("no-trap")?;
+    let base = tmp.path.join("nt_base.sn");
+    let cand_ok = tmp.path.join("nt_ok.sn");
+    let cand_bad = tmp.path.join("nt_bad.sn");
+    fs::write(
+        &base,
+        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    x + y\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_ok,
+        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    y + x\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_bad,
+        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    x - y\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let (ok, json) = run_sn_diff(&base, &cand_ok, "add_wrap", &["--samples", "500"])?;
+    assert!(ok, "expected equiv_sampled for @no_trap fn: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    let (ok, json) = run_sn_diff(&base, &cand_bad, "add_wrap", &["--samples", "500"])?;
+    assert!(!ok, "expected refuted for divergent @no_trap fn: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    Ok(())
+}
