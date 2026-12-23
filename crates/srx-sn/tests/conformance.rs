@@ -5277,14 +5277,20 @@ pub fn fact(n: U64) -> U64 ! {} {
     let patch_file = dir.join("patch.sn");
     fs::write(&patch_file, "pub fn b() -> U64 ! {} {\n    99\n}\n").map_err(|e| e.to_string())?;
     let manifest_path = dir.join("batch.json");
+    let escape_json_path = |p: &Path| {
+        p.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
     let manifest = format!(
         "[{{\"target_file\":\"{}\",\"handle\":\"{}\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"patch_file\":\"{}\"}}]",
-        target.display(),
+        escape_json_path(&target),
         sc.functions[1].handle,
         sc.functions[1].body_hash,
         sc.functions[1].sig_hash,
         sc.file_hash,
-        patch_file.display()
+        escape_json_path(&patch_file)
     );
     fs::write(&manifest_path, manifest).map_err(|e| e.to_string())?;
     let bp_out = Command::new(bin)
