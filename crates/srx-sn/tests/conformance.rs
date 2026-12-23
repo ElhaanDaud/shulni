@@ -6368,3 +6368,50 @@ fn cp4_run_g0_script_self_test() -> Result<(), String> {
     assert!(results_md.contains("0x22940573bdb2c518"));
     Ok(())
 }
+
+#[test]
+fn cp4_c11_const_div_rem_shift_fast_path_and_traps() -> Result<(), String> {
+    let src = "\
+pub fn fast_ops(i: U32, v: U64) -> U64 ! {} {
+    let r = i % 3
+    let q = i / 5
+    let s = (v >> 17) | (v << 13)
+    s + r + q
+}
+pub fn dyn_ops(a: U64, b: U64, sh: U64) -> U64 ! {} {
+    let r = a % b
+    let q = a / b
+    let s = (a >> sh) | (a << sh)
+    s + r + q
+}
+pub fn trap_const(a: U64) -> U64 ! {} {
+    let r = a % 0
+    let s = a >> 64
+    r + s
+}
+";
+    let module = check_source("fast_ops.sn", src).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "fast_ops").map_err(|e| format!("{e:?}"))?;
+    let c = &artifacts.c_source;
+    assert!(c.contains("% 3u"), "expected narrow U32 % 3u fast path");
+    assert!(c.contains("/ 5u"), "expected narrow U32 / 5u fast path");
+    assert!(c.contains(">> 17u"), "expected direct >> 17u fast path");
+    assert!(c.contains("<< 13u"), "expected direct << 13u fast path");
+    assert!(
+        c.contains("= sn_rem_u64("),
+        "expected sn_rem_u64 trap for dynamic/zero RHS"
+    );
+    assert!(
+        c.contains("= sn_div_u64("),
+        "expected sn_div_u64 trap for dynamic RHS"
+    );
+    assert!(
+        c.contains("= sn_shr_u64("),
+        "expected sn_shr_u64 trap for dynamic/>=64 RHS"
+    );
+    assert!(
+        c.contains("= sn_shl_u64("),
+        "expected sn_shl_u64 trap for dynamic RHS"
+    );
+    Ok(())
+}

@@ -2577,6 +2577,29 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         };
                         self.writeln(indent, &format!("int64_t {tmp} = {expr_c};"));
                         (tmp, IrTy::I64)
+                    } else if let (BinOp::Div | BinOp::Rem, Expr::Int(k, _)) = (op, rhs.as_ref())
+                        && *k > 0
+                    {
+                        let sym = op.as_str();
+                        let tmp = self.fresh_tmp();
+                        if matches!(lty, IrTy::U8 | IrTy::U16 | IrTy::U32)
+                            && *k <= u64::from(u32::MAX)
+                        {
+                            self.writeln(
+                                indent,
+                                &format!(
+                                    "uint64_t {tmp} = (uint64_t)((uint32_t)({lval}) {sym} {k}u);"
+                                ),
+                            );
+                        } else {
+                            self.writeln(
+                                indent,
+                                &format!(
+                                    "uint64_t {tmp} = (uint64_t)((uint64_t)({lval}) {sym} {k}ull);"
+                                ),
+                            );
+                        }
+                        (tmp, IrTy::U64)
                     } else {
                         let helper = match op {
                             BinOp::Add => "sn_wrap_add_u64",
@@ -2612,18 +2635,28 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 BinOp::Shl | BinOp::Shr => {
                     let (lval, _) = self.lower_expr(lhs, indent);
                     let (rval, _) = self.lower_expr(rhs, indent);
-                    let helper = if matches!(op, BinOp::Shl) {
-                        "sn_shl_u64"
-                    } else {
-                        "sn_shr_u64"
-                    };
                     let tmp = self.fresh_tmp();
-                    self.writeln(
-                        indent,
-                        &format!(
-                            "uint64_t {tmp} = {helper}((uint64_t)({lval}), (uint64_t)({rval}));"
-                        ),
-                    );
+                    if let Expr::Int(k, _) = rhs.as_ref()
+                        && *k < 64
+                    {
+                        let sym = op.as_str();
+                        self.writeln(
+                            indent,
+                            &format!("uint64_t {tmp} = (uint64_t)((uint64_t)({lval}) {sym} {k}u);"),
+                        );
+                    } else {
+                        let helper = if matches!(op, BinOp::Shl) {
+                            "sn_shl_u64"
+                        } else {
+                            "sn_shr_u64"
+                        };
+                        self.writeln(
+                            indent,
+                            &format!(
+                                "uint64_t {tmp} = {helper}((uint64_t)({lval}), (uint64_t)({rval}));"
+                            ),
+                        );
+                    }
                     (tmp, IrTy::U64)
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {

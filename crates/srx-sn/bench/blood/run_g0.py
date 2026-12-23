@@ -29,12 +29,15 @@ def parse_blood_parity_line(line: str) -> dict[str, object] | None:
     pattern = (
         r"blood_parity ok checksum=(0x[0-9a-fA-F]+) rounds=(\d+) iters=(\d+) "
         r"c11_p50=(\d+)ns c11_p95=(\d+)ns c11_p99=(\d+)ns "
-        r"sn_p50=(\d+)ns sn_p95=(\d+)ns sn_p99=(\d+)ns overhead_pct=([+-]?\d+(?:\.\d+)?)"
+        r"switch_p50=(\d+)ns switch_p95=(\d+)ns switch_p99=(\d+)ns "
+        r"sn_p50=(\d+)ns sn_p95=(\d+)ns sn_p99=(\d+)ns "
+        r"overhead_pct=([+-]?\d+(?:\.\d+)?) overhead_vs_switch_pct=([+-]?\d+(?:\.\d+)?)"
     )
     match = re.search(pattern, line)
     if match is None:
         return None
-    overhead_pct = float(match.group(10))
+    overhead_pct = float(match.group(13))
+    overhead_vs_switch_pct = float(match.group(14))
     return {
         "status": "ok",
         "checksum": match.group(1),
@@ -43,11 +46,16 @@ def parse_blood_parity_line(line: str) -> dict[str, object] | None:
         "c11_p50_ns": int(match.group(4)),
         "c11_p95_ns": int(match.group(5)),
         "c11_p99_ns": int(match.group(6)),
-        "sn_p50_ns": int(match.group(7)),
-        "sn_p95_ns": int(match.group(8)),
-        "sn_p99_ns": int(match.group(9)),
+        "switch_p50_ns": int(match.group(7)),
+        "switch_p95_ns": int(match.group(8)),
+        "switch_p99_ns": int(match.group(9)),
+        "sn_p50_ns": int(match.group(10)),
+        "sn_p95_ns": int(match.group(11)),
+        "sn_p99_ns": int(match.group(12)),
         "overhead_pct": overhead_pct,
+        "overhead_vs_switch_pct": overhead_vs_switch_pct,
         "within_10pct": overhead_pct <= 10.0,
+        "within_10pct_vs_switch": overhead_vs_switch_pct <= 10.0,
     }
 
 
@@ -94,10 +102,19 @@ def run_self_test() -> int:
     sample = (
         "blood_parity ok checksum=0x1234567890abcdef rounds=100000 iters=10000 "
         "c11_p50=120000ns c11_p95=125000ns c11_p99=130000ns "
-        "sn_p50=123000ns sn_p95=129000ns sn_p99=134000ns overhead_pct=2.50"
+        "switch_p50=210000ns switch_p95=220000ns switch_p99=230000ns "
+        "sn_p50=123000ns sn_p95=129000ns sn_p99=134000ns "
+        "overhead_pct=2.50 overhead_vs_switch_pct=-41.43"
     )
     parsed = parse_blood_parity_line(sample)
-    if parsed is None or parsed["overhead_pct"] != 2.5 or parsed["rounds"] != 100000 or not parsed["within_10pct"]:
+    if (
+        parsed is None
+        or parsed["overhead_pct"] != 2.5
+        or parsed["rounds"] != 100000
+        or parsed["switch_p50_ns"] != 210000
+        or not parsed["within_10pct"]
+        or not parsed["within_10pct_vs_switch"]
+    ):
         print(f"self-test failed: parse mismatch {parsed}", file=sys.stderr)
         return 1
     p99 = percentile_ns([i * 1_000_000 for i in range(1, 101)], 99)

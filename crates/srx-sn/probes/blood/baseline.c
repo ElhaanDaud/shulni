@@ -38,6 +38,26 @@ uint64_t srx_blood_baseline_run(uint32_t rounds, uint64_t seed) {
     return acc;
 }
 
+uint64_t srx_blood_switch_run(uint32_t rounds, uint64_t seed) {
+    uint64_t acc = seed;
+    uint32_t i = 0u;
+    for (i = 0u; i < rounds; ++i) {
+        uint64_t step = (uint64_t)i + 1u;
+        switch (i % 3u) {
+        case 0u:
+            acc = srx_blood_mix_add(acc, step);
+            break;
+        case 1u:
+            acc = srx_blood_mix_rot(acc, step);
+            break;
+        default:
+            acc = srx_blood_mix_fold(acc, step);
+            break;
+        }
+    }
+    return acc;
+}
+
 #ifdef SRX_BLOOD_BENCH
 #include <stdio.h>
 #include <stdlib.h>

@@ -15,6 +15,7 @@
 #include <time.h>
 
 extern uint64_t srx_blood_baseline_run(uint32_t rounds, uint64_t seed);
+extern uint64_t srx_blood_switch_run(uint32_t rounds, uint64_t seed);
 
 #ifndef SRX_BENCH_ITERS
 #define SRX_BENCH_ITERS 10000u
@@ -64,20 +65,24 @@ int main(void) {
     const uint64_t seed = 0x243f6a8885a308d3ull;
     const uint32_t rounds = (uint32_t)SRX_BENCH_ROUNDS;
     uint64_t *c11_ns = NULL;
+    uint64_t *sw_ns = NULL;
     uint64_t *sn_ns = NULL;
     uint64_t expected = 0u;
+    uint64_t switch_val = 0u;
     uint64_t actual = 0u;
     uint32_t i = 0u;
 
     g_ticks = 0u;
     g_emitted = 0u;
     expected = srx_blood_baseline_run(rounds, seed);
+    switch_val = srx_blood_switch_run(rounds, seed);
     actual = sn_dispatch_batch(rounds, seed);
 
-    if (actual != expected || g_ticks < 1u || g_emitted != expected) {
+    if (actual != expected || switch_val != expected || g_ticks < 1u || g_emitted != expected) {
         fprintf(stderr,
-                "blood parity mismatch: expected=0x%016llx actual=0x%016llx emitted=0x%016llx ticks=%llu\n",
+                "blood parity mismatch: expected=0x%016llx switch=0x%016llx actual=0x%016llx emitted=0x%016llx ticks=%llu\n",
                 (unsigned long long)expected,
+                (unsigned long long)switch_val,
                 (unsigned long long)actual,
                 (unsigned long long)g_emitted,
                 (unsigned long long)g_ticks);
@@ -85,9 +90,11 @@ int main(void) {
     }
 
     c11_ns = (uint64_t *)malloc((size_t)SRX_BENCH_ITERS * sizeof(uint64_t));
+    sw_ns = (uint64_t *)malloc((size_t)SRX_BENCH_ITERS * sizeof(uint64_t));
     sn_ns = (uint64_t *)malloc((size_t)SRX_BENCH_ITERS * sizeof(uint64_t));
-    if (c11_ns == NULL || sn_ns == NULL) {
+    if (c11_ns == NULL || sw_ns == NULL || sn_ns == NULL) {
         free(c11_ns);
+        free(sw_ns);
         free(sn_ns);
         fprintf(stderr, "bench allocation failed\n");
         return 2;
@@ -95,6 +102,7 @@ int main(void) {
 
     for (i = 0u; i < 8u; ++i) {
         g_sink ^= srx_blood_baseline_run(rounds, seed);
+        g_sink ^= srx_blood_switch_run(rounds, seed);
         g_sink ^= sn_dispatch_batch(rounds, seed);
     }
 
@@ -108,6 +116,14 @@ int main(void) {
 
     for (i = 0u; i < (uint32_t)SRX_BENCH_ITERS; ++i) {
         uint64_t t0 = now_ns();
+        uint64_t r = srx_blood_switch_run(rounds, seed);
+        uint64_t t1 = now_ns();
+        g_sink ^= r;
+        sw_ns[i] = (t1 >= t0) ? (t1 - t0) : 0u;
+    }
+
+    for (i = 0u; i < (uint32_t)SRX_BENCH_ITERS; ++i) {
+        uint64_t t0 = now_ns();
         uint64_t r = sn_dispatch_batch(rounds, seed);
         uint64_t t1 = now_ns();
         g_sink ^= r;
@@ -115,31 +131,44 @@ int main(void) {
     }
 
     qsort(c11_ns, (size_t)SRX_BENCH_ITERS, sizeof(uint64_t), cmp_u64);
+    qsort(sw_ns, (size_t)SRX_BENCH_ITERS, sizeof(uint64_t), cmp_u64);
     qsort(sn_ns, (size_t)SRX_BENCH_ITERS, sizeof(uint64_t), cmp_u64);
 
     {
         uint64_t c_p50 = c11_ns[((size_t)SRX_BENCH_ITERS * 50u) / 100u];
         uint64_t c_p95 = c11_ns[((size_t)SRX_BENCH_ITERS * 95u) / 100u];
         uint64_t c_p99 = c11_ns[((size_t)SRX_BENCH_ITERS * 99u) / 100u];
+        uint64_t w_p50 = sw_ns[((size_t)SRX_BENCH_ITERS * 50u) / 100u];
+        uint64_t w_p95 = sw_ns[((size_t)SRX_BENCH_ITERS * 95u) / 100u];
+        uint64_t w_p99 = sw_ns[((size_t)SRX_BENCH_ITERS * 99u) / 100u];
         uint64_t s_p50 = sn_ns[((size_t)SRX_BENCH_ITERS * 50u) / 100u];
         uint64_t s_p95 = sn_ns[((size_t)SRX_BENCH_ITERS * 95u) / 100u];
         uint64_t s_p99 = sn_ns[((size_t)SRX_BENCH_ITERS * 99u) / 100u];
         double overhead_pct = (c_p50 > 0u)
                                   ? (((double)s_p50 - (double)c_p50) * 100.0) / (double)c_p50
                                   : 0.0;
+        double overhead_vs_switch_pct = (w_p50 > 0u)
+                                            ? (((double)s_p50 - (double)w_p50) * 100.0) / (double)w_p50
+                                            : 0.0;
         printf("blood_parity ok checksum=0x%016llx rounds=%u iters=%u "
                "c11_p50=%lluns c11_p95=%lluns c11_p99=%lluns "
-               "sn_p50=%lluns sn_p95=%lluns sn_p99=%lluns overhead_pct=%.2f\n",
+               "switch_p50=%lluns switch_p95=%lluns switch_p99=%lluns "
+               "sn_p50=%lluns sn_p95=%lluns sn_p99=%lluns "
+               "overhead_pct=%.2f overhead_vs_switch_pct=%.2f\n",
                (unsigned long long)expected,
                (unsigned)rounds,
                (unsigned)SRX_BENCH_ITERS,
                (unsigned long long)c_p50,
                (unsigned long long)c_p95,
                (unsigned long long)c_p99,
+               (unsigned long long)w_p50,
+               (unsigned long long)w_p95,
+               (unsigned long long)w_p99,
                (unsigned long long)s_p50,
                (unsigned long long)s_p95,
                (unsigned long long)s_p99,
-               overhead_pct);
+               overhead_pct,
+               overhead_vs_switch_pct);
     }
 
 #if defined(SRX_ENABLE_ARM64_CYCLES) && defined(__aarch64__) && !defined(__STRICT_ANSI__)
@@ -147,6 +176,7 @@ int main(void) {
 #endif
 
     free(c11_ns);
+    free(sw_ns);
     free(sn_ns);
     return 0;
 }
