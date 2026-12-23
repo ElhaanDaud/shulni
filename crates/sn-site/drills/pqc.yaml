@@ -1,0 +1,78 @@
+slug: "pqc"
+title: "FIPS 202 & X-Wing Hybrid PQC"
+eyebrow: "POST-QUANTUM CRYPTO"
+subtitle: "Practice no_std SHA3/SHAKE256, ML-KEM + X25519 X-Wing hybrid combiners, constant-time decapsulation, and downgrade blocks."
+gate_ref: "PQC-01 / FIPS 202 / X-Wing"
+rounds:
+  - prompt: "What primitives compose the Shulni X-Wing hybrid key encapsulation mechanism?"
+    code: "xwing_encap(pk) -> (ct, ss) ! {}"
+    choices:
+      - label: "ML-KEM-768 combined with X25519 via SHA3-256 domain separation"
+        correct: true
+        feedback: "X-Wing remains secure as long as either ML-KEM-768 or X25519 holds."
+      - label: "RSA-1024 and MD5"
+        correct: false
+        feedback: "Both RSA-1024 and MD5 are cryptographically broken."
+      - label: "Raw X25519 without post-quantum protection"
+        correct: false
+        feedback: "Classical-only exchange leaves transcripts exposed to harvest-now-decrypt-later attacks."
+  - prompt: "A peer attempts to drop ML-KEM and negotiate a classical-only handshake. What happens?"
+    code: "if !handshake.has_mlkem() { return Err(DowngradeRejected) }"
+    choices:
+      - label: "Fail closed and reject the downgrade"
+        correct: true
+        feedback: "Strict hybrid policy blocks silent fallback to classical-only cryptography."
+      - label: "Silently accept X25519 alone"
+        correct: false
+        feedback: "Silent downgrade defeats post-quantum confidentiality."
+      - label: "Log a warning and send plaintext"
+        correct: false
+        feedback: "Plaintext fallback is unacceptable for protected channels."
+  - prompt: "Why must ML-KEM decapsulation run without secret-dependent branches?"
+    code: "ct_select(implicit_reject, shared_secret, valid_mask)"
+    choices:
+      - label: "To prevent timing side-channel leaks of secret keys or failure flags"
+        correct: true
+        feedback: "Constant-time FO transform and ct_select mask invalid ciphertext timing."
+      - label: "To allow dynamic heap growth"
+        correct: false
+        feedback: "Constant-time code avoids both heap allocations and secret-dependent branches."
+      - label: "To simplify printf debugging"
+        correct: false
+        feedback: "Secret values must never be printed or logged."
+  - prompt: "Which environment constraint applies to Shulni's FIPS 202 SHA3/SHAKE256 module?"
+    code: "#![no_std]"
+    choices:
+      - label: "Runs in no_std with zero heap allocation"
+        correct: true
+        feedback: "Stack-bounded no_std Keccak-f[1600] works identically on host and RP2350."
+      - label: "Requires a running Node.js runtime"
+        correct: false
+        feedback: "Shulni excludes Node.js and external script runtimes."
+      - label: "Calls OpenSSL over subprocess exec"
+        correct: false
+        feedback: "Zero external crypto libraries are spawned or linked."
+  - prompt: "Why does the X-Wing combiner include a fixed domain-separation label?"
+    code: "SHA3_256(ss_m || ss_x || ct_x || pk_x || XWING_LABEL)"
+    choices:
+      - label: "To prevent cross-protocol key confusion and bind public transcript inputs"
+        correct: true
+        feedback: "Domain separation ensures outputs cannot collide across distinct protocols."
+      - label: "To reduce key size to 64 bits"
+        correct: false
+        feedback: "Full 256-bit security strength is preserved."
+      - label: "To enable lossy compression of ciphertexts"
+        correct: false
+        feedback: "Ciphertexts stay exact and uncorrupted."
+  - prompt: "What happens when an ephemeral decapsulation key leaves scope?"
+    code: "impl Drop for PqcSecretKey { fn drop(&mut self) { zeroize(self) } }"
+    choices:
+      - label: "Key material is zeroized before memory returns to the arena"
+        correct: true
+        feedback: "Volatile zeroize-on-drop limits residual secret exposure in SRAM."
+      - label: "Left uninitialized in a global cache"
+        correct: false
+        feedback: "Caching secret keys globally widens compromise blast radius."
+      - label: "Serialized into build-manifest.json"
+        correct: false
+        feedback: "Secrets must never enter public manifests or logs."

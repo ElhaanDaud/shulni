@@ -1,0 +1,78 @@
+slug: "ffi"
+title: "Strict ISO C11 & ABI Seam"
+eyebrow: "TRACK B EMIT"
+subtitle: "Practice -std=c11 -pedantic-errors -Werror output rules, UB elimination, -ffp-contract=off parity, and golden header checks."
+gate_ref: "G3 / G12 / Strict C11"
+rounds:
+  - prompt: "Which compiler flags enforce strict ISO C11 conformance on emitted Shulni output?"
+    code: "cc ??? -ffp-contract=off out/unit.c"
+    choices:
+      - label: "-std=c11 -pedantic-errors -Werror"
+        correct: true
+        feedback: "Every emitted Track B C11 unit compiles cleanly with zero GNU extensions or warnings."
+      - label: "-std=gnu89 -w"
+        correct: false
+        feedback: "GNU extensions and suppressed warnings hide portability defects."
+      - label: "-fpermissive -O0"
+        correct: false
+        feedback: "Permissive flags weaken strict ISO C11 validation."
+  - prompt: "How does Shulni prevent signed integer overflow undefined behavior in emitted C11?"
+    code: "let sum: I32 = a.wrapping_add(b)"
+    choices:
+      - label: "Emit unsigned two's-complement arithmetic or explicit checked guards"
+        correct: true
+        feedback: "Well-defined unsigned wrapping or checked bounds eliminate signed overflow UB."
+      - label: "Assume the CPU wraps silently without checks"
+        correct: false
+        feedback: "C11 compilers optimize away logic that relies on signed overflow UB."
+      - label: "Disable all integer operations"
+        correct: false
+        feedback: "Shulni keeps deterministic integer arithmetic across all targets."
+  - prompt: "Why does the C11 parity harness pass -ffp-contract=off?"
+    code: "cc -std=c11 -pedantic-errors -Werror -ffp-contract=off"
+    choices:
+      - label: "To stop fused multiply-add contraction from drifting float results across CPUs"
+        correct: true
+        feedback: "Disabling implicit FMA keeps IEEE-754 parity byte-identical across platforms."
+      - label: "To speed up dynamic linking"
+        correct: false
+        feedback: "FP contraction controls instruction rounding, not linker speed."
+      - label: "To enable inline assembly"
+        correct: false
+        feedback: "Inline assembly is excluded from portable emitted C11."
+  - prompt: "How does CI confirm generated C11 headers match checked-in ABI contracts?"
+    code: "diff -u wave/abi/unit.h out/abi/unit.h"
+    choices:
+      - label: "Byte-diff generated headers against golden ABI files"
+        correct: true
+        feedback: "Exact header parity prevents silent struct layout or signature drift."
+      - label: "Skip header generation during CI"
+        correct: false
+        feedback: "Skipping header checks hides breaking ABI changes."
+      - label: "Cast every pointer through void*"
+        correct: false
+        feedback: "Opaque void* erases type safety across the ABI seam."
+  - prompt: "Which non-local jump facility is strictly banned in Shulni C11 output?"
+    code: "#include <setjmp.h>"
+    choices:
+      - label: "setjmp / longjmp"
+        correct: true
+        feedback: "Non-local jumps bypass lexical arena cleanup and effect row tracking."
+      - label: "Static const lookup tables"
+        correct: false
+        feedback: "Immutable tables are safe and encouraged on no-MMU targets."
+      - label: "Explicit error return codes"
+        correct: false
+        feedback: "Explicit error values are the standard fail-closed pattern."
+  - prompt: "How must Track A Sharbh runtime crates relate to Track B C11 artifacts?"
+    code: "Track A (pure Rust)  ||  Track B (srx-sn -> ISO C11)"
+    choices:
+      - label: "Zero build or runtime dependency from Track A on Track B"
+        correct: true
+        feedback: "ADR-0009 isolates Track A pure Rust strictly from Track B C11 emission."
+      - label: "Link emitted C11 directly into core srx crates"
+        correct: false
+        feedback: "Linking C11 into Track A violates the pure-Rust core rule."
+      - label: "Replace Rust with C11 across all crates"
+        correct: false
+        feedback: "Sharbh core remains pure Rust under Edition 2024."

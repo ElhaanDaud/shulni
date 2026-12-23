@@ -31,7 +31,14 @@ pub struct Drill {
 pub fn load_drills(repo_root: &Path) -> Result<Vec<Drill>, SiteError> {
     let dir = repo_root.join("crates/sn-site/drills");
     let mut drills = Vec::new();
-    for name in ["effects.yaml", "arena.yaml", "secrets.yaml", "cas.yaml"] {
+    for name in [
+        "effects.yaml",
+        "arena.yaml",
+        "secrets.yaml",
+        "cas.yaml",
+        "ffi.yaml",
+        "pqc.yaml",
+    ] {
         let path = dir.join(name);
         let raw = fs::read_to_string(&path).map_err(|e| {
             SiteError::InvalidManifest(format!("Failed reading drill '{}': {e}", path.display()))

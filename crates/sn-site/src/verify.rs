@@ -18,6 +18,8 @@ const ARCADE_ROUTES: &[(&str, &str, &str)] = &[
     ("learn/arena/index.html", "/learn/arena/*", "2"),
     ("learn/secrets/index.html", "/learn/secrets/*", "3"),
     ("learn/cas/index.html", "/learn/cas/*", "4"),
+    ("learn/ffi/index.html", "/learn/ffi/*", "5"),
+    ("learn/pqc/index.html", "/learn/pqc/*", "6"),
 ];
 const ARCADE_BOOT_REL: &str = "assets/arcade/boot.js";
 const ARCADE_WASM_REL: &str = "assets/arcade/sn_arcade.wasm";

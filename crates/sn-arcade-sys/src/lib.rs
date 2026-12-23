@@ -112,13 +112,23 @@ pub extern "C" fn arcade_input_ptr() -> *mut u8 {
 mod tests {
     use super::*;
     use sn_arcade::protocol::{
-        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_SECRETS, RC_INVALID_GAME,
+        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_FFI, GAME_ID_PQC, GAME_ID_SECRETS,
+        RC_INVALID_GAME,
     };
 
     #[test]
-    fn abi_rejects_invalid_game_and_initializes_all_four_games() {
+    fn abi_rejects_invalid_game_and_initializes_all_six_games() {
+        assert_eq!(arcade_init(0, 20_000, 640, 480, 0), RC_INVALID_GAME);
+        assert_eq!(arcade_init(7, 20_000, 640, 480, 0), RC_INVALID_GAME);
         assert_eq!(arcade_init(99, 20_000, 640, 480, 0), RC_INVALID_GAME);
-        for game_id in [GAME_ID_EFFECTS, GAME_ID_ARENA, GAME_ID_SECRETS, GAME_ID_CAS] {
+        for game_id in [
+            GAME_ID_EFFECTS,
+            GAME_ID_ARENA,
+            GAME_ID_SECRETS,
+            GAME_ID_CAS,
+            GAME_ID_FFI,
+            GAME_ID_PQC,
+        ] {
             assert_eq!(arcade_init(game_id, 20_000, 640, 480, 0), RC_OK);
             assert_eq!(arcade_resize(960, 540), RC_OK);
             assert_eq!(arcade_tick(16_667), RC_OK);

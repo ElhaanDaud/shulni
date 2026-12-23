@@ -171,8 +171,8 @@ mod tests {
     use crate::effects::{Action, PayloadKind, SnPreset, score_grade, score_grade_for};
     use crate::math::{SplitMix64, delta_e_ok, format_utc_day, simulate_deutan};
     use crate::protocol::{
-        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_SECRETS, IN_DENY, IN_XRAY,
-        OPT_REDUCED_MOTION,
+        GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_FFI, GAME_ID_PQC, GAME_ID_SECRETS,
+        IN_DENY, IN_XRAY, OPT_REDUCED_MOTION,
     };
     use crate::shaders::GLSL_MAX_BYTES;
 
@@ -327,6 +327,20 @@ mod tests {
                 "CAS:LEASE",
                 "https://shulni.sharbh.dev/learn/cas/",
                 "S+ SIDECAR KEEPER",
+            ),
+            (
+                GAME_ID_FFI,
+                GameKind::Ffi,
+                "C11:STRICT",
+                "https://shulni.sharbh.dev/learn/ffi/",
+                "S+ C11 ARCHITECT",
+            ),
+            (
+                GAME_ID_PQC,
+                GameKind::Pqc,
+                "PQC:XWING",
+                "https://shulni.sharbh.dev/learn/pqc/",
+                "S+ QUANTUM WARDEN",
             ),
         ];
         for (id, kind, tag, url, top_grade) in cases {

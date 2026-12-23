@@ -1,12 +1,12 @@
-//! Shulni 4-title 3-lane, 4-wave procedural 3D WebGL2 arcade engine.
+//! Shulni 6-title 3-lane, 4-wave procedural 3D WebGL2 arcade engine.
 
 use crate::math::{Mat4, SplitMix64, Vec3, format_utc_day};
 use crate::protocol::{
-    AudioCue, CmdOp, GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_SECRETS, HDR_FLAG_FOCUS,
-    HDR_FLAG_GAME_OVER, HDR_FLAG_PRESET_ACTIVE, HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VEIL_ACTIVE,
-    HDR_FLAG_VICTORY, HDR_FLAG_XRAY, IN_ALLOW, IN_CAP, IN_DENY, IN_DISMISS, IN_FOCUS, IN_LEFT,
-    IN_RIGHT, IN_XRAY, InputState, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION,
-    OPT_RESTART, push_f32,
+    AudioCue, CmdOp, GAME_ID_ARENA, GAME_ID_CAS, GAME_ID_EFFECTS, GAME_ID_FFI, GAME_ID_PQC,
+    GAME_ID_SECRETS, HDR_FLAG_FOCUS, HDR_FLAG_GAME_OVER, HDR_FLAG_PRESET_ACTIVE,
+    HDR_FLAG_REDUCED_MOTION, HDR_FLAG_VEIL_ACTIVE, HDR_FLAG_VICTORY, HDR_FLAG_XRAY, IN_ALLOW,
+    IN_CAP, IN_DENY, IN_DISMISS, IN_FOCUS, IN_LEFT, IN_RIGHT, IN_XRAY, InputState, MeshId,
+    OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, push_f32,
 };
 
 /// Selectable Shulni arcade title sharing the WebGL2 engine.
@@ -16,6 +16,8 @@ pub enum GameKind {
     Arena,
     Secrets,
     Cas,
+    Ffi,
+    Pqc,
 }
 
 /// Declarative per-title metadata, copy, and palette table.
@@ -241,6 +243,102 @@ pub const SPEC_CAS: TitleSpec = TitleSpec {
     gate_pulse_hz: 2.2,
 };
 
+pub const SPEC_FFI: TitleSpec = TitleSpec {
+    id: GAME_ID_FFI,
+    tag: "C11:STRICT",
+    url: "https://shulni.sharbh.dev/learn/ffi/",
+    default_rule: "emit.c11(ir) ! {} => pedantic && zero_ub",
+    start_caption: "Wave 1: Focus active. Press F/1 to BLOCK signed overflow UB.",
+    captions: [
+        "EMIT: strict -std=c11 -pedantic-errors -Werror unit clean.",
+        "DENY: signed integer overflow UB rejected before emit.",
+        "DENY: implicit pointer-cast truncation blocked by ABI gate.",
+        "CAP: unchecked C FFI leaf isolated behind explicit unsafe seam.",
+        "ALLOW: -ffp-contract=off preserves deterministic float parity.",
+        "DENY: setjmp/longjmp non-local jump forbidden in Track B.",
+    ],
+    presets: [
+        "c11.strict() ! {} => flags(-pedantic-errors)",
+        "c11.no_ub() ! {} => deny(signed_overflow)",
+        "c11.abi() ! {} => diff(generated_h, golden_h)",
+    ],
+    grades: [
+        "S+ C11 ARCHITECT",
+        "S STRICT WARDEN",
+        "A ABI KEEPER",
+        "B CONFORMANT",
+        "C DRIFTING",
+        "D UNDEFINED",
+    ],
+    penalty_caption: "Penalty: blocked valid strict ISO C11 unit (-100).",
+    wrong_caption: "Wrong action! Check silhouette and C11 rule.",
+    wave2_caption: "Wave 2: Mixed ISO C11 and ABI parity triage active.",
+    veil_caption: "Wave 3: ABI header drift veil! Press X or Dismiss Veil.",
+    veil_clear_caption: "Golden C11 ABI header parity verified.",
+    wave4_caption: "Wave 4: Choose a strict ISO C11 preset to seal emit.",
+    mutate_caption: "UB alert: emit mutated with implicit FMA contraction!",
+    win_caption: "C11 emit sealed! Copy your daily C11 Rank Summary.",
+    lose_caption: "Undefined behavior leaked. Press Ignite C11 Gate to retry.",
+    breach_caption: "UB leak! Unchecked C11 op bypassed pedantic gate.",
+    bg_rgb: [0.06, 0.05, 0.04],
+    bg_focus_rgb: [0.10, 0.08, 0.06],
+    arch_rgba: [0.18, 0.13, 0.09, 1.0],
+    shield_rgba: [0.96, 0.62, 0.04, 1.0],
+    speed_mul: 1.14,
+    drift_amp: 0.18,
+    burst_chance: 3,
+    rewind_on_hit: false,
+    gate_pulse_hz: 2.5,
+};
+
+pub const SPEC_PQC: TitleSpec = TitleSpec {
+    id: GAME_ID_PQC,
+    tag: "PQC:XWING",
+    url: "https://shulni.sharbh.dev/learn/pqc/",
+    default_rule: "pqc.xwing(k) ! {} => fips202 && ct_decap",
+    start_caption: "Wave 1: Focus active. Press F/1 to BLOCK classical-only downgrade.",
+    captions: [
+        "ALLOW: no_std FIPS 202 SHA3-256 / SHAKE256 sponge verified.",
+        "DENY: classical-only key exchange downgrade rejected.",
+        "DENY: variable-time branch inside ML-KEM decap blocked.",
+        "CAP: X-Wing hybrid combines ML-KEM-768 and X25519 cleanly.",
+        "ALLOW: domain-separated combiner label pinned at compile time.",
+        "DENY: heap allocation inside no_std PQC primitive blocked.",
+    ],
+    presets: [
+        "pqc.hybrid() ! {} => require(mlkem && x25519)",
+        "pqc.ct() ! {} => deny(branch_on_secret)",
+        "pqc.nostd() ! {} => deny(heap_alloc)",
+    ],
+    grades: [
+        "S+ QUANTUM WARDEN",
+        "S XWING SENTINEL",
+        "A SPONGE KEEPER",
+        "B HYBRIDIZED",
+        "C CLASSICAL",
+        "D DOWNGRADED",
+    ],
+    penalty_caption: "Penalty: blocked valid FIPS 202 SHAKE256 call (-100).",
+    wrong_caption: "Wrong action! Check silhouette and PQC rule.",
+    wave2_caption: "Wave 2: Mixed FIPS 202 and X-Wing triage active.",
+    veil_caption: "Wave 3: Ciphertext malleability veil! Press X or Dismiss Veil.",
+    veil_clear_caption: "Implicit-rejection FO transform preserved constant time.",
+    wave4_caption: "Wave 4: Choose a PQC X-Wing preset to lock the vault.",
+    mutate_caption: "Downgrade alert: handshake dropped ML-KEM ciphertext!",
+    win_caption: "X-Wing vault sealed! Copy your daily PQC Rank Summary.",
+    lose_caption: "Handshake downgraded. Press Ignite X-Wing Vault to retry.",
+    breach_caption: "Downgrade! Unprotected key bypassed X-Wing combiner.",
+    bg_rgb: [0.03, 0.06, 0.12],
+    bg_focus_rgb: [0.05, 0.09, 0.18],
+    arch_rgba: [0.08, 0.14, 0.24, 1.0],
+    shield_rgba: [0.22, 0.83, 0.60, 1.0],
+    speed_mul: 1.06,
+    drift_amp: 0.26,
+    burst_chance: 2,
+    rewind_on_hit: true,
+    gate_pulse_hz: 1.9,
+};
+
 impl GameKind {
     pub fn spec(self) -> &'static TitleSpec {
         match self {
@@ -248,6 +346,8 @@ impl GameKind {
             Self::Arena => &SPEC_ARENA,
             Self::Secrets => &SPEC_SECRETS,
             Self::Cas => &SPEC_CAS,
+            Self::Ffi => &SPEC_FFI,
+            Self::Pqc => &SPEC_PQC,
         }
     }
 
@@ -261,6 +361,8 @@ impl GameKind {
             GAME_ID_ARENA => Some(Self::Arena),
             GAME_ID_SECRETS => Some(Self::Secrets),
             GAME_ID_CAS => Some(Self::Cas),
+            GAME_ID_FFI => Some(Self::Ffi),
+            GAME_ID_PQC => Some(Self::Pqc),
             _ => None,
         }
     }

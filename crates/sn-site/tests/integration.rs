@@ -271,6 +271,8 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         ("learn/arena/index.html", "2"),
         ("learn/secrets/index.html", "3"),
         ("learn/cas/index.html", "4"),
+        ("learn/ffi/index.html", "5"),
+        ("learn/pqc/index.html", "6"),
     ] {
         let html = fs::read_to_string(web_out.join(rel)).map_err(|e| e.to_string())?;
         assert!(html.contains("data-wasm-integrity=\"sha256-"), "{rel}");

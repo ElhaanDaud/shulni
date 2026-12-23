@@ -22,6 +22,10 @@ pub const GAME_ID_ARENA: u32 = 2;
 pub const GAME_ID_SECRETS: u32 = 3;
 /// Supported game identifier for Title 4 (`CAS: LEASE`).
 pub const GAME_ID_CAS: u32 = 4;
+/// Supported game identifier for Title 5 (`C11: STRICT`).
+pub const GAME_ID_FFI: u32 = 5;
+/// Supported game identifier for Title 6 (`PQC: XWING`).
+pub const GAME_ID_PQC: u32 = 6;
 
 /// Size of the fixed input buffer exposed by `arcade_input_ptr`.
 pub const INPUT_BUF_LEN: usize = 64;
