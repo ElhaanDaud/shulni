@@ -58,13 +58,18 @@ jobs:
         run: cargo test --workspace
 
       - name: Run tests (release)
-        run: cargo test --release --workspace
+        run: cargo test --release --workspace "--" --skip ten_thousand_loc
+
+      - name: Run 10k LOC latency gates (release, isolated)
+        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc "--" --test-threads=1
 
       - name: Run GCC strict ISO C11 conformance (G9)
         if: runner.os == 'Linux'
         env:
           SRX_SN_CC: gcc
-        run: cargo test --release -p srx-sn --test conformance
+        run: |
+          cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
+          cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
 
   site-check:
     runs-on: ubuntu-latest
@@ -292,8 +297,8 @@ jobs:
           set -euo pipefail
           base="https://shulni.sharbh.dev"
           matched=false
-          for attempt in 1 2 3 4 5 6; do
-            manifest=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json")
+          for attempt in $(seq 1 18); do
+            manifest=$(curl -fsSL -H "Cache-Control: no-cache" --retry 5 --retry-delay 2 --retry-all-errors "${base}/build-manifest.json?t=${GITHUB_SHA}-${attempt}")
             if echo "$manifest" | grep -q "\"git_sha\": \"${GITHUB_SHA}\""; then
               echo "Verified git_sha=${GITHUB_SHA} on attempt ${attempt}"
               matched=true
