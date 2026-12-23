@@ -587,6 +587,17 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(css.contains("--sn-r-sm: 2px"));
     assert!(css.contains("color-mix(in srgb, var(--sn-panel) 84%, transparent)"));
     assert!(css.contains("animation: orbit-beam 5.5s linear infinite"));
+    let showcase =
+        fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
+    for needle in [
+        "Three-Zone Optical Graph",
+        "540 Hz",
+        "zone-0-demo",
+        "morph-pop-link",
+    ] {
+        assert!(showcase.contains(needle), "missing {needle}");
+    }
+    assert!(!showcase.to_ascii_lowercase().contains("<script"));
 
     let _ = fs::remove_dir_all(&out);
     Ok(())

@@ -241,6 +241,7 @@ fn page_shell(
 <span class=\"morph-cap morph-cap--f3\">F3 Balanced keeps subtle depth with static borders.</span>\
 <span class=\"morph-cap morph-cap--f4\">F4 Full unlocks frosted glass cards, specular highlights, radiant auras, and fast orbital glow.</span>\
 </p>\
+<a class=\"morph-pop-link\" href=\"{}\">Open Interactive Showcase &rarr;</a>\
 </div>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
@@ -304,6 +305,7 @@ fn page_shell(
         icon("sun-moon"),
         icon("moon"),
         icon("eye"),
+        html_escape(&ctx.resolver.href("/showcase/")),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.href("/waves/")),
         html_escape(&ctx.resolver.href("/reference/")),
@@ -549,6 +551,16 @@ pub fn emit_site(
         "Brand Kit & Theme Tokens",
         "Dynamic Shulni Dark, Light, and colorblind-safe (CVD) tokens from brand/themes/shulni.toml.",
         &render_brand_page(data, resolver, ctx.target),
+    );
+
+    // Morph Fidelity Showcase
+    let showcase_html =
+        crate::showcase::render_showcase_page(&resolver.href("/docs/"), &resolver.href("/gates/"));
+    insert(
+        "/showcase/",
+        "Morph Fidelity Showcase",
+        "Interactive zero-JS showcase of F0-F4 adaptive fidelity, Three-Zone Optical Graph, and uncapped VRR pacing.",
+        &showcase_html,
     );
 
     // 404
@@ -1923,7 +1935,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes ship 0 B JS and 0 B WASM under script-src 'none'. Six arcade routes under /learn/ load SRI-pinned WebGL2 WASM.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Docs Hub]({})\n",
+        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes ship 0 B JS and 0 B WASM under script-src 'none'. Six arcade routes under /learn/ load SRI-pinned WebGL2 WASM.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -1937,6 +1949,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/reference/"),
         resolver.canonical("/gates/"),
         resolver.canonical("/learn/"),
+        resolver.canonical("/showcase/"),
         resolver.canonical("/docs/"),
     );
     s.push_str(&format!(
