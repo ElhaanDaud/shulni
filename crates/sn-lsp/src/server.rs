@@ -105,6 +105,36 @@ impl LspServer {
                             ("definitionProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("codeActionProvider", Json::Bool(true)),
+                            ("inlayHintProvider", Json::Bool(true)),
+                            (
+                                "semanticTokensProvider",
+                                Json::obj([
+                                    (
+                                        "legend",
+                                        Json::obj([
+                                            (
+                                                "tokenTypes",
+                                                Json::Array(
+                                                    analysis::SEMANTIC_TOKEN_TYPES
+                                                        .iter()
+                                                        .map(|s| Json::s(*s))
+                                                        .collect(),
+                                                ),
+                                            ),
+                                            (
+                                                "tokenModifiers",
+                                                Json::Array(
+                                                    analysis::SEMANTIC_TOKEN_MODIFIERS
+                                                        .iter()
+                                                        .map(|s| Json::s(*s))
+                                                        .collect(),
+                                                ),
+                                            ),
+                                        ]),
+                                    ),
+                                    ("full", Json::Bool(true)),
+                                ]),
+                            ),
                             (
                                 "completionProvider",
                                 Json::obj([(
@@ -279,6 +309,27 @@ impl LspServer {
                 let res = extract_uri(params)
                     .and_then(|u| self.docs.get(u))
                     .map(analysis::completion_json)
+                    .unwrap_or_else(|| Json::Array(Vec::new()));
+                reply_ok(id, res)
+            }
+            "textDocument/semanticTokens/full" => {
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(analysis::semantic_tokens_full_json)
+                    .unwrap_or_else(|| Json::obj([("data", Json::Array(Vec::new()))]));
+                reply_ok(id, res)
+            }
+            "textDocument/inlayHint" => {
+                let range = params
+                    .and_then(|p| p.get("range"))
+                    .and_then(|r| parse_range(Some(r)));
+                let (sl, el) = match range {
+                    Some((sl, _, el, _)) => (sl, el),
+                    None => (0, usize::MAX),
+                };
+                let res = extract_uri(params)
+                    .and_then(|u| self.docs.get(u))
+                    .map(|d| analysis::inlay_hints_json(d, sl, el))
                     .unwrap_or_else(|| Json::Array(Vec::new()));
                 reply_ok(id, res)
             }

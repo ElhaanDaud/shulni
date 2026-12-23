@@ -837,3 +837,227 @@ pub fn completion_json(doc: &DocumentState) -> Json {
 
     Json::Array(items)
 }
+
+/// LSP `semanticTokens` legend token types for Shulni (`.sn`).
+pub const SEMANTIC_TOKEN_TYPES: &[&str] = &[
+    "keyword",
+    "type",
+    "function",
+    "decorator",
+    "enumMember",
+    "string",
+    "number",
+    "comment",
+    "operator",
+];
+
+/// LSP `semanticTokens` legend modifiers for Shulni (`.sn`).
+pub const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &["declaration", "readonly"];
+
+/// Maximum semantic tokens emitted per document request.
+const MAX_SEMANTIC_TOKENS: usize = 16_384;
+
+const TOK_KEYWORD: u32 = 0;
+const TOK_TYPE: u32 = 1;
+const TOK_FUNCTION: u32 = 2;
+const TOK_DECORATOR: u32 = 3;
+const TOK_ENUM_MEMBER: u32 = 4;
+const TOK_STRING: u32 = 5;
+const TOK_NUMBER: u32 = 6;
+const TOK_COMMENT: u32 = 7;
+const TOK_OPERATOR: u32 = 8;
+
+/// Returns LSP `textDocument/semanticTokens/full` delta-encoded 5-tuple data.
+pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
+    let keywords: BTreeSet<&str> = KEYWORDS.iter().copied().collect();
+    let effects: BTreeSet<&str> = guide::REQUIRED_EFFECTS.iter().copied().collect();
+    let prim_types: BTreeSet<&str> = PRIMITIVE_TYPES.iter().copied().collect();
+
+    let mut buf = SemanticTokenBuf::default();
+
+    for (line_idx, line) in doc.text.lines().enumerate() {
+        if buf.is_full() {
+            break;
+        }
+        let line_u32 = u32::try_from(line_idx).unwrap_or(u32::MAX);
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() && !buf.is_full() {
+            let b = bytes[i];
+            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                let col_u16 = line[..i].encode_utf16().count() as u32;
+                let len_u16 = line[i..].encode_utf16().count() as u32;
+                buf.emit(line_u32, col_u16, len_u16, TOK_COMMENT, 0);
+                break;
+            }
+            if b == b'@'
+                && bytes
+                    .get(i + 1)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+            {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let len_u16 = line[start..i].encode_utf16().count() as u32;
+                buf.emit(line_u32, col_u16, len_u16, TOK_DECORATOR, 0);
+                continue;
+            }
+            if b == b'"' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    let cur = bytes[i];
+                    if cur == b'\\' && i + 1 < bytes.len() {
+                        let step = line[i + 1..].chars().next().map_or(1, char::len_utf8);
+                        i += 1 + step;
+                        continue;
+                    }
+                    let step = line[i..].chars().next().map_or(1, char::len_utf8);
+                    i += step;
+                    if cur == b'"' {
+                        break;
+                    }
+                }
+                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let len_u16 = line[start..i].encode_utf16().count() as u32;
+                buf.emit(line_u32, col_u16, len_u16, TOK_STRING, 0);
+                continue;
+            }
+            if b.is_ascii_digit() {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let len_u16 = line[start..i].encode_utf16().count() as u32;
+                buf.emit(line_u32, col_u16, len_u16, TOK_NUMBER, 0);
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let len_u16 = line[start..i].encode_utf16().count() as u32;
+                if keywords.contains(word) {
+                    buf.emit(line_u32, col_u16, len_u16, TOK_KEYWORD, 0);
+                } else if effects.contains(word) {
+                    buf.emit(line_u32, col_u16, len_u16, TOK_ENUM_MEMBER, 0);
+                } else if bytes.get(i) == Some(&b'(') {
+                    buf.emit(line_u32, col_u16, len_u16, TOK_FUNCTION, 0);
+                } else if prim_types.contains(word)
+                    || word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                {
+                    buf.emit(line_u32, col_u16, len_u16, TOK_TYPE, 0);
+                }
+                continue;
+            }
+            if matches!(
+                b,
+                b'=' | b':' | b'+' | b'-' | b'*' | b'/' | b'!' | b'<' | b'>' | b'&' | b'|' | b'?'
+            ) {
+                let col_u16 = line[..i].encode_utf16().count() as u32;
+                buf.emit(line_u32, col_u16, 1, TOK_OPERATOR, 0);
+                i += 1;
+                continue;
+            }
+            let step = line[i..].chars().next().map_or(1, char::len_utf8);
+            i += step;
+        }
+    }
+
+    Json::obj([("data", Json::Array(buf.data))])
+}
+
+#[derive(Default)]
+struct SemanticTokenBuf {
+    data: Vec<Json>,
+    count: usize,
+    prev_line: u32,
+    prev_col: u32,
+}
+
+impl SemanticTokenBuf {
+    fn is_full(&self) -> bool {
+        self.count >= MAX_SEMANTIC_TOKENS
+    }
+
+    fn emit(&mut self, line: u32, col_u16: u32, len_u16: u32, tok_type: u32, mods: u32) {
+        if len_u16 == 0 || self.is_full() {
+            return;
+        }
+        let delta_line = line.saturating_sub(self.prev_line);
+        let delta_start = if delta_line == 0 {
+            col_u16.saturating_sub(self.prev_col)
+        } else {
+            col_u16
+        };
+        self.data.push(Json::Number(i64::from(delta_line)));
+        self.data.push(Json::Number(i64::from(delta_start)));
+        self.data.push(Json::Number(i64::from(len_u16)));
+        self.data.push(Json::Number(i64::from(tok_type)));
+        self.data.push(Json::Number(i64::from(mods)));
+        self.prev_line = line;
+        self.prev_col = col_u16;
+        self.count += 1;
+    }
+}
+
+/// Returns LSP `textDocument/inlayHint` entries summarizing effect rows, `@crypto_leaf`, and contracts.
+pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usize) -> Json {
+    let Some(ast) = &doc.ast else {
+        return Json::Array(Vec::new());
+    };
+    let lines: Vec<&str> = doc.text.lines().collect();
+    let mut hints = Vec::new();
+    for f in &ast.functions {
+        let sig_line0 = f.span.line.saturating_sub(1);
+        if sig_line0 < start_line0 || sig_line0 > end_line0 {
+            continue;
+        }
+        let col_u16 = lines
+            .get(sig_line0)
+            .map_or(0, |l| l.encode_utf16().count() as i64);
+        let eff_text = if f.is_crypto_leaf {
+            "@crypto_leaf · C11 excluded".to_owned()
+        } else {
+            match &f.effects {
+                None => "! {} · pure".to_owned(),
+                Some(effs) if effs.is_empty() => "! {} · pure".to_owned(),
+                Some(effs) => {
+                    let names: Vec<&str> = effs.iter().map(|e| e.as_str()).collect();
+                    format!("! {{{}}}", names.join(", "))
+                }
+            }
+        };
+        let label = if f.contracts.is_empty() {
+            eff_text
+        } else {
+            let n = f.contracts.len();
+            let noun = if n == 1 { "contract" } else { "contracts" };
+            format!("{eff_text} · {n} {noun}")
+        };
+        hints.push(Json::obj([
+            (
+                "position",
+                Json::obj([
+                    ("line", Json::Number(sig_line0 as i64)),
+                    ("character", Json::Number(col_u16)),
+                ]),
+            ),
+            ("label", Json::s(label)),
+            ("kind", Json::Number(1)),
+            ("paddingLeft", Json::Bool(true)),
+        ]));
+    }
+    Json::Array(hints)
+}

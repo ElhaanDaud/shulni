@@ -502,3 +502,131 @@ fn lsp_transport_rejects_oversized_or_malformed_frames() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn lsp_semantic_tokens_and_effect_contract_inlay_hints() -> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("capabilities", Json::obj([]))])),
+    ]));
+    let init_resp = json::parse_json(&server.handle_message(&init_req)[0])?;
+    let caps = init_resp
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .ok_or("missing capabilities")?;
+    assert_eq!(
+        caps.get("inlayHintProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert!(caps.get("semanticTokensProvider").is_some());
+
+    let src = "\
+// doc comment
+@crypto_leaf
+pub fn pure_add(a: U32, b: U32) -> U32 ! {} requires a < 10 {
+    a + b
+}
+
+extern fn read_byte() -> U8 ! {Io}
+
+pub fn load() -> U8 ! {Io} {
+    read_byte()
+}
+";
+    let uri = "file:///workspace/hints.sn";
+    let open_notif = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let _ = server.handle_message(&open_notif);
+
+    let tok_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/semanticTokens/full")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+    ]));
+    let tok_resp = json::parse_json(&server.handle_message(&tok_req)[0])?;
+    let data = tok_resp
+        .get("result")
+        .and_then(|r| r.get("data"))
+        .and_then(Json::as_array)
+        .ok_or("missing semanticTokens data")?;
+    assert!(!data.is_empty());
+    assert_eq!(data.len() % 5, 0, "semantic tokens must be 5-tuples");
+    let token_types: Vec<i64> = data
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .filter_map(|c| c[3].as_i64())
+        .collect();
+    for expected_kind in [0, 1, 2, 3, 4, 7] {
+        assert!(
+            token_types.contains(&expected_kind),
+            "missing token type {expected_kind} in {token_types:?}"
+        );
+    }
+
+    let hint_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(3)),
+        ("method", Json::s("textDocument/inlayHint")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                (
+                    "range",
+                    Json::obj([
+                        (
+                            "start",
+                            Json::obj([("line", Json::Number(0)), ("character", Json::Number(0))]),
+                        ),
+                        (
+                            "end",
+                            Json::obj([("line", Json::Number(20)), ("character", Json::Number(0))]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let hint_resp = json::parse_json(&server.handle_message(&hint_req)[0])?;
+    let hints = hint_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing inlayHint array")?;
+    let labels: Vec<&str> = hints
+        .iter()
+        .filter_map(|h| h.get("label").and_then(Json::as_str))
+        .collect();
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("@crypto_leaf") && l.contains("1 contract")),
+        "expected @crypto_leaf contract hint in {labels:?}"
+    );
+    assert!(
+        labels.iter().any(|l| l.contains("! {Io}")),
+        "expected ! {{Io}} hint in {labels:?}"
+    );
+    Ok(())
+}
