@@ -630,3 +630,249 @@ pub fn load() -> U8 ! {Io} {
     );
     Ok(())
 }
+
+#[test]
+fn lsp_workspace_package_definition_symbols_references_and_signature_help() -> Result<(), String> {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let srxd_path = repo_root.join("stdlib/sharbh-core/src/srxd.sn");
+    let srxd_src = std::fs::read_to_string(&srxd_path).map_err(|e| format!("read srxd.sn: {e}"))?;
+    let srxd_uri = sn_lsp::workspace::path_to_file_uri(&srxd_path);
+    let root_uri = sn_lsp::workspace::path_to_file_uri(repo_root);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(&root_uri)),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ]));
+    let init_resp = json::parse_json(&server.handle_message(&init_req)[0])?;
+    let caps = init_resp
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .ok_or("missing capabilities")?;
+    assert_eq!(
+        caps.get("workspaceSymbolProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        caps.get("referencesProvider").and_then(Json::as_bool),
+        Some(true)
+    );
+    assert!(caps.get("signatureHelpProvider").is_some());
+
+    // 1. Package-aware didOpen on stdlib/sharbh-core/src/srxd.sn has zero false import errors.
+    let open_notif = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&srxd_uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(&srxd_src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let diag_msg = json::parse_json(&server.handle_message(&open_notif)[0])?;
+    let diags = diag_msg
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing diagnostics array")?;
+    assert!(
+        diags.is_empty(),
+        "expected zero diagnostics on package file srxd.sn, got: {diags:?}"
+    );
+
+    // 2. Cross-dependency go-to-definition: `slab_acquire` -> stdlib/sn-base/src/lease.sn.
+    let (acq_line, acq_col) = srxd_src
+        .lines()
+        .enumerate()
+        .find_map(|(ln, text)| {
+            if text.contains("slab_acquire(") {
+                text.find("slab_acquire(").map(|col| (ln, col + 2))
+            } else {
+                None
+            }
+        })
+        .ok_or("slab_acquire call not found in srxd.sn")?;
+    let def_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/definition")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&srxd_uri))])),
+                (
+                    "position",
+                    Json::obj([
+                        ("line", Json::Number(acq_line as i64)),
+                        ("character", Json::Number(acq_col as i64)),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let def_resp = json::parse_json(&server.handle_message(&def_req)[0])?;
+    let def_uri = def_resp
+        .get("result")
+        .and_then(|r| r.get("uri"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("missing definition uri in {def_resp:?}"))?;
+    assert!(
+        def_uri.ends_with("sn-base/src/lease.sn"),
+        "expected sn-base/src/lease.sn, got {def_uri}"
+    );
+
+    // 3. workspace/symbol finds `slab_acquire` across workspace packages.
+    let ws_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(3)),
+        ("method", Json::s("workspace/symbol")),
+        ("params", Json::obj([("query", Json::s("slab_"))])),
+    ]));
+    let ws_resp = json::parse_json(&server.handle_message(&ws_req)[0])?;
+    let ws_syms = ws_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing workspace symbols")?;
+    assert!(
+        ws_syms
+            .iter()
+            .any(|s| s.get("name").and_then(Json::as_str) == Some("slab_acquire")),
+        "expected slab_acquire in workspace/symbol results"
+    );
+
+    // 4. textDocument/references skips comments & strings and honors includeDeclaration.
+    let ref_src = "\
+// helper_fn in comment
+pub fn helper_fn(a: U64, b: U64) -> U64 ! {Timer} requires a < 100 {
+    a + b
+}
+
+pub fn use_helper(x: U64) -> U64 ! {Timer} {
+    let label = \"helper_fn\"
+    helper_fn(x, 1)
+}
+";
+    let ref_uri = "file:///tmp/sn-lsp-ref-test.sn";
+    let mut ref_server = LspServer::new(TargetProfile::HostOsSlab);
+    ref_server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(ref_uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(ref_src)),
+                ]),
+            )]),
+        ),
+    ])));
+    let ref_req = |id: i64, include_decl: bool| {
+        json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/references")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(ref_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(7)), ("character", Json::Number(6))]),
+                    ),
+                    (
+                        "context",
+                        Json::obj([("includeDeclaration", Json::Bool(include_decl))]),
+                    ),
+                ]),
+            ),
+        ]))
+    };
+    let with_decl = json::parse_json(&ref_server.handle_message(&ref_req(10, true))[0])?;
+    let without_decl = json::parse_json(&ref_server.handle_message(&ref_req(11, false))[0])?;
+    let n_with = with_decl
+        .get("result")
+        .and_then(Json::as_array)
+        .map(<[_]>::len)
+        .unwrap_or(0);
+    let n_without = without_decl
+        .get("result")
+        .and_then(Json::as_array)
+        .map(<[_]>::len)
+        .unwrap_or(0);
+    assert_eq!(
+        n_with, 2,
+        "expected decl + 1 call (comment & string ignored)"
+    );
+    assert_eq!(n_without, 1, "expected only 1 call without declaration");
+
+    // 5. textDocument/signatureHelp returns activeParameter 0 and 1 with effects + contracts.
+    let sig_req = |id: i64, col: i64| {
+        json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/signatureHelp")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(ref_uri))])),
+                    (
+                        "position",
+                        Json::obj([("line", Json::Number(7)), ("character", Json::Number(col))]),
+                    ),
+                ]),
+            ),
+        ]))
+    };
+    let sig0 = json::parse_json(&ref_server.handle_message(&sig_req(20, 14))[0])?;
+    let sig1 = json::parse_json(&ref_server.handle_message(&sig_req(21, 18))[0])?;
+    assert_eq!(
+        sig0.get("result")
+            .and_then(|r| r.get("activeParameter"))
+            .and_then(Json::as_i64),
+        Some(0)
+    );
+    assert_eq!(
+        sig1.get("result")
+            .and_then(|r| r.get("activeParameter"))
+            .and_then(Json::as_i64),
+        Some(1)
+    );
+    let doc_md = sig1
+        .get("result")
+        .and_then(|r| r.get("signatures"))
+        .and_then(Json::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|s| s.get("documentation"))
+        .and_then(|d| d.get("value"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(doc_md.contains("! {Timer}"), "expected effects in {doc_md}");
+    assert!(
+        doc_md.contains("1` requires"),
+        "expected contracts summary in {doc_md}"
+    );
+    Ok(())
+}

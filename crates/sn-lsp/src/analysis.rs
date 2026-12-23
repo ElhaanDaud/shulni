@@ -2,15 +2,17 @@
 //! definitions, formatting, completion, and `fix-plan` code actions.
 
 use crate::json::Json;
+use crate::workspace;
 use srx_sn::frontend::{self, Diagnostic, Effect, FixKind, Module, Span, Ty};
 use srx_sn::guide;
 use srx_sn::inspect::{self, RepairItem};
 use srx_sn::ir::{ModuleIr, TargetProfile};
+use srx_sn::pkg;
 use srx_sn::{CompileConfig, check_source_with_config};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const KEYWORDS: &[&str] = &[
     "pub",
@@ -123,6 +125,10 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 /// Parses and validates `text` using `srx-sn` under `profile`.
+///
+/// When `text` uses imports, lives inside a `sn.toml` package, and matches the file on disk,
+/// analysis runs through `srx_sn::pkg::check_package_with_config` so multi-file dependencies
+/// resolve with zero false single-file unresolved-import errors.
 pub fn analyze_document(
     uri: &str,
     version: i64,
@@ -130,14 +136,43 @@ pub fn analyze_document(
     profile: TargetProfile,
 ) -> DocumentState {
     let path = uri_to_path(uri);
+    let doc_path = Path::new(&path);
     let config = CompileConfig {
         target_profile: profile,
         ..CompileConfig::default()
     };
     let ast = frontend::parse_module(&path, &text).ok();
-    let (ir, diagnostics) = match check_source_with_config(&path, &text, &config) {
-        Ok(module_ir) => (Some(module_ir), Vec::new()),
-        Err(errs) => (None, errs),
+    let use_pkg = ast.as_ref().is_some_and(|m| !m.uses.is_empty())
+        && fs::read_to_string(doc_path).ok().as_deref() == Some(text.as_str());
+    let pkg_manifest = if use_pkg {
+        workspace::find_package_manifest(doc_path)
+    } else {
+        None
+    };
+
+    let (ir, diagnostics) = if let Some(manifest) = pkg_manifest {
+        match pkg::check_package_with_config(&manifest, &config) {
+            Ok((_, module_ir)) => (Some(module_ir), Vec::new()),
+            Err(errs) => {
+                let norm_doc = workspace::normalize_path(doc_path);
+                let doc_name = doc_path.file_name().and_then(|n| n.to_str());
+                let filtered: Vec<Diagnostic> = errs
+                    .into_iter()
+                    .filter(|d| {
+                        let d_path = Path::new(&d.file);
+                        workspace::normalize_path(d_path) == norm_doc
+                            || d.file == path
+                            || d_path.file_name().and_then(|n| n.to_str()) == doc_name
+                    })
+                    .collect();
+                (None, filtered)
+            }
+        }
+    } else {
+        match check_source_with_config(&path, &text, &config) {
+            Ok(module_ir) => (Some(module_ir), Vec::new()),
+            Err(errs) => (None, errs),
+        }
     };
     let repair_items = if diagnostics.is_empty() {
         Vec::new()
@@ -1062,4 +1097,473 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
         ]));
     }
     Json::Array(hints)
+}
+
+const MAX_WORKSPACE_SYMBOLS: usize = 256;
+
+fn find_decl_in_workspace(
+    doc: &DocumentState,
+    word: &str,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+) -> Option<(PathBuf, String, Span)> {
+    if let Some(ast) = &doc.ast {
+        if let Some(span) = find_local_decl_span(ast, word) {
+            return Some((
+                workspace::normalize_path(Path::new(&doc.path)),
+                doc.text.clone(),
+                span,
+            ));
+        }
+        let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+        // Priority 1: follow explicit `use pkg::mod::item` or `use mod::item` imports.
+        for u in &ast.uses {
+            let local = u
+                .alias
+                .as_deref()
+                .or_else(|| u.path.last().map(String::as_str));
+            if local == Some(word)
+                && u.path.len() >= 2
+                && let Some(item_name) = u.path.last()
+            {
+                let mod_stem = format!("{}.sn", u.path[u.path.len() - 2]);
+                let pkg_hint = if u.path.len() >= 3 {
+                    Some(u.path[u.path.len() - 3].replace('_', "-"))
+                } else {
+                    None
+                };
+                for (path, text) in &sources {
+                    if path.file_name().and_then(|n| n.to_str()) != Some(mod_stem.as_str()) {
+                        continue;
+                    }
+                    if let Some(hint) = &pkg_hint {
+                        let raw = path.display().to_string();
+                        if !raw.contains(hint) && !raw.contains(&hint.replace('-', "_")) {
+                            continue;
+                        }
+                    }
+                    if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                        && let Some(span) = find_local_decl_span(&other_ast, item_name)
+                    {
+                        return Some((path.clone(), text.clone(), span));
+                    }
+                }
+            }
+        }
+        // Priority 2: fallback scan across all workspace sources (incl. `pub use` re-exports).
+        for (path, text) in &sources {
+            if let Ok(other_ast) = frontend::parse_module(&path.display().to_string(), text)
+                && let Some(span) = find_local_decl_span(&other_ast, word)
+            {
+                return Some((path.clone(), text.clone(), span));
+            }
+        }
+    }
+    None
+}
+
+/// Renders LSP `Location | null` for go-to-definition across the workspace and `sn.toml` deps.
+pub fn definition_in_workspace_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+        return Json::Null;
+    };
+    let Some((target_path, target_text, span)) =
+        find_decl_in_workspace(doc, &word, open_docs, workspace_root)
+    else {
+        return Json::Null;
+    };
+    let (sl, sc, el, ec) = span_to_lsp_range(&target_text, span);
+    let uri = if target_path == workspace::normalize_path(Path::new(&doc.path)) {
+        doc.uri.clone()
+    } else {
+        workspace::path_to_file_uri(&target_path)
+    };
+    Json::obj([
+        ("uri", Json::s(uri)),
+        ("range", lsp_range_json(sl, sc, el, ec)),
+    ])
+}
+
+/// Renders LSP `SymbolInformation[]` matching `query` across all workspace `.sn` files.
+pub fn workspace_symbols_json(
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    query: &str,
+) -> Json {
+    let needle = query.to_ascii_lowercase();
+    let sources = workspace::collect_workspace_sources(None, open_docs, workspace_root);
+    type WorkspaceSymHit = (String, String, i64, (u32, u32, u32, u32));
+    let mut hits: Vec<WorkspaceSymHit> = Vec::new();
+    for (path, text) in &sources {
+        let Ok(ast) = frontend::parse_module(&path.display().to_string(), text) else {
+            continue;
+        };
+        let uri = workspace::path_to_file_uri(path);
+        let mut push_sym = |name: &str, kind: i64, span: Span| {
+            if needle.is_empty() || name.to_ascii_lowercase().contains(&needle) {
+                hits.push((
+                    name.to_owned(),
+                    uri.clone(),
+                    kind,
+                    span_to_lsp_range(text, span),
+                ));
+            }
+        };
+        for s in &ast.structs {
+            push_sym(&s.name, 23, s.span);
+        }
+        for en in &ast.enums {
+            push_sym(&en.name, 10, en.span);
+        }
+        for iface in &ast.interfaces {
+            push_sym(&iface.name, 11, iface.span);
+        }
+        for c in &ast.consts {
+            push_sym(&c.name, 14, c.span);
+        }
+        for ex in &ast.externs {
+            push_sym(&ex.name, 12, ex.span);
+        }
+        for f in &ast.functions {
+            push_sym(&f.name, 12, f.span);
+        }
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    hits.truncate(MAX_WORKSPACE_SYMBOLS);
+    Json::Array(
+        hits.into_iter()
+            .map(|(name, uri, kind, (sl, sc, el, ec))| {
+                Json::obj([
+                    ("name", Json::s(name)),
+                    ("kind", Json::Number(kind)),
+                    (
+                        "location",
+                        Json::obj([
+                            ("uri", Json::s(uri)),
+                            ("range", lsp_range_json(sl, sc, el, ec)),
+                        ]),
+                    ),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Scans `text` for exact identifier occurrences matching `target`, skipping comments and strings.
+fn find_ident_occurrences(text: &str, target: &str) -> Vec<(u32, u32, u32, u32)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut line = 0u32;
+    let mut col = 0u32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            col = col.saturating_add(1);
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    col = col.saturating_add(2);
+                    continue;
+                }
+                if c == b'\n' {
+                    line = line.saturating_add(1);
+                    col = 0;
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+                col = col.saturating_add(1);
+                if c == b'"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if b == b'\n' {
+            line = line.saturating_add(1);
+            col = 0;
+            i += 1;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        if is_ident_char(ch) {
+            let start = i;
+            let start_col = col;
+            while i < bytes.len() {
+                let c = text[i..].chars().next().unwrap_or(' ');
+                if !is_ident_char(c) {
+                    break;
+                }
+                i += c.len_utf8();
+                col = col.saturating_add(1);
+            }
+            if &text[start..i] == target {
+                out.push((line, start_col, line, col));
+            }
+            continue;
+        }
+        i += ch.len_utf8();
+        col = col.saturating_add(1);
+    }
+    out
+}
+
+/// Renders LSP `Location[]` for all identifier references across workspace `.sn` files.
+pub fn references_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    line0: usize,
+    col0: usize,
+    include_declaration: bool,
+) -> Json {
+    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+        return Json::Array(Vec::new());
+    };
+    let decl_loc = if include_declaration {
+        None
+    } else {
+        find_decl_in_workspace(doc, &word, open_docs, workspace_root).map(|(p, t, sp)| {
+            let (sl, sc, _, _) = span_to_lsp_range(&t, sp);
+            (p, sl, sc)
+        })
+    };
+    let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+    let mut locs = Vec::new();
+    for (path, text) in &sources {
+        let uri = workspace::path_to_file_uri(path);
+        for (sl, sc, el, ec) in find_ident_occurrences(text, &word) {
+            if let Some((ref decl_path, decl_line, _)) = decl_loc
+                && path == decl_path
+                && sl == decl_line
+                && let Some(line_str) = text.split('\n').nth(sl as usize)
+                && (line_str.contains(&format!("fn {word}"))
+                    || line_str.contains(&format!("struct {word}"))
+                    || line_str.contains(&format!("enum {word}"))
+                    || line_str.contains(&format!("interface {word}"))
+                    || line_str.contains(&format!("const {word}")))
+            {
+                let _ = sc;
+                continue;
+            }
+            locs.push((uri.clone(), sl, sc, el, ec));
+        }
+    }
+    locs.sort();
+    Json::Array(
+        locs.into_iter()
+            .map(|(uri, sl, sc, el, ec)| {
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("range", lsp_range_json(sl, sc, el, ec)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// Scans `text[..cursor]` forward to identify the enclosing call name and active parameter index.
+fn enclosing_call(text: &str, line0: usize, col0: usize) -> Option<(String, u32)> {
+    let cursor = line_col_to_byte_offset(text, line0, col0).min(text.len());
+    let bytes = &text.as_bytes()[..cursor];
+    let mut stack: Vec<(Option<String>, u32)> = Vec::new();
+    let mut i = 0usize;
+    let mut last_ident: Option<String> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                let done = bytes[i] == b'"';
+                i += 1;
+                if done {
+                    break;
+                }
+            }
+            last_ident = None;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if let Ok(name) = std::str::from_utf8(&bytes[start..i]) {
+                last_ident = Some(name.to_owned());
+            }
+            continue;
+        }
+        match b {
+            b'(' => {
+                stack.push((last_ident.take(), 0));
+            }
+            b')' => {
+                stack.pop();
+                last_ident = None;
+            }
+            b',' => {
+                if let Some((_, count)) = stack.last_mut() {
+                    *count = count.saturating_add(1);
+                }
+                last_ident = None;
+            }
+            b' ' | b'\t' | b'\r' | b'\n' => {}
+            _ => {
+                last_ident = None;
+            }
+        }
+        i += 1;
+    }
+    stack
+        .into_iter()
+        .rev()
+        .find_map(|(name, idx)| name.map(|n| (n, idx)))
+}
+
+struct CalleeSignature {
+    label: String,
+    param_labels: Vec<String>,
+    doc_md: String,
+}
+
+fn find_callee_signature(
+    doc: &DocumentState,
+    callee: &str,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+) -> Option<CalleeSignature> {
+    let from_ast = |ast: &Module| -> Option<CalleeSignature> {
+        if let Some(f) = ast.functions.iter().find(|f| f.name == callee) {
+            let param_labels: Vec<String> = f
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
+                .collect();
+            let eff = f.effects.as_deref().map(format_effects).unwrap_or_default();
+            let label = format!(
+                "fn {}({}) -> {} {eff}",
+                f.name,
+                param_labels.join(", "),
+                format_ty(&f.ret_ty)
+            );
+            let mut doc_md = if eff.is_empty() {
+                "Pure function".to_owned()
+            } else {
+                format!("Effects: `{eff}`")
+            };
+            if !f.contracts.is_empty() {
+                let req = f.contracts.iter().filter(|c| !c.is_ensures).count();
+                let ens = f.contracts.iter().filter(|c| c.is_ensures).count();
+                let _ = write!(doc_md, " | Contracts: `{req}` requires, `{ens}` ensures");
+            }
+            return Some(CalleeSignature {
+                label,
+                param_labels,
+                doc_md,
+            });
+        }
+        if let Some(ex) = ast.externs.iter().find(|ex| ex.name == callee) {
+            let param_labels: Vec<String> = ex
+                .params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
+                .collect();
+            let eff = format_effects(&ex.effects);
+            let label = format!(
+                "extern fn {}({}) -> {} {eff}",
+                ex.name,
+                param_labels.join(", "),
+                format_ty(&ex.ret_ty)
+            );
+            let doc_md = format!("Extern effects: `{eff}`");
+            return Some(CalleeSignature {
+                label,
+                param_labels,
+                doc_md,
+            });
+        }
+        None
+    };
+
+    if let Some(ast) = &doc.ast
+        && let Some(sig) = from_ast(ast)
+    {
+        return Some(sig);
+    }
+    let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+    for (path, text) in &sources {
+        if let Ok(ast) = frontend::parse_module(&path.display().to_string(), text)
+            && let Some(sig) = from_ast(&ast)
+        {
+            return Some(sig);
+        }
+    }
+    None
+}
+
+/// Renders LSP `SignatureHelp | null` for the enclosing function call at `(line0, col0)`.
+pub fn signature_help_json(
+    doc: &DocumentState,
+    open_docs: &BTreeMap<String, DocumentState>,
+    workspace_root: Option<&Path>,
+    line0: usize,
+    col0: usize,
+) -> Json {
+    let Some((callee, raw_param_idx)) = enclosing_call(&doc.text, line0, col0) else {
+        return Json::Null;
+    };
+    let Some(sig) = find_callee_signature(doc, &callee, open_docs, workspace_root) else {
+        return Json::Null;
+    };
+    let active_param = if sig.param_labels.is_empty() {
+        0
+    } else {
+        raw_param_idx.min(u32::try_from(sig.param_labels.len() - 1).unwrap_or(0))
+    };
+    let scrubbed = inspect::scrub_secret_text(&sig.doc_md);
+    let params_json: Vec<Json> = sig
+        .param_labels
+        .into_iter()
+        .map(|lbl| Json::obj([("label", Json::s(lbl))]))
+        .collect();
+    Json::obj([
+        (
+            "signatures",
+            Json::Array(vec![Json::obj([
+                ("label", Json::s(sig.label)),
+                (
+                    "documentation",
+                    Json::obj([("kind", Json::s("markdown")), ("value", Json::s(scrubbed))]),
+                ),
+                ("parameters", Json::Array(params_json)),
+            ])]),
+        ),
+        ("activeSignature", Json::Number(0)),
+        ("activeParameter", Json::Number(i64::from(active_param))),
+    ])
 }

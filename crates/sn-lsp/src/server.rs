@@ -6,11 +6,13 @@ use crate::transport;
 use srx_sn::ir::TargetProfile;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 /// In-memory and stdio-capable Shulni LSP server.
 #[derive(Debug)]
 pub struct LspServer {
     docs: BTreeMap<String, DocumentState>,
+    workspace_root: Option<PathBuf>,
     profile: TargetProfile,
     initialized: bool,
     shutdown_requested: bool,
@@ -28,6 +30,7 @@ impl LspServer {
     pub fn new(profile: TargetProfile) -> Self {
         Self {
             docs: BTreeMap::new(),
+            workspace_root: None,
             profile,
             initialized: false,
             shutdown_requested: false,
@@ -94,6 +97,15 @@ impl LspServer {
                         _ => TargetProfile::HostOsSlab,
                     };
                 }
+                if let Some(root_uri) = params.and_then(|p| p.get("rootUri")).and_then(Json::as_str)
+                {
+                    self.workspace_root = Some(PathBuf::from(analysis::uri_to_path(root_uri)));
+                } else if let Some(root_path) = params
+                    .and_then(|p| p.get("rootPath"))
+                    .and_then(Json::as_str)
+                {
+                    self.workspace_root = Some(PathBuf::from(root_path));
+                }
                 self.initialized = true;
                 let result = Json::obj([
                     (
@@ -102,10 +114,19 @@ impl LspServer {
                             ("textDocumentSync", Json::Number(1)),
                             ("hoverProvider", Json::Bool(true)),
                             ("documentSymbolProvider", Json::Bool(true)),
+                            ("workspaceSymbolProvider", Json::Bool(true)),
                             ("definitionProvider", Json::Bool(true)),
+                            ("referencesProvider", Json::Bool(true)),
                             ("documentFormattingProvider", Json::Bool(true)),
                             ("codeActionProvider", Json::Bool(true)),
                             ("inlayHintProvider", Json::Bool(true)),
+                            (
+                                "signatureHelpProvider",
+                                Json::obj([(
+                                    "triggerCharacters",
+                                    Json::Array(vec![Json::s("("), Json::s(",")]),
+                                )]),
+                            ),
                             (
                                 "semanticTokensProvider",
                                 Json::obj([
@@ -275,7 +296,71 @@ impl LspServer {
                     (Some(u), Some((line, col))) => self
                         .docs
                         .get(u)
-                        .map(|d| analysis::definition_json(d, line, col))
+                        .map(|d| {
+                            analysis::definition_in_workspace_json(
+                                d,
+                                &self.docs,
+                                self.workspace_root.as_deref(),
+                                line,
+                                col,
+                            )
+                        })
+                        .unwrap_or(Json::Null),
+                    _ => Json::Null,
+                };
+                reply_ok(id, res)
+            }
+            "workspace/symbol" => {
+                let query = params
+                    .and_then(|p| p.get("query"))
+                    .and_then(Json::as_str)
+                    .unwrap_or("");
+                let res = analysis::workspace_symbols_json(
+                    &self.docs,
+                    self.workspace_root.as_deref(),
+                    query,
+                );
+                reply_ok(id, res)
+            }
+            "textDocument/references" => {
+                let include_decl = params
+                    .and_then(|p| p.get("context"))
+                    .and_then(|c| c.get("includeDeclaration"))
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true);
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| {
+                            analysis::references_json(
+                                d,
+                                &self.docs,
+                                self.workspace_root.as_deref(),
+                                line,
+                                col,
+                                include_decl,
+                            )
+                        })
+                        .unwrap_or_else(|| Json::Array(Vec::new())),
+                    _ => Json::Array(Vec::new()),
+                };
+                reply_ok(id, res)
+            }
+            "textDocument/signatureHelp" => {
+                let res = match (extract_uri(params), extract_pos(params)) {
+                    (Some(u), Some((line, col))) => self
+                        .docs
+                        .get(u)
+                        .map(|d| {
+                            analysis::signature_help_json(
+                                d,
+                                &self.docs,
+                                self.workspace_root.as_deref(),
+                                line,
+                                col,
+                            )
+                        })
                         .unwrap_or(Json::Null),
                     _ => Json::Null,
                 };

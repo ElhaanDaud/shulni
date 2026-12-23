@@ -5,5 +5,6 @@ pub mod analysis;
 pub mod json;
 pub mod server;
 pub mod transport;
+pub mod workspace;
 
 pub use server::LspServer;
