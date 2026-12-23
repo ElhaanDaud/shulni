@@ -587,6 +587,23 @@ pub fn emit_site(
 }
 
 fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
+    let mut switcher = String::from("<nav class=\"arcade-switcher\" aria-label=\"Switch arcade game\">");
+    for (s, lbl) in [
+        ("effects", "EFFECT: BREAKER"),
+        ("arena", "ARENA: FLOOR"),
+        ("secrets", "SECRET: OPAQUE"),
+        ("cas", "CAS: LEASE"),
+        ("ffi", "C11: STRICT"),
+        ("pqc", "PQC: XWING"),
+    ] {
+        let cur = if s == slug {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        switcher.push_str(&format!("<a href=\"/learn/{s}/\"{cur}>{lbl}</a>"));
+    }
+    switcher.push_str("</nav>\n");
     let (label, veil, start_note, start_btn, p0, p1, p2, rule_def) = match slug {
         "arena" => (
             "ARENA: FLOOR 3D WebGL2 Arcade",
@@ -666,6 +683,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <span>FOCUS <strong id=\"arcade-focus\">50</strong>%</span>\n\
 <span>SRAM <strong id=\"arcade-sram\">64</strong>/256 KiB</span>\n\
 <span>STREAK <strong id=\"arcade-streak\">0</strong></span>\n\
+<span>MULT <strong id=\"arcade-mult\">1x</strong></span>\n\
 <span>GRADE <strong id=\"arcade-grade\">D</strong></span>\n\
 </div>\n\
 <span class=\"badge-pill\">Shulni .sn Policy Mirror (Wave-0 Static Rules)</span>\n\
@@ -700,6 +718,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <strong>Active Rule:</strong> <code id=\"arcade-rule\">{rule_def}</code>\n\
 <p class=\"muted\">Controls: A/D or Arrows switch lanes &middot; F/1 Deny &middot; P/2 Allow &middot; E/3 Cap &middot; Space Focus &middot; X X-Ray &middot; Esc Dismiss.</p>\n\
 </aside>\n\
+{switcher}\
 </div>\n\
 <div class=\"arcade-classic-wrap\">\n\
 {classic_drill_html}\n\

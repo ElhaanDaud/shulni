@@ -593,6 +593,7 @@ pub struct EffectsGame {
     pub spawn_timer: f32,
     pub wave_cleared_count: u32,
     pub fastest_ms: u32,
+    pub perfect_hits: u32,
     pub caption: &'static str,
     rng: SplitMix64,
     pub(crate) shake_timer: f32,
@@ -655,6 +656,7 @@ impl EffectsGame {
             spawn_timer: 1.6,
             wave_cleared_count: 0,
             fastest_ms: 999,
+            perfect_hits: 0,
             caption: kind.spec().start_caption,
             rng,
             shake_timer: 0.0,
@@ -771,6 +773,7 @@ impl EffectsGame {
             self.last_hit_color = color;
             if perfect {
                 self.perfect_timer = 0.45;
+                self.perfect_hits += 1;
             }
             if p.boss_hp > 1 {
                 self.payloads[idx].boss_hp -= 1;
@@ -1142,7 +1145,12 @@ impl EffectsGame {
         } else {
             0.92
         };
-        let eye = Vec3::new(self.cam_x + shx, 3.6 + shy, 7.6);
+        let z_kick = if self.reduced_motion {
+            0.0
+        } else {
+            -self.recoil * 0.35 - if self.focus_timer > 0.0 { 0.45 } else { 0.0 }
+        };
+        let eye = Vec3::new(self.cam_x + shx, 3.6 + shy, 7.6 + z_kick);
         let vp = Mat4::perspective(fov, aspect, 0.2, 80.0).combine(Mat4::look_at(
             eye,
             Vec3::new(0.0, 0.8, -12.0),
@@ -1366,8 +1374,14 @@ impl EffectsGame {
             .map(|p| p.snippet_for(self.kind))
             .unwrap_or(spec.default_rule);
         let summary = format!(
-            "SHULNI {} {date} | {grade} | Score {} | Streak {} | SRAM {} KiB | Fastest {} ms | {}",
-            spec.tag, self.score, self.streak, self.sram_kib, self.fastest_ms, spec.url
+            "SHULNI {} {date} | {grade} | Score {} | Streak {} | Perfect {} | SRAM {} KiB | Fastest {} ms | {}",
+            spec.tag,
+            self.score,
+            self.streak,
+            self.perfect_hits,
+            self.sram_kib,
+            self.fastest_ms,
+            spec.url
         );
         let boss_hp = self
             .payloads
@@ -1379,8 +1393,9 @@ impl EffectsGame {
         let focus_on = self.focus_timer > 0.0;
         let overdrive = self.streak >= 6;
         let perfect = self.perfect_timer > 0.0;
+        let mult = self.streak.clamp(1, 4);
         format!(
-            "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"focus_on\":{focus_on},\"overdrive\":{overdrive},\"boss_hp\":{boss_hp},\"perfect\":{perfect},\"over\":{},\"won\":{},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",
+            "{{\"wave\":{},\"hp\":{},\"score\":{},\"focus\":{},\"sram_kib\":{},\"streak\":{},\"grade\":\"{grade}\",\"veil\":{},\"preset\":{},\"xray\":{},\"focus_on\":{focus_on},\"overdrive\":{overdrive},\"boss_hp\":{boss_hp},\"perfect\":{perfect},\"mult\":{mult},\"perf_hits\":{},\"over\":{},\"won\":{},\"caption\":\"{}\",\"rule_sn\":\"{rule}\",\"summary\":\"{summary}\"}}",
             self.wave,
             self.hp,
             self.score,
@@ -1390,6 +1405,7 @@ impl EffectsGame {
             self.veil_active,
             self.preset_open,
             self.xray,
+            self.perfect_hits,
             self.game_over,
             self.victory,
             self.caption
