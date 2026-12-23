@@ -94,6 +94,24 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             );
         }
     }
+    assert!(
+        site_css.contains(".mmd-svg { max-width: 100%;"),
+        "Mermaid SVG must be constrained to reading column width"
+    );
+    let data = ingest_repo(&repo_root()).map_err(|e| e.to_string())?;
+    for task in &data.g2.tasks {
+        let needle = format!("[data-cat=\"{}\"]", task.category);
+        assert!(
+            site_css.contains(&needle),
+            "site.css missing G2 filter rule for category '{}'",
+            task.category
+        );
+    }
+    let brand_html = fs::read_to_string(out.join("brand/index.html")).map_err(|e| e.to_string())?;
+    assert!(
+        brand_html.contains("Emblems &amp; Marks"),
+        "brand/index.html missing symmetric Emblems & Marks section"
+    );
 
     let _ = fs::remove_dir_all(&out);
     Ok(())

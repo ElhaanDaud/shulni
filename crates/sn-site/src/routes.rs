@@ -1129,10 +1129,10 @@ fn render_gates_page(data: &SiteData, resolver: &UrlResolver) -> String {
 <label class=\"filter-pill\" for=\"g2-all\">All ({})</label>\
 <label class=\"filter-pill\" for=\"g2-data\">Data Layout</label>\
 <label class=\"filter-pill\" for=\"g2-effects\">Effects &amp; State</label>\
-<label class=\"filter-pill\" for=\"g2-safety\">Memory Safety</label>\
-<label class=\"filter-pill\" for=\"g2-interop\">FFI / ABI</label>\
-<label class=\"filter-pill\" for=\"g2-crypto\">Crypto Opacity</label>\
-<label class=\"filter-pill\" for=\"g2-cas\">CAS Refactor</label>\
+<label class=\"filter-pill\" for=\"g2-safety\">Contracts &amp; Errors</label>\
+<label class=\"filter-pill\" for=\"g2-interop\">ABI &amp; Framing</label>\
+<label class=\"filter-pill\" for=\"g2-crypto\">PQC &amp; Opacity</label>\
+<label class=\"filter-pill\" for=\"g2-cas\">Misery UI / MCU</label>\
 </div>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>ID</th><th>Category</th><th>Task</th><th>Target LOC</th><th>Prompt Budget</th><th>Verifier</th></tr></thead><tbody>\n",
         data.g2.tasks.len(),
@@ -1425,15 +1425,32 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver) -> String {
         "</tbody></table></div>\n<h2>Official Brand Assets</h2>\n<div class=\"grid grid-2\">\n",
     );
     for (file, label, cls) in [
-        ("hero.jpg", "Shulni Hero", ""),
-        ("face.jpg", "Shulni Face Card", ""),
-        ("trinity-banner.jpg", "Sharbh Trinity Banner", ""),
-        ("social-banner.jpg", "Social Banner", ""),
-        ("social-preview.png", "GitHub Social Preview", ""),
-        ("emblem.jpg", "Shulni Emblem", "gallery-img--contain"),
-        ("icon.jpg", "Shulni App Icon", "gallery-img--contain"),
-        ("mark.svg", "Geometric Mark (SVG)", "gallery-img--contain"),
-        ("mono.svg", "Monochrome Mark (SVG)", "gallery-img--contain"),
+        (
+            "trinity-banner.jpg",
+            "Sharbh Trinity Banner",
+            "gallery-img--wide",
+        ),
+        ("hero.jpg", "Shulni Hero", "gallery-img--wide"),
+        ("social-banner.jpg", "Social Banner", "gallery-img--wide"),
+        (
+            "social-preview.png",
+            "GitHub Social Preview",
+            "gallery-img--wide",
+        ),
+    ] {
+        let url = resolver.asset(&format!("brand/{file}"));
+        let (w, h) = data.brand_dims.get(file).copied().unwrap_or((1024, 1024));
+        s.push_str(&format!(
+            "<div class=\"gallery-card\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><div class=\"gallery-label\"><span>{label}</span><a href=\"{url}\">{file}</a></div></div>\n"
+        ));
+    }
+    s.push_str("</div>\n<h3>Emblems &amp; Marks</h3>\n<div class=\"grid-5\">\n");
+    for (file, label, cls) in [
+        ("face.jpg", "Shulni Face Card", "gallery-img--square"),
+        ("emblem.jpg", "Shulni Emblem", "gallery-img--square"),
+        ("icon.jpg", "Shulni App Icon", "gallery-img--square"),
+        ("mark.svg", "Geometric Mark (SVG)", "gallery-img--square"),
+        ("mono.svg", "Monochrome Mark (SVG)", "gallery-img--mono"),
     ] {
         let url = resolver.asset(&format!("brand/{file}"));
         let (w, h) = data.brand_dims.get(file).copied().unwrap_or((1024, 1024));
