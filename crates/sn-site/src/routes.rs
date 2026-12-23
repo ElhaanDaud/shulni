@@ -283,6 +283,11 @@ fn build_route_map(docs: &[DocPage]) -> BTreeMap<String, String> {
         "features/README.md".to_owned(),
         "/docs/features/freeze/".to_owned(),
     );
+    map.insert(
+        "learn/README.md".to_owned(),
+        "/docs/learn/developer/".to_owned(),
+    );
+    map.insert("research/README.md".to_owned(), "/docs/".to_owned());
     map.insert(".srx/gates.yaml".to_owned(), "/gates/".to_owned());
     map.insert(
         ".srx/c11-toolchains.yaml".to_owned(),

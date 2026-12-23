@@ -39,7 +39,13 @@ flowchart LR
 * Active `MIT` repo (`2,748` stars), informing Shulni's `G0` spike (`crates/srx-sn/probes/blood/main.sn`).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured` (physical ARM64 `G0` run pending under `SN-DEF-007`).
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Self-hosting compiler CLI targeting `LLVM 18` native executables and `WASM`/`WASI` modules.
+* **Agent Ergonomics:** Content-addressed AST definitions reduce ambiguous symbol references during refactors.
+* **Interop Contract:** Standard `WASI` guest compatibility; heavy `LLVM 18` host requirement for native builds.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -67,6 +73,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Generational checks slow hot loops | 6 | 7 | 42 | Shulni restricts `Handle<T>` to Stratum 3; Stratum 1/2 stay zero-check. |
 | `LLVM 18` blocks `RP2350` target | 8 | 6 | 48 | Shulni uses strict ISO C11 (`Backend Tier 1`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Open-source systems developer appeal via algebraic effects, refinement types, and zero `unsafe`.
+* **Distribution and Governance:** Permissive `MIT` GitHub repository (`2,748` stars) with community issue-driven evolution.
+* **Shulni Lesson:** Adopt `WASI` guest interoperability and hash-based caching; keep `Backend Tier 1` free of `LLVM 18`.
 
 ## How Shulni Surpasses or Uses This
 

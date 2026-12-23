@@ -39,7 +39,13 @@ flowchart LR
 * Rapid `v0.14.2` iteration (`5,894` stars). Note Shulni already adopts machine-readable `graph`, `budget`, and `fix-plan` JSON CLI subcommands.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Node/TypeScript-hosted `zero` CLI with JSON-first subcommands (`check`, `fix --plan`, `graph`, `size`).
+* **Agent Ergonomics:** Separates read-only diagnostics from structured patch proposals for agent loops.
+* **Interop Contract:** Emits small native binaries; lacks Shulni's pinned `abi/*.h` and `WASI 0.3` dual-tier parity.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -67,6 +73,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Node runtime breaks Misery Floor | 7 | 8 | 56 | Shulni builds `srx-sn` as pure zero-dep Rust `std`. |
 | Automated fix widens authority | 9 | 5 | 45 | Shulni marks widening fixes `auto_fixable: false`. |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Fast `npm`-adjacent onboarding and `zerolang.ai` docs aimed directly at AI-engineering teams.
+* **Distribution and Governance:** `Apache-2.0` GitHub releases backed by high developer mindshare (`5,894` stars).
+* **Shulni Lesson:** Match Zero's JSON introspection clarity inside pure zero-dep Rust; reject Node/TS runtime weight in the compiler.
 
 ## How Shulni Surpasses or Uses This
 

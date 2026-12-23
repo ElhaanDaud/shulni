@@ -39,7 +39,13 @@ flowchart LR
 * Released December 17, 2026 as an unmaintained research preview accepting zero external PRs.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`. Upstream notes known proof holes and zero third-party security audits.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Source repo groups `rattle/`, `antt/`, and `x86-model/` with Linux `x86-64` CLI scripts.
+* **Agent Ergonomics:** Ships root `AGENTS.md` and `SKILL.md` guides so coding agents construct proof-carrying functions.
+* **Interop Contract:** No portable C11 ABI header emission or cross-OS linker workflow.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -67,6 +73,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Unsound proof accepted silently | 10 | 6 | 60 | Keep Rattle out of Shulni core; require `G9`/`G10` executable checks. |
 | ARM64 / MCU target absent | 9 | 10 | 90 | Shulni emits portable strict ISO C11 (`Backend Tier 1`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Public research preview backed by viral social reach (`27,769` stars) and bundled `SKILL.md` proof demos.
+* **Distribution and Governance:** Unmaintained read-only preview accepting zero external PRs; no commercial or package-registry funnel.
+* **Shulni Lesson:** Adopt built-in `SKILL.md` documentation and contract demos; reject unmaintained preview distribution and single-architecture lock-in.
 
 ## How Shulni Surpasses or Uses This
 

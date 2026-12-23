@@ -11,7 +11,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 18 (`5` done, `0` in progress, `0` in review, `0` blocked, `13` todo, `0` backlog, `0` cancelled)
+* **Epics:** 6 | **Tasks:** 19 (`6` done, `0` in progress, `0` in review, `0` blocked, `13` todo, `0` backlog, `0` cancelled)
 * **Next Ready Task:** `t-v01-ebnf-sync` (Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar)
 <!-- srx:plan:end:summary -->
 
@@ -20,7 +20,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 <!-- srx:plan:start:epics -->
 | Epic | Status | Priority | Milestone | Progress | Title |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [`e-canon-foundation`](./epics/e-canon-foundation.md) | `done` | `p0` | `v0.0.1` | `5/5` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
+| [`e-canon-foundation`](./epics/e-canon-foundation.md) | `done` | `p0` | `v0.0.1` | `6/6` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
 | [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `0/4` | Bootstrap Parity, Real Types, and Yield Lowering |
 | [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `todo` | `p1` | `v0.2.0` | `0/5` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
 | [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `todo` | `p1` | `v0.3.0` | `0/2` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
@@ -38,6 +38,7 @@ flowchart TD
     n_t_canon_dossiers["[DONE] Verify and write 15 agentic/systems dossiers and lands"]
     n_t_canon_site_wire["[DONE] Wire canon into sn-site and update README/CHANGELOG"]
     n_t_canon_xtask_agents["[DONE] Build zero-dep sn-xtask, .agents doors, and CI checks"]
+    n_t_p2_sharbh_parity["[DONE] Complete 10-gap Sharbh-parity sweep across tooling, ag"]
     n_t_v01_ebnf_sync["[TODO] Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar"]
     n_t_v01_real_types["[TODO] Lower Result, Option, tagged enums, and fixed arrays"]
     n_t_v01_yield_hoisting["[TODO] Implement multi-block Yield state-machine hoisting"]
@@ -55,6 +56,7 @@ flowchart TD
     n_t_canon_xtask_agents --> n_t_canon_constitution
     n_t_canon_brand_specs --> n_t_canon_dossiers
     n_t_canon_dossiers --> n_t_canon_site_wire
+    n_t_canon_site_wire --> n_t_p2_sharbh_parity
     n_t_canon_site_wire --> n_t_v01_ebnf_sync
     n_t_v01_ebnf_sync --> n_t_v01_real_types
     n_t_v01_real_types --> n_t_v01_yield_hoisting
@@ -83,6 +85,7 @@ flowchart TD
 | [`t-canon-dossiers`](./tasks/t-canon-dossiers.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G0 | t-canon-brand-specs | Verify and write 15 agentic/systems dossiers and landscape |
 | [`t-canon-site-wire`](./tasks/t-canon-site-wire.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G15 | t-canon-dossiers | Wire canon into sn-site and update README/CHANGELOG |
 | [`t-canon-xtask-agents`](./tasks/t-canon-xtask-agents.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G16 | - | Build zero-dep sn-xtask, .agents doors, and CI checks |
+| [`t-p2-sharbh-parity`](./tasks/t-p2-sharbh-parity.md) | `done` | `p0` | `e-canon-foundation` | `v0.0.1` | G14, G15 | t-canon-site-wire | Complete 10-gap Sharbh-parity sweep across tooling, agents, docs, and dossiers |
 | [`t-v01-ebnf-sync`](./tasks/t-v01-ebnf-sync.md) | `todo` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G2, G15 | t-canon-site-wire | Sync guide.rs LLGUIDANCE_EBNF with frontend.rs grammar |
 | [`t-v01-real-types`](./tasks/t-v01-real-types.md) | `todo` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G9, G16 | t-v01-ebnf-sync | Lower Result, Option, tagged enums, and fixed arrays |
 | [`t-v01-yield-hoisting`](./tasks/t-v01-yield-hoisting.md) | `todo` | `p0` | `e-v01-bootstrap` | `v0.1.0` | G11, G12 | t-v01-real-types | Implement multi-block Yield state-machine hoisting |

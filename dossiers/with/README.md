@@ -37,7 +37,13 @@ flowchart LR
 * Achieves self-hosted byte-identical builds with broad editor support (`withlang-dev/*`) under `MIT`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Single self-hosted binary bundling LLVM, Clang, and linker with minimal host setup.
+* **Agent Ergonomics:** Automatically generates machine-readable agent guidance inside new projects; ships plugins for 5 editors.
+* **Interop Contract:** Direct C header consumption via `use c_import(...)`.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -65,6 +71,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Bundled LLVM exceeds Misery Floor | 7 | 7 | 49 | Shulni omits LLVM from `Backend Tier 1` and targets existing C11 compilers. |
 | Unbounded `c_import` spreads UB | 8 | 5 | 40 | Shulni isolates C behind tracked `abi/*.h` + `G16` checks. |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Batteries-included single install plus broad editor coverage (`VS Code`, `Neovim`, `JetBrains`, `Emacs`, `Zed`) for solo C migrators.
+* **Distribution and Governance:** Permissive `MIT` open-source development targeting indie and AI-infrastructure builders.
+* **Shulni Lesson:** Ship generated agent guidance out of the box (`G15`/`llms.txt`), while keeping compiler distribution tiny via `Backend Tier 1` C11.
 
 ## How Shulni Surpasses or Uses This
 

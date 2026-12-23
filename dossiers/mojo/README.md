@@ -37,7 +37,13 @@ flowchart LR
 * Stdlib opened March 2024 (`Apache-2.0`); **Mojo `1.0`** shipped August 2026 with full open-source compiler (`Apache-2.0 WITH LLVM-exception`).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured` (distinct target domains: GPU/AI kernels vs. SBC/MCU/ADE).
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** `mojo` compiler and toolchain backed by Modular's MLIR/LLVM stack and VS Code LSP.
+* **Agent Ergonomics:** High Python token familiarity minimizes syntax errors during AI-assisted kernel generation.
+* **Interop Contract:** Strong Python and GPU (NVIDIA, AMD, Apple) interop; heavy MLIR stack precludes MCU/SBC compilation.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -65,6 +71,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | MLIR dependency breaks SBC floor | 9 | 9 | 81 | Keep Mojo strictly optional `Interop` for GPU kernels only. |
 | No effect rows hide I/O | 6 | 5 | 30 | Shulni enforces explicit `! { ... }` seams (`SN-P03`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Incremental adoption for Python ML engineers replacing slow CUDA boilerplate with single-language GPU kernels.
+* **Distribution and Governance:** Open-sourced `1.0` compiler/stdlib (`Apache-2.0 WITH LLVM-exception`) paired with Modular enterprise inference platform.
+* **Shulni Lesson:** Follow the familiar-syntax adoption wedge (`Rust`-adjacent `.sn`) and incremental leaf interop (`abi/*.h`).
 
 ## How Shulni Surpasses or Uses This
 

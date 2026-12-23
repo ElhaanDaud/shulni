@@ -35,7 +35,13 @@ flowchart LR
 * Early experimental projects without production applications or MCU/GUI benchmarks.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Experimental CLI compilers emitting structured JSON diagnostics from prefix-arity or De Bruijn input.
+* **Agent Ergonomics:** Eliminates overloading and syntax sugar to shrink theoretical token count.
+* **Interop Contract:** No mature FFI ABI header contract, LSP, or cross-OS packaging story.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -63,6 +69,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Alien syntax triggers `MultiPL-E` collapse | 9 | 8 | 72 | Shulni transfers familiar Rust-subset syntax (`SN-P11`). |
 | `GPL-3.0` contaminates `MIT` core | 10 | 4 | 40 | Ban `paulprogrammer/llmlang` code linkage (`SN-P01`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Academic curiosity around minimal unambiguous prefix-arity languages for LLM generation.
+* **Distribution and Governance:** Split ecosystems (`paulprogrammer/llmlang` `GPL-3.0` with runtime exception; `rb3m/LMLang` `Apache-2.0`); no production funnel.
+* **Shulni Lesson:** Never trade pretrained LLM syntax transfer and permissive `MIT` licensing for marginal theoretical token compression.
 
 ## How Shulni Surpasses or Uses This
 

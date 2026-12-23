@@ -37,7 +37,13 @@ flowchart LR
 * Active 2026 nightly releases under dual `MIT OR Apache-2.0`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Schema-checked compiler operating strictly on canonical `*.x07.json` AST source files.
+* **Agent Ergonomics:** Eliminates syntax and whitespace errors via RFC 6902 JSON Patch mutations.
+* **Interop Contract:** Designed for autonomous agent pipelines rather than direct human editing or C header review.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -65,6 +71,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Humans cannot audit JSON AST PRs | 9 | 9 | 81 | Shulni keeps canonical plain-text `.sn` in Git (`SN-P12`). |
 | Verbose JSON inflates token cost | 7 | 7 | 49 | Shulni keeps sidecars in `target/sn-cache/` only (`G15`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Pitch zero-parse-error reliability directly to fully autonomous agent-pipeline experiments.
+* **Distribution and Governance:** Dual `MIT OR Apache-2.0` GitHub nightly releases aimed at early-adopter AI researchers.
+* **Shulni Lesson:** Keep structural patch reliability via harness-side `edit-CAS` sidecars, never by replacing plain-text Git sources.
 
 ## How Shulni Surpasses or Uses This
 

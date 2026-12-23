@@ -38,7 +38,13 @@ flowchart LR
 * **Rust `1.100.1`** (Nov 27, 2026) stabilizes `!` and core `std::alloc::Allocator`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured` (`G2` 3-arm benchmark harness ready in `crates/srx-sn/bench/llm/tasks.yaml`).
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** `cargo`, `Cargo.toml`/`Cargo.lock`, `clippy`, `rustfmt`, `cargo-deny`, `cargo-fuzz`, and `miri`.
+* **Agent Ergonomics:** Structured `--message-format=json` diagnostics and gold-standard `rust-analyzer` LSP.
+* **Interop Contract:** Stable `extern "C"` FFI boundary powering Shulni's `FoundationBridge` crate reuse.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -66,6 +72,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Constrained Rust beats Shulni on `G2` | 8 | 5 | 40 | Honest stop-loss: pause syntax expansion, keep harness on Rust. |
 | Proc-macro obscures effects/cost | 6 | 7 | 42 | Shulni bans procedural macros (`SN-AF-004`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Memory safety without GC, `crates.io` ecosystem gravity, and progressive C/C++ replacement via `extern "C"`.
+* **Distribution and Governance:** Rust Foundation stewardship, dual `MIT OR Apache-2.0`, 6-week release train, and industry-wide adoption.
+* **Shulni Lesson:** Adopt disciplined release trains, `cargo-deny` supply-chain gates, and honest `G2` comparisons against Rust baselines.
 
 ## How Shulni Surpasses or Uses This
 

@@ -36,7 +36,13 @@ flowchart LR
 * `C11` (Dec 2011) -> `C17` (2018 bugfix) -> **`C23` (`ISO/IEC 9899:2024`, Oct 31, 2024)** -> `C2y` in progress.
 * **Head-to-head benchmark vs. Shulni:** `G0` target is `<= 10%` effect overhead vs. C baseline on ARM64 (physical run pending under `SN-DEF-007`).
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Universal toolchains (`gcc`, `clang`, `msvc`, `arm-none-eabi-gcc`) driven by CMake, Make, Meson, or Cargo `cc`.
+* **Agent Ergonomics:** Decades of `clangd` LSP, GDB/LLDB debuggers, and UBSan/ASan/MSan/TSan sanitizers.
+* **Interop Contract:** De facto universal system ABI; Shulni emits strict ISO C11 headers (`abi/*.h`, `SRX_ABI_VERSION`).
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -64,6 +70,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Emitted C11 triggers silent UB | 10 | 4 | 40 | `uintN_t` traps, `memcpy`, zero-init, `-pedantic-errors -Werror`, `G9` sanitizers. |
 | C compiler eliminates `zeroize` | 10 | 6 | 60 | Ban crypto from `Backend Tier 1` C11; link external `-fno-lto` `.a` (`G17.3`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Pre-installed everywhere across OS kernels, embedded SDKs, and FFI ecosystems for over five decades.
+* **Distribution and Governance:** ISO/IEC JTC1/SC22/WG14 open international standardization implemented by independent vendors.
+* **Shulni Lesson:** Treat C11 as the universal distribution vehicle (`Backend Tier 1` leaf wedge) rather than fighting existing host build systems.
 
 ## How Shulni Surpasses or Uses This
 

@@ -26,9 +26,8 @@ const DOSSIER_BASE_FRAMEWORKS: &[&str] = &[
     "### Competitive Positioning and TCO",
     "### Jobs-to-be-Done, Personas, and Switching Costs",
     "### Failure-Mode and Effects Analysis (FMEA)",
+    "### Go-to-Market (GTM) Strategy",
 ];
-
-const DOSSIER_GTM_FRAMEWORK: &str = "### Go-to-Market (GTM) Strategy";
 
 const REQUIRED_ROOT_CONFIGS: &[&str] = &[
     "rust-toolchain.toml",
@@ -491,7 +490,7 @@ fn check_research_artifacts(repo_root: &Path, errors: &mut Vec<String>) {
 pub fn validate_dossier_frameworks(
     rel: &str,
     content: &str,
-    strict: bool,
+    _strict: bool,
     errors: &mut Vec<String>,
 ) {
     if !content.contains("## How Shulni Surpasses or Uses This") {
@@ -503,10 +502,5 @@ pub fn validate_dossier_frameworks(
         if !content.contains(heading) {
             errors.push(format!("{rel}: missing required framework '{heading}'."));
         }
-    }
-    if strict && !content.contains(DOSSIER_GTM_FRAMEWORK) {
-        errors.push(format!(
-            "{rel}: missing required framework '{DOSSIER_GTM_FRAMEWORK}' (--strict)."
-        ));
     }
 }

@@ -37,7 +37,13 @@ flowchart LR
 * Primary development moved from GitHub to Codeberg (`codeberg.org/ziglang/zig`); **`0.17.1`** shipped November 2026 (`0.16.0` April 2026, `0.17.0` October 2026).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Self-contained `zig build`, `zig test`, and `zig cc` drop-in C/C++ cross-compiler (`build.zig.zon`).
+* **Agent Ergonomics:** Clear explicit allocator arguments and community `zls` LSP support.
+* **Interop Contract:** Direct C header translation (`@cImport`) and premier cross-compilation to `wasm32`, ARM, and RISC-V.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -65,6 +71,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Agent introduces UAF in ReleaseFast | 9 | 7 | 63 | Shulni enforces 3-Stratum memory safety at compile time. |
 | `comptime` obscures error traces | 6 | 5 | 30 | Shulni avoids general `comptime` / proc-macros. |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Zero-friction drop-in C cross-compiler (`zig cc`) letting teams adopt Zig one build step at a time.
+* **Distribution and Governance:** Zig Software Foundation (`MIT`), primary hosting on Codeberg (`codeberg.org/ziglang/zig`), donation-funded independence.
+* **Shulni Lesson:** Mirror the incremental drop-in build wedge (`Backend Tier 1` C11 leaves) while keeping compile-time memory safety intact.
 
 ## How Shulni Surpasses or Uses This
 

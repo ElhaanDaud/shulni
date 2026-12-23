@@ -38,7 +38,13 @@ flowchart LR
 * Reached `v1.0.0-rc2` (`2,610` stars) with `mooncakes.io` registry and fast incremental `moon check`.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Unified `moon` CLI with `moon.mod.json` manifests and `mooncakes.io` registry.
+* **Agent Ergonomics:** Official VS Code LSP, inline `inspect` snapshot tests, and published `moonbitlang/skills` packs.
+* **Interop Contract:** Compact `WasmGC`, JS, and native outputs; requires `WasmGC` host support for smallest guests.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -66,6 +72,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Relaxed SSPL contaminates `MIT` core | 10 | 5 | 50 | Never bundle or link `moon`; allow external `.wasm` guests only. |
 | GC breaks `RP2350` SRAM ceiling | 9 | 9 | 81 | Shulni enforces zero GC (`SN-AF-001`, `SN-P08`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** All-in-one cloud `WasmGC` DX (`try.moonbitlang.com` playground, instant IDE extension, `SKILL.md` packs).
+* **Distribution and Governance:** Open `Apache-2.0` stdlib paired with non-OSI Relaxed SSPL compiler binary and commercial tooling moat.
+* **Shulni Lesson:** Match the cohesive single-binary DX and playground feel (`sn-site`), but stay strictly `MIT` and zero-GC.
 
 ## How Shulni Surpasses or Uses This
 

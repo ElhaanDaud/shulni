@@ -39,7 +39,13 @@ flowchart LR
 * Very early experimental release `v0.0.3.12` (`114` stars).
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** `fire` CLI with `SHA-256` digest-locked `fire pkg` / `fire add` package workflow.
+* **Agent Ergonomics:** Contract-locked optimization loops (`requires`/`ensures`) and browser playground (`firelang.si`).
+* **Interop Contract:** Emits `WASM` modules with `.d.ts` wrappers and native binaries via external `Zig`.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -67,6 +73,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Solver spikes stall edit loops | 7 | 7 | 49 | Shulni isolates SMT strictly outside `Tier 0` (`G1`). |
 | Grammar breaks pre-`1.0` | 6 | 8 | 48 | Shulni tracks freeze items in `features/freeze.md`. |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Frictionless web playground plus verifiable tiny `WASM` algorithm kernels for JS/TS apps.
+* **Distribution and Governance:** Permissive `MIT` solo/small-team GitHub releases (`114` stars) with minimal institutional overhead.
+* **Shulni Lesson:** Adopt `SHA-256` digest locking for packages; avoid relying on heavy external `Zig`/`Z3`/`Lean 4` binaries in core builds.
 
 ## How Shulni Surpasses or Uses This
 

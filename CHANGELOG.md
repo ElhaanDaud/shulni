@@ -2,6 +2,21 @@
 
 All notable changes to Shulni are documented in this file. This project follows SemVer.
 
+## [Unreleased]
+
+### Added
+
+* Added `rust-toolchain.toml`, `rustfmt.toml`, `about.toml`, `.srx/allowed_signers`, and `.srx/ste-glossary.toml`.
+* Added `CHANGELOG.d/README.md`, `scripts/README.md`, and out-of-workspace `fuzz/` crate with five `libfuzzer-sys` targets (`lexer`, `parser`, `ir_check`, `cas_patch`, `c11_emit`).
+* Added `.github/workflows/{docs,miri,soak,release}.yml` for fast canon validation, nightly Miri, release soaking, and SSH-signed tag releases.
+* Added `cargo xtask changelog {check,fold}`, mandatory `6/6` dossier framework checks, zero-shell checks, and `crates/sn-xtask/tests/xtask.rs`.
+* Expanded `.agents/` to `13` canonical doors and `3` hand-authored skills (`worktree-commit`, `research`, `design-refresh`) projected across Core 6 runtimes (`76` files).
+* Added `5` deep `design/` docs (`journeys`, `portal`, `settings`, `brand`, `principles`) and `4` role-based `learn/` guides (`intern`, `developer`, `architect`, `manager`).
+* Added full `features/` subsystem suite (`matrix`, `wishlist`, `plan`, `memory`, `effects`, `agentic`, `pqc`, `interop`, `tooling`).
+* Added `research/references.bib`, `research/receipts.jsonl`, and `5` domain research briefs (`memory`, `effects`, `verification`, `agents`, `security`).
+* Upgraded all `15` peer-language dossiers to `6/6` analytical frameworks (`Go-to-Market (GTM) Strategy` plus `Toolchain and Agent Workflow Contract`) and synced `design/landscape.md` and `plan/`.
+* Wired `9` additional canon docs into `crates/sn-site` within all existing size and zero-JS budgets.
+
 ## [0.0.1] - 2026-12-21
 
 ### Added

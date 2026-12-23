@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Landscape Matrix](../design/landscape.md) | [Primary Sources](./sources.md) | [Vision & SWOT](../design/vision.md) | [GTM Strategy](../design/gtm.md)
 
-This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary performance-targeting agentic languages (`9`) and systems/effect/linear baselines (`6`). Every dossier contains all five analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`) and `## How Shulni Surpasses or Uses This`.
+This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary performance-targeting agentic languages (`9`) and systems/effect/linear baselines (`6`). Every dossier contains all six analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`, `GTM`), `Toolchain and Agent Workflow Contract`, and `## How Shulni Surpasses or Uses This` (enforced by `cargo xtask docs check`).
 
 ## Group 1 — Contemporary Agentic & AI-Native Performance Languages (`9`)
 

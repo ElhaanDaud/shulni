@@ -6,7 +6,7 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Dossier Catalog](../dossiers/README.md) | [Primary Sources](../dossiers/sources.md) | [Vision & SWOT](./vision.md) | [GTM Strategy](./gtm.md)
 
-This matrix compares **Shulni (`sn` / `.sn`)** against `15` live-verified contemporary agentic languages and systems/effect baselines. Full five-framework analyses live in [dossiers/README.md](../dossiers/README.md).
+This matrix compares **Shulni (`sn` / `.sn`)** against `15` live-verified contemporary agentic languages and systems/effect baselines. All `15/15` dossiers now satisfy all `6/6` analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`, `GTM`) plus `Toolchain and Agent Workflow Contract`, enforced by `cargo xtask docs check` in [dossiers/README.md](../dossiers/README.md).
 
 ## 1. Master 16-Language Comparison Matrix
 
@@ -43,3 +43,10 @@ This matrix compares **Shulni (`sn` / `.sn`)** against `15` live-verified contem
 * **Supply-chain & license isolation (`SN-P01`):** Exclude `Relaxed SSPL` (`MoonBit`), `GPL-3.0` (`LLMLang`), and un-audited preview exceptions (`Rattle`) from compiler linkage.
 * **Human auditability (`SN-P12`):** Reject JSON-only (`X07`) and De Bruijn (`LLMLang`) syntax that hides malicious patches from PR reviewers.
 * **Cryptographic opacity (`SN-P02`):** None of the `15` peers enforces compiler-level `Secret<T>` opacity plus external `-fno-lto` archive isolation by default.
+
+## 4. Track 1 vs. Track 2 GTM and Toolchain Synthesis
+
+| Track | Members | Dominant GTM Wedge | Toolchain Pattern | Shulni Adoption Decision |
+| :--- | :--- | :--- | :--- | :--- |
+| **Track 1: Contemporary Agentic** (`9`) | `Rattle`, `Zero`, `Blood`, `MoonBit`, `Fire`, `Mojo`, `With`, `X07`, `LLMLang` | `SKILL.md` packs, web playgrounds, JSON CLIs, or MLIR GPU wedges | Often heavy (`LLVM 18`, Node/TS, MLIR, `Z3`) or non-OSI (`SSPL`, `GPL-3.0`) | Adopt JSON introspection, `SKILL.md`, and `SHA-256` digest hygiene in zero-dep `MIT` Rust; reject heavy host runtimes and opaque JSON/De Bruijn source text. |
+| **Track 2: Systems, Effect & Linear** (`6`) | `Rust`, `Zig`, `C11/C23`, `Koka`, `Austral`, `Vale` | Incremental C interop (`zig cc`, `extern "C"`), peer-reviewed papers, or safety essays | Mature sanitizers, LSPs, or compact C emitters | Reuse `Rust` (`FoundationBridge`) and strict `ISO C11` (`Backend Tier 1`); combine non-storable borrows (`Austral`), generational `Handle<T>` (`Vale`), and single-shot effects (`Koka`). |

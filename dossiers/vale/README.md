@@ -36,7 +36,13 @@ flowchart LR
 * `ValeLang/Vale` is officially archived.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Archived prototype toolchain; successor work moved to `valen-lang/Valen`.
+* **Agent Ergonomics:** No active LSP, package manager, or CI conformance suite on the archived repo.
+* **Interop Contract:** Historical reference for single-owner generational references and fearless FFI experiments.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -64,6 +70,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Archived compiler rots | 10 | 10 | 100 | `Disqualified` for linkage; clean-room pattern only. |
 | Generation counter wraps (ABA) | 9 | 3 | 27 | `u32` generation counter in `Handle<T>` retires exhausted slots. |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Deep technical blog posts and sponsorship appeals comparing generational references against Rust and GC.
+* **Distribution and Governance:** Officially archived under `Apache-2.0`; demonstrates single-maintainer burnout risk without anchor apps.
+* **Shulni Lesson:** Fund sustainability through real Trinity anchor workloads (`Prangri` + `Sharbh`) and zero-external-dep `srx-sn` simplicity.
 
 ## How Shulni Surpasses or Uses This
 

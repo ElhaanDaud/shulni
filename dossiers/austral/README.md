@@ -35,7 +35,13 @@ flowchart LR
 * Reference compiler plus community Rust rewrite (`lambdaclass/austral.rs`). Small ecosystem, minimal production adoption.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** Reference compiler plus community Rust rewrite (`lambdaclass/austral.rs`) emitting C source.
+* **Agent Ergonomics:** Crisp, short, anti-magic specification readable in one sitting; minimal LSP/IDE ecosystem.
+* **Interop Contract:** Straightforward C emission without runtime GC or hidden exception tables.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -63,6 +69,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Pure linear types block cyclic UIs | 7 | 8 | 56 | Shulni pairs Stratum 2 borrows with Stratum 3 `Handle<T>`. |
 | Ada-like syntax hurts `7B`–`14B` LLMs | 6 | 7 | 42 | Shulni uses Rust-transfer surface syntax (`SN-P11`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Long-form technical design essays articulating simplicity, linearity, and capability security against C/Rust complexity.
+* **Distribution and Governance:** Permissive `Apache-2.0 WITH LLVM-exception` community project with modest adoption velocity.
+* **Shulni Lesson:** Clear architecture writing earns early technical trust, but real internal dogfooding (`Prangri`, `Sharbh`) sustains delivery.
 
 ## How Shulni Surpasses or Uses This
 

@@ -36,7 +36,7 @@ fn bare_arxiv_and_mermaid_html_detection() {
 }
 
 #[test]
-fn dossier_framework_validation_supports_strict_gtm() {
+fn dossier_framework_validation_requires_all_six_frameworks() {
     let base = "\
 ## How Shulni Surpasses or Uses This
 ### SWOT Analysis
@@ -45,18 +45,9 @@ fn dossier_framework_validation_supports_strict_gtm() {
 ### Jobs-to-be-Done, Personas, and Switching Costs
 ### Failure-Mode and Effects Analysis (FMEA)
 ";
-    let mut errors_non_strict = Vec::new();
-    validate_dossier_frameworks(
-        "dossiers/demo/README.md",
-        base,
-        false,
-        &mut errors_non_strict,
-    );
-    assert!(errors_non_strict.is_empty());
-
-    let mut errors_strict = Vec::new();
-    validate_dossier_frameworks("dossiers/demo/README.md", base, true, &mut errors_strict);
-    assert!(errors_strict.iter().any(|e| e.contains("Go-to-Market")));
+    let mut errors_missing = Vec::new();
+    validate_dossier_frameworks("dossiers/demo/README.md", base, false, &mut errors_missing);
+    assert!(errors_missing.iter().any(|e| e.contains("Go-to-Market")));
 
     let full = format!("{base}### Go-to-Market (GTM) Strategy\n");
     let mut errors_full = Vec::new();

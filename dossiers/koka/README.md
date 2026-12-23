@@ -37,7 +37,13 @@ flowchart LR
 * Active research-backed `Apache-2.0` project; gold standard reference for ergonomic algebraic effect typing.
 * **Head-to-head benchmark vs. Shulni:** `Unmeasured`.
 
-## Five Analytical Frameworks
+## Toolchain and Agent Workflow Contract
+
+* **Build / Manifest:** `koka` compiler targeting host C via the Perceus reference-counting runtime.
+* **Agent Ergonomics:** Official VS Code extension with inferred type and effect-row hover tooltips.
+* **Interop Contract:** Compiles to portable C with experimental JS/Wasm targets; Perceus heap runtime limits bare-metal embedding.
+
+## Six Analytical Frameworks
 
 ### SWOT Analysis
 | Quadrant | Assessment |
@@ -65,6 +71,11 @@ flowchart LR
 | :--- | :---: | :---: | :---: | :--- |
 | Heap RC breaks `RP2350` zero-heap | 9 | 9 | 81 | Shulni uses 3-Stratum arenas/handles (`SN-AF-002`). |
 | Multi-shot breaks replay determinism | 8 | 5 | 40 | Shulni restricts effects to single-shot (`SN-AF-006`). |
+
+### Go-to-Market (GTM) Strategy
+* **Adoption Wedge:** Academic credibility through peer-reviewed papers (PLDI, EPTCS) and Microsoft Research technical reports.
+* **Distribution and Governance:** Permissive `Apache-2.0` research-led community repository with focused contributor velocity.
+* **Shulni Lesson:** Ground core mechanisms in peer-reviewed `T1` literature while targeting production ADE/GUI/MCU workloads directly.
 
 ## How Shulni Surpasses or Uses This
 
