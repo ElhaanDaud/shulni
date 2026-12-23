@@ -674,7 +674,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 .gallery-img--wide { aspect-ratio: 16 / 9; object-fit: cover; }
 .gallery-img--banner { aspect-ratio: 2 / 1; object-fit: contain; padding: 0.4rem; background: #070A0F; }
 .gallery-img--square { aspect-ratio: 1 / 1; object-fit: contain; padding: 0.75rem; background: #070A0F; }
-.gallery-img--mono { aspect-ratio: 1 / 1; object-fit: contain; padding: 1rem; background: #F6F8FA; }
+.gallery-card .gallery-img--mono { aspect-ratio: 1 / 1; object-fit: contain; padding: 1rem; background: #F6F8FA; }
 .gallery-label { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: auto; padding: 0.65rem 0.9rem; font-size: 0.82rem; border-top: 1px solid var(--sn-border); }
 
 /* Footer */
