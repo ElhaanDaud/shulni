@@ -1655,101 +1655,161 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
         ));
     }
     s.push_str(
-        "</tbody></table></div>\n<h2>Official Brand Assets</h2>\n<div class=\"grid grid-2\">\n",
+        "</tbody></table></div>\n<h2>Brand Asset Gallery</h2>\n<section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Brand Asset Gallery\">\n<div class=\"carousel-track\" tabindex=\"0\">\n",
     );
-    for (file, label, cls) in [
+    let wide_items: &[(&str, &str, &str, bool)] = &[
         (
             "trinity-banner.jpg",
             "Sharbh Trinity Banner",
             "gallery-img--wide",
+            true,
         ),
-        ("hero.jpg", "Shulni Hero", "gallery-img--wide"),
-        ("social-banner.jpg", "Social Banner", "gallery-img--wide"),
+        ("hero.jpg", "Shulni Hero", "gallery-img--wide", false),
+        (
+            "social-banner.jpg",
+            "Social Banner",
+            "gallery-img--wide",
+            false,
+        ),
         (
             "social-preview.png",
             "GitHub Social Preview",
             "gallery-img--banner",
+            false,
         ),
-    ] {
+    ];
+    let wide_len = wide_items.len();
+    let mut wide_dots = String::new();
+    for (idx, (file, label, cls, full_width)) in wide_items.iter().enumerate() {
+        let prev = (idx + wide_len - 1) % wide_len;
+        let next = (idx + 1) % wide_len;
         let url = resolver.asset(&format!("brand/{file}"));
-        let (w, h) = data.brand_dims.get(file).copied().unwrap_or((1024, 1024));
+        let (w, h) = data.brand_dims.get(*file).copied().unwrap_or((1024, 1024));
+        let card_cls = if *full_width {
+            "carousel-slide gallery-card gallery-card--full"
+        } else {
+            "carousel-slide gallery-card"
+        };
         s.push_str(&format!(
-            "<div class=\"gallery-card\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><div class=\"gallery-label\"><span>{label}</span><a href=\"{url}\">{file}</a></div></div>\n"
+            "<figure id=\"brand-art-{idx}\" class=\"{card_cls}\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><figcaption class=\"gallery-label\"><span>{label}</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{url}\">{file}</a><a class=\"carousel-btn\" href=\"#brand-art-{prev}\" aria-label=\"Previous slide\">&larr;</a><a class=\"carousel-btn\" href=\"#brand-art-{next}\" aria-label=\"Next slide\">&rarr;</a></span></figcaption></figure>\n"
+        ));
+        wide_dots.push_str(&format!(
+            "<a class=\"carousel-dot\" href=\"#brand-art-{idx}\">{label}</a>"
         ));
     }
-    s.push_str("</div>\n<h3>Emblems &amp; Marks</h3>\n<div class=\"grid-5\">\n");
-    for (file, label, cls) in [
+    s.push_str(&format!(
+        "</div>\n<nav class=\"carousel-dots\" aria-label=\"Brand artwork slides\">{wide_dots}</nav>\n</section>\n<h3>Emblems &amp; Marks</h3>\n<section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Emblems and Marks\">\n<div class=\"carousel-track\" tabindex=\"0\">\n"
+    ));
+    let mark_items: &[(&str, &str, &str)] = &[
         ("face.jpg", "Shulni Face Card", "gallery-img--square"),
         ("emblem.jpg", "Shulni Emblem", "gallery-img--square"),
         ("icon.jpg", "Shulni App Icon", "gallery-img--square"),
         ("mark.svg", "Geometric Mark (SVG)", "gallery-img--square"),
         ("mono.svg", "Monochrome Mark (SVG)", "gallery-img--mono"),
-    ] {
+    ];
+    let mark_len = mark_items.len();
+    let mut mark_dots = String::new();
+    for (idx, (file, label, cls)) in mark_items.iter().enumerate() {
+        let prev = (idx + mark_len - 1) % mark_len;
+        let next = (idx + 1) % mark_len;
         let url = resolver.asset(&format!("brand/{file}"));
-        let (w, h) = data.brand_dims.get(file).copied().unwrap_or((1024, 1024));
+        let (w, h) = data.brand_dims.get(*file).copied().unwrap_or((1024, 1024));
         s.push_str(&format!(
-            "<div class=\"gallery-card\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><div class=\"gallery-label\"><span>{label}</span><a href=\"{url}\">{file}</a></div></div>\n"
+            "<figure id=\"brand-mark-{idx}\" class=\"carousel-slide carousel-slide--compact gallery-card\"><img class=\"{cls}\" src=\"{url}\" alt=\"{label}\" width=\"{w}\" height=\"{h}\" loading=\"lazy\"><figcaption class=\"gallery-label\"><span>{label}</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{url}\">{file}</a><a class=\"carousel-btn\" href=\"#brand-mark-{prev}\" aria-label=\"Previous slide\">&larr;</a><a class=\"carousel-btn\" href=\"#brand-mark-{next}\" aria-label=\"Next slide\">&rarr;</a></span></figcaption></figure>\n"
+        ));
+        mark_dots.push_str(&format!(
+            "<a class=\"carousel-dot\" href=\"#brand-mark-{idx}\">{label}</a>"
         ));
     }
-    s.push_str("</div>\n<h3>Wallpapers</h3>\n");
-    s.push_str(
-        "<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Device</th><th>Resolution</th><th>Artwork</th><th>Download</th></tr></thead><tbody>\n",
-    );
-    let wallpapers: &[(&str, &str, &str, &str)] = &[
-        (
-            "Desktop (16:9)",
-            "2560&times;1440",
-            "Trinity Banner v6c",
-            "desktop-trinity-2560x1440.jpg",
-        ),
-        (
-            "Desktop (16:9)",
-            "2560&times;1440",
-            "Shulni Hero",
-            "desktop-shulni-2560x1440.jpg",
-        ),
-        (
-            "Ultrawide (21:9)",
-            "3440&times;1440",
-            "Trinity Banner v6c",
-            "ultrawide-trinity-3440x1440.jpg",
-        ),
-        (
-            "Ultrawide (21:9)",
-            "3440&times;1440",
-            "Shulni Hero",
-            "ultrawide-shulni-3440x1440.jpg",
-        ),
-        (
-            "Mobile (9:19.5)",
-            "1290&times;2796",
-            "Trinity Banner v6c",
-            "mobile-trinity-1290x2796.jpg",
-        ),
-        (
-            "Mobile (9:19.5)",
-            "1290&times;2796",
-            "Shulni Hero",
-            "mobile-shulni-1290x2796.jpg",
-        ),
-    ];
-    for (device, res, artwork, file) in wallpapers {
-        let link = match target {
+    s.push_str(&format!(
+        "</div>\n<nav class=\"carousel-dots\" aria-label=\"Emblems and marks slides\">{mark_dots}</nav>\n</section>\n<h3>Wallpapers</h3>\n"
+    ));
+    let wp_total = data.wallpapers.len();
+    let wp_desktop = data
+        .wallpapers
+        .iter()
+        .filter(|w| w.device_kind == "desktop")
+        .count();
+    let wp_ultrawide = data
+        .wallpapers
+        .iter()
+        .filter(|w| w.device_kind == "ultrawide")
+        .count();
+    let wp_mobile = data
+        .wallpapers
+        .iter()
+        .filter(|w| w.device_kind == "mobile")
+        .count();
+    s.push_str(&format!(
+        "<div class=\"wp-stage\">\n\
+<input class=\"carousel-radio\" type=\"radio\" name=\"wp-filter\" id=\"wp-all\" checked>\
+<input class=\"carousel-radio\" type=\"radio\" name=\"wp-filter\" id=\"wp-desktop\">\
+<input class=\"carousel-radio\" type=\"radio\" name=\"wp-filter\" id=\"wp-ultrawide\">\
+<input class=\"carousel-radio\" type=\"radio\" name=\"wp-filter\" id=\"wp-mobile\">\n\
+<div class=\"wp-filter-bar\" role=\"group\" aria-label=\"Filter wallpapers by device\">\
+<label class=\"wp-filter-pill\" for=\"wp-all\">All ({wp_total})</label>\
+<label class=\"wp-filter-pill\" for=\"wp-desktop\">Desktop 16:9 ({wp_desktop})</label>\
+<label class=\"wp-filter-pill\" for=\"wp-ultrawide\">Ultrawide 21:9 ({wp_ultrawide})</label>\
+<label class=\"wp-filter-pill\" for=\"wp-mobile\">Mobile 9:19.5 ({wp_mobile})</label>\
+</div>\n\
+<section class=\"brand-carousel\" aria-roledescription=\"carousel\" aria-label=\"Wallpapers\">\n\
+<div class=\"carousel-track\" tabindex=\"0\">\n"
+    ));
+    let mut wp_dots = String::new();
+    let mut wp_rows = String::new();
+    for (idx, wp) in data.wallpapers.iter().enumerate() {
+        let prev = if wp_total == 0 {
+            0
+        } else {
+            (idx + wp_total - 1) % wp_total
+        };
+        let next = if wp_total == 0 {
+            0
+        } else {
+            (idx + 1) % wp_total
+        };
+        let file = html_escape(&wp.filename);
+        let label = html_escape(&wp.label);
+        let device = html_escape(&wp.device_label);
+        let res = html_escape(&wp.resolution);
+        let kind = html_escape(&wp.device_kind);
+        let extra = if wp.device_kind == "mobile" {
+            " carousel-slide--mobile"
+        } else {
+            ""
+        };
+        match target {
             SiteTarget::Website => {
-                let url = resolver.asset(&format!("wallpapers/{file}"));
-                format!("<a href=\"{url}\" download=\"{file}\">{file}</a>")
+                let url = html_escape(&resolver.asset(&format!("wallpapers/{}", wp.filename)));
+                s.push_str(&format!(
+                    "<figure id=\"wp-slide-{idx}\" data-wp=\"{kind}\" class=\"carousel-slide{extra} gallery-card\"><img src=\"{url}\" alt=\"{label} — {device} ({res})\" width=\"{}\" height=\"{}\" loading=\"lazy\"><figcaption class=\"gallery-label\"><span>{label} &middot; <code>{res}</code></span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{url}\" download=\"{file}\">Download</a><a class=\"carousel-btn\" href=\"#wp-slide-{prev}\" aria-label=\"Previous slide\">&larr;</a><a class=\"carousel-btn\" href=\"#wp-slide-{next}\" aria-label=\"Next slide\">&rarr;</a></span></figcaption></figure>\n",
+                    wp.width, wp.height
+                ));
+                wp_rows.push_str(&format!(
+                    "<tr data-wp=\"{kind}\"><td>{device}</td><td class=\"nowrap\"><code>{res}</code></td><td>{label}</td><td><a href=\"{url}\" download=\"{file}\">{file}</a></td></tr>\n"
+                ));
             }
             SiteTarget::GhPages => {
-                format!(
-                    "<a href=\"{CANONICAL_ORIGIN}/assets/wallpapers/{file}\" rel=\"noopener noreferrer\">{file}</a>"
-                )
+                let url = format!("{CANONICAL_ORIGIN}/assets/wallpapers/{file}");
+                s.push_str(&format!(
+                    "<figure id=\"wp-slide-{idx}\" data-wp=\"{kind}\" class=\"carousel-slide{extra} carousel-slide--gh gallery-card\"><div><span class=\"status-pill status-pill--accent\">{device}</span><h3>{label}</h3><p class=\"muted\"><code>{res}</code></p></div><figcaption class=\"gallery-label\"><a href=\"{url}\" rel=\"noopener noreferrer\">{file}</a><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"#wp-slide-{prev}\" aria-label=\"Previous slide\">&larr;</a><a class=\"carousel-btn\" href=\"#wp-slide-{next}\" aria-label=\"Next slide\">&rarr;</a></span></figcaption></figure>\n"
+                ));
+                wp_rows.push_str(&format!(
+                    "<tr data-wp=\"{kind}\"><td>{device}</td><td class=\"nowrap\"><code>{res}</code></td><td>{label}</td><td><a href=\"{url}\" rel=\"noopener noreferrer\">{file}</a></td></tr>\n"
+                ));
             }
-        };
-        s.push_str(&format!(
-            "<tr><td>{device}</td><td class=\"nowrap\"><code>{res}</code></td><td>{artwork}</td><td>{link}</td></tr>\n"
+        }
+        wp_dots.push_str(&format!(
+            "<a class=\"carousel-dot\" data-wp=\"{kind}\" href=\"#wp-slide-{idx}\">{label}</a>"
         ));
     }
-    s.push_str("</tbody></table></div>\n");
+    s.push_str(&format!(
+        "</div>\n<nav class=\"carousel-dots\" aria-label=\"Wallpaper slides\">{wp_dots}</nav>\n</section>\n\
+<div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Device</th><th>Resolution</th><th>Artwork</th><th>Download</th></tr></thead><tbody>\n{wp_rows}</tbody></table></div>\n</div>\n\
+<h2 id=\"origin\">Why the Name Shulni?</h2>\n\
+<div class=\"card prose\"><p>In classical Indian iconography, <strong>Shulini</strong> (<em>Ugra-Shulini</em>) forms the first wing of Sharabheshwara. In the Sharbh Trinity, Shulni represents the Right-Hand Path (<em>Dakshinacara</em>): strict ISO C11 output, zero heap surprises, and deterministic compilation across every target.</p>\
+<p class=\"muted\">Trinity brand kits: <a href=\"https://sharbh.dev/brand/\" rel=\"noopener noreferrer\">sharbh.dev/brand/</a> &middot; <a href=\"https://prangri.dev/brand/\" rel=\"noopener noreferrer\">prangri.dev/brand/</a>. Exploration drafts and social media packs are excluded from public site builds.</p></div>\n"
+    ));
     s
 }
 

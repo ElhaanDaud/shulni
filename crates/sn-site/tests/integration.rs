@@ -443,10 +443,26 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
             .join("assets/wallpapers/desktop-shulni-2560x1440.jpg")
             .is_file()
     );
+    assert!(
+        web_out
+            .join("assets/wallpapers/desktop-shulni-spear-plant-2560x1440.jpg")
+            .is_file()
+    );
+    assert!(
+        web_out
+            .join("assets/wallpapers/mobile-shulni-crest-1290x2796.jpg")
+            .is_file()
+    );
     let web_brand =
         fs::read_to_string(web_out.join("brand/index.html")).map_err(|e| e.to_string())?;
     assert!(web_brand.contains("<h3>Wallpapers</h3>"));
+    assert!(web_brand.contains("brand-carousel"));
+    assert!(web_brand.contains("carousel-track"));
+    assert!(web_brand.contains("wp-stage"));
+    assert!(web_brand.contains("id=\"origin\""));
     assert!(web_brand.contains("/assets/wallpapers/desktop-shulni-2560x1440.jpg"));
+    assert!(web_brand.contains("/assets/wallpapers/desktop-shulni-spear-plant-2560x1440.jpg"));
+    assert!(web_brand.contains("/assets/wallpapers/mobile-shulni-crest-1290x2796.jpg"));
     assert!(web_brand.contains("download=\"desktop-shulni-2560x1440.jpg\""));
     let _ = fs::remove_dir_all(&web_out);
 
@@ -464,7 +480,11 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
     let gh_brand =
         fs::read_to_string(gh_out.join("brand/index.html")).map_err(|e| e.to_string())?;
     assert!(gh_brand.contains("<h3>Wallpapers</h3>"));
+    assert!(gh_brand.contains("brand-carousel"));
     assert!(gh_brand.contains("https://shulni.dev/assets/wallpapers/desktop-shulni-2560x1440.jpg"));
+    assert!(
+        gh_brand.contains("https://shulni.dev/assets/wallpapers/mobile-shulni-crest-1290x2796.jpg")
+    );
     let _ = fs::remove_dir_all(&gh_out);
     Ok(())
 }
