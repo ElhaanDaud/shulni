@@ -13,6 +13,8 @@
 </p>
 <!-- srx:sync:end:one_liner -->
 
+<p align="center"><sub>Pronounced <strong><code>SHOOL-nee</code></strong> (<code>/ˈʃuːlniː/</code>) · <a href="./brand/VOICE.md">Verbal Identity Kit</a></sub></p>
+
 <!-- srx:sync:start:badges -->
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-059669?style=flat-square" alt="License: Apache-2.0" /></a>
@@ -142,7 +144,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
   <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing emerald-green winged Shulni on the viewer-left, marbled emerald-sapphire Sharbh at the center apex, and cosmic sapphire-blue winged Prangri on the viewer-right" width="100%" />
 </p>
 
-In classical Indian iconography, **Shulini** (*Ugra-Shulini*) wields the trident (*Trishula*) and forms one wing of Sharabheshwara. In the Sharbh Trinity, Shulni stands for strict order, static verification, and clear invariants before execution. See [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) for full artwork and token specs.
+In classical Indian iconography, **Shulini** carries the trident and represents focused discipline. **Shulni** (`SHOOL-nee`) applies that discipline to systems programming: strict order, static verification, and clear invariants before execution. See [brand/ICONOGRAPHY.md](./brand/ICONOGRAPHY.md) for artwork and token rules.
 
 ---
 
@@ -166,5 +168,5 @@ In classical Indian iconography, **Shulini** (*Ugra-Shulini*) wields the trident
 <!-- srx:sync:end:license_footer -->
 
 * **Community:** [SECURITY.md](./SECURITY.md) · [CONDUCT.md](./CONDUCT.md) · [SUPPORT.md](./SUPPORT.md) · [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) · [CHANGELOG.md](./CHANGELOG.md).
-* **Brand and rules:** [AGENTS.md](./AGENTS.md) · [principles/README.md](./principles/README.md) · [adr/README.md](./adr/README.md) · [brand/DESIGN.md](./brand/DESIGN.md).
+* **Brand and rules:** [AGENTS.md](./AGENTS.md) · [principles/README.md](./principles/README.md) · [adr/README.md](./adr/README.md) · [brand/DESIGN.md](./brand/DESIGN.md) · [brand/VOICE.md](./brand/VOICE.md).
 * **Investor thesis (informational only):** [sharbh.dev/investors/#labs](https://sharbh.dev/investors/#labs) (canonical Sharbh Trinity zero-JS thesis deck).
