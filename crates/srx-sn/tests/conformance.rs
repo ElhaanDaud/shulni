@@ -6090,8 +6090,14 @@ fn v02_sn_stdlib_packages_verify_locks_mcu_profile_and_execute_under_ubsan() -> 
     let mcu_app_dir = dir.join("mcu_app");
     let mcu_src_dir = mcu_app_dir.join("src");
     fs::create_dir_all(&mcu_src_dir).map_err(|e| e.to_string())?;
-    let base_abs = repo_root.join("stdlib/sn-base").display().to_string();
-    let sys_abs = repo_root.join("stdlib/sn-sys").display().to_string();
+    let escape_toml = |p: PathBuf| {
+        p.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let base_abs = escape_toml(repo_root.join("stdlib/sn-base"));
+    let sys_abs = escape_toml(repo_root.join("stdlib/sn-sys"));
     let mcu_manifest = mcu_app_dir.join("sn.toml");
     fs::write(
         &mcu_manifest,
@@ -6170,7 +6176,7 @@ int main(void) {
         srx_sn::c11::write_artifacts(&artifacts, &out_dir, &abi_dir, crate_name)?;
         let c_path = out_dir.join(format!("{crate_name}.c"));
         let driver_path = out_dir.join("driver.c");
-        let bin_path = out_dir.join("run");
+        let bin_path = out_dir.join(format!("run{}", std::env::consts::EXE_SUFFIX));
         fs::write(&driver_path, driver_c).map_err(|e| e.to_string())?;
         tc.compile_and_link(
             &out_dir,
