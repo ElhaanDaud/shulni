@@ -43,6 +43,13 @@ const KEYWORDS: &[&str] = &[
     "false",
 ];
 
+const ITEM_ATTRIBUTES: &[&str] = &[
+    "@allow_secret",
+    "@crypto_leaf",
+    "@no_trap",
+    "@trusted_extern",
+];
+
 const PRIMITIVE_TYPES: &[&str] = &[
     "Unit",
     "Bool",
@@ -354,6 +361,28 @@ fn format_effects(effects: &[Effect]) -> String {
     format!("! {{{}}}", names.join(", "))
 }
 
+fn format_item_attrs(attrs: frontend::ItemAttrs) -> String {
+    attrs
+        .canonical_names()
+        .into_iter()
+        .map(|n| format!("@{n}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn count_contracts(contracts: &[frontend::Contract]) -> (usize, usize, usize) {
+    let guards = contracts
+        .iter()
+        .filter(|c| !c.is_ensures && c.fallback.is_some())
+        .count();
+    let plain_requires = contracts
+        .iter()
+        .filter(|c| !c.is_ensures && c.fallback.is_none())
+        .count();
+    let ensures = contracts.iter().filter(|c| c.is_ensures).count();
+    (guards, plain_requires, ensures)
+}
+
 /// Renders LSP `Diagnostic[]` with `K-INV-12` secret scrubbing.
 pub fn diagnostics_json(doc: &DocumentState) -> Json {
     let items = doc
@@ -448,12 +477,15 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
     }
     for ex in &ast.externs {
         let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, ex.span);
+        let attrs = format_item_attrs(ex.attrs);
+        let detail = if attrs.is_empty() {
+            format!("extern fn {}", format_effects(&ex.effects))
+        } else {
+            format!("{attrs} extern fn {}", format_effects(&ex.effects))
+        };
         items.push(Json::obj([
             ("name", Json::s(ex.name.clone())),
-            (
-                "detail",
-                Json::s(format!("extern fn {}", format_effects(&ex.effects))),
-            ),
+            ("detail", Json::s(detail)),
             ("kind", Json::Number(12)),
             ("range", lsp_range_json(sl, sc, el, ec)),
             (
@@ -469,12 +501,21 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
             .as_deref()
             .map(format_effects)
             .unwrap_or_else(|| "! {?}".to_owned());
-        let detail = doc
+        let mut detail = doc
             .ir
             .as_ref()
             .and_then(|ir| ir.functions.iter().find(|fi| fi.name == f.name))
             .map(|fi| format!("{eff_text} | frame {} B", fi.frame_layout.frame_bytes))
             .unwrap_or(eff_text);
+        let attrs = format_item_attrs(f.attrs);
+        if !attrs.is_empty() {
+            detail = format!("{attrs} {detail}");
+        }
+        let (guards, _, _) = count_contracts(&f.contracts);
+        if guards > 0 {
+            let noun = if guards == 1 { "guard" } else { "guards" };
+            let _ = write!(detail, " | {guards} {noun}");
+        }
         items.push(Json::obj([
             ("name", Json::s(f.name.clone())),
             ("detail", Json::s(detail)),
@@ -515,12 +556,26 @@ fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
                 .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
                 .collect();
             let eff = f.effects.as_deref().map(format_effects).unwrap_or_default();
+            let attr_names = f.attrs.canonical_names();
+            let attr_prefix = if attr_names.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{}\n",
+                    attr_names
+                        .into_iter()
+                        .map(|n| format!("@{n}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            };
             let mut out = format!(
-                "```shulni\n{vis}fn {}({}) -> {} {eff}\n```",
+                "```shulni\n{attr_prefix}{vis}fn {}({}) -> {} {eff}\n```",
                 f.name,
                 params.join(", "),
                 format_ty(&f.ret_ty)
             );
+            let (guards, _, _) = count_contracts(&f.contracts);
             if let Some(fi) = doc
                 .ir
                 .as_ref()
@@ -537,6 +592,11 @@ fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
                     fi.frame_layout.frame_bytes,
                     f.contracts.len()
                 );
+                if guards > 0 {
+                    let _ = write!(out, " | *Seam Guards:* `{guards}` (`requires ... else`)");
+                }
+            } else if guards > 0 {
+                let _ = write!(out, "\n\n*Seam Guards:* `{guards}` (`requires ... else`)");
             }
             return Some(out);
         }
@@ -595,13 +655,37 @@ fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
                 .iter()
                 .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
                 .collect();
-            return Some(format!(
-                "```shulni\nextern fn {}({}) -> {} {}\n```",
+            let attr_names = ex.attrs.canonical_names();
+            let attr_prefix = if attr_names.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{}\n",
+                    attr_names
+                        .into_iter()
+                        .map(|n| format!("@{n}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                )
+            };
+            let mut out = format!(
+                "```shulni\n{attr_prefix}extern fn {}({}) -> {} {}\n```",
                 ex.name,
                 params.join(", "),
                 format_ty(&ex.ret_ty),
                 format_effects(&ex.effects)
-            ));
+            );
+            if ex.attrs.is_trusted_extern {
+                out.push_str(
+                    "\n\n`@trusted_extern`: pairs with `@no_trap` to permit calls from `@no_trap` functions.",
+                );
+            }
+            if ex.attrs.is_allow_secret {
+                out.push_str(
+                    "\n\n`@allow_secret`: permitted `Secret<T>` handle boundary (`SN-INV-01`).",
+                );
+            }
+            return Some(out);
         }
         if let Some(iface) = ast.interfaces.iter().find(|i| i.name == word) {
             let vis = if iface.is_pub { "pub " } else { "" };
@@ -631,6 +715,18 @@ fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
         ),
         "ArenaSlice" => Some(
             "`ArenaSlice`: `16 B` offset-only descriptor (`arena_id`, `offset`, `len`, `reserved`) safe across yield points (`G12`).".to_owned(),
+        ),
+        "no_trap" => Some(
+            "`@no_trap`: compile-time linear `O(AST)` trap-freedom lint. Allows modular `+`/`-`/`*`, masked shifts, unsigned bounded indexing, `requires ... else <err>` guards, and `@trusted_extern` callees.".to_owned(),
+        ),
+        "trusted_extern" => Some(
+            "`@trusted_extern`: pairs with `@no_trap` on an `extern fn` so `@no_trap` functions can call it; declarations must match across modules.".to_owned(),
+        ),
+        "crypto_leaf" => Some(
+            "`@crypto_leaf`: constant-time crypto boundary excluded from `Backend Tier 1` ISO C11 and `Backend Tier 2` WASM (`C11_NO_CRYPTO` / `WASM_NO_CRYPTO`).".to_owned(),
+        ),
+        "allow_secret" => Some(
+            "`@allow_secret`: permits an `extern fn` to accept opaque `Secret<T>` handles across an audited FFI boundary (`SN-INV-01`).".to_owned(),
         ),
         _ => None,
     }
@@ -829,6 +925,15 @@ pub fn completion_json(doc: &DocumentState) -> Json {
                 ("label", Json::s(eff)),
                 ("kind", Json::Number(13)),
                 ("detail", Json::s("effect")),
+            ]));
+        }
+    }
+    for &attr in ITEM_ATTRIBUTES {
+        if seen.insert(attr.to_owned()) {
+            items.push(Json::obj([
+                ("label", Json::s(attr)),
+                ("kind", Json::Number(14)),
+                ("detail", Json::s("attribute")),
             ]));
         }
     }
@@ -1056,6 +1161,40 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
     };
     let lines: Vec<&str> = doc.text.lines().collect();
     let mut hints = Vec::new();
+    for ex in &ast.externs {
+        if ex.attrs.is_empty() {
+            continue;
+        }
+        let sig_line0 = ex.span.line.saturating_sub(1);
+        if sig_line0 < start_line0 || sig_line0 > end_line0 {
+            continue;
+        }
+        let col_u16 = lines
+            .get(sig_line0)
+            .map_or(0, |l| l.encode_utf16().count() as i64);
+        let label = format!(
+            "{} · {}",
+            ex.attrs
+                .canonical_names()
+                .into_iter()
+                .map(|n| format!("@{n}"))
+                .collect::<Vec<_>>()
+                .join(" · "),
+            format_effects(&ex.effects)
+        );
+        hints.push(Json::obj([
+            (
+                "position",
+                Json::obj([
+                    ("line", Json::Number(sig_line0 as i64)),
+                    ("character", Json::Number(col_u16)),
+                ]),
+            ),
+            ("label", Json::s(label)),
+            ("kind", Json::Number(1)),
+            ("paddingLeft", Json::Bool(true)),
+        ]));
+    }
     for f in &ast.functions {
         let sig_line0 = f.span.line.saturating_sub(1);
         if sig_line0 < start_line0 || sig_line0 > end_line0 {
@@ -1064,24 +1203,39 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
         let col_u16 = lines
             .get(sig_line0)
             .map_or(0, |l| l.encode_utf16().count() as i64);
-        let eff_text = if f.attrs.is_crypto_leaf {
-            "@crypto_leaf · C11 excluded".to_owned()
+        let base_eff = if f.attrs.is_crypto_leaf {
+            if f.attrs.is_no_trap {
+                "@crypto_leaf · @no_trap · C11 excluded".to_owned()
+            } else {
+                "@crypto_leaf · C11 excluded".to_owned()
+            }
         } else {
-            match &f.effects {
+            let eff_core = match &f.effects {
                 None => "! {} · pure".to_owned(),
                 Some(effs) if effs.is_empty() => "! {} · pure".to_owned(),
                 Some(effs) => {
                     let names: Vec<&str> = effs.iter().map(|e| e.as_str()).collect();
                     format!("! {{{}}}", names.join(", "))
                 }
+            };
+            if f.attrs.is_no_trap {
+                format!("@no_trap · {eff_core}")
+            } else {
+                eff_core
             }
         };
+        let (guards, _, _) = count_contracts(&f.contracts);
         let label = if f.contracts.is_empty() {
-            eff_text
+            base_eff
         } else {
             let n = f.contracts.len();
             let noun = if n == 1 { "contract" } else { "contracts" };
-            format!("{eff_text} · {n} {noun}")
+            if guards > 0 {
+                let g_noun = if guards == 1 { "guard" } else { "guards" };
+                format!("{base_eff} · {n} {noun} ({guards} {g_noun})")
+            } else {
+                format!("{base_eff} · {n} {noun}")
+            }
         };
         hints.push(Json::obj([
             (
@@ -1465,8 +1619,14 @@ fn find_callee_signature(
                 .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
                 .collect();
             let eff = f.effects.as_deref().map(format_effects).unwrap_or_default();
+            let attrs = format_item_attrs(f.attrs);
+            let attr_prefix = if attrs.is_empty() {
+                String::new()
+            } else {
+                format!("{attrs} ")
+            };
             let label = format!(
-                "fn {}({}) -> {} {eff}",
+                "{attr_prefix}fn {}({}) -> {} {eff}",
                 f.name,
                 param_labels.join(", "),
                 format_ty(&f.ret_ty)
@@ -1477,9 +1637,17 @@ fn find_callee_signature(
                 format!("Effects: `{eff}`")
             };
             if !f.contracts.is_empty() {
-                let req = f.contracts.iter().filter(|c| !c.is_ensures).count();
-                let ens = f.contracts.iter().filter(|c| c.is_ensures).count();
+                let (guards, plain_req, ens) = count_contracts(&f.contracts);
+                let req = guards + plain_req;
                 let _ = write!(doc_md, " | Contracts: `{req}` requires, `{ens}` ensures");
+                if guards > 0 {
+                    let g_noun = if guards == 1 {
+                        "seam guard"
+                    } else {
+                        "seam guards"
+                    };
+                    let _ = write!(doc_md, " (`{guards}` {g_noun})");
+                }
             }
             return Some(CalleeSignature {
                 label,
@@ -1494,13 +1662,22 @@ fn find_callee_signature(
                 .map(|p| format!("{}: {}", p.name, format_ty(&p.ty)))
                 .collect();
             let eff = format_effects(&ex.effects);
+            let attrs = format_item_attrs(ex.attrs);
+            let attr_prefix = if attrs.is_empty() {
+                String::new()
+            } else {
+                format!("{attrs} ")
+            };
             let label = format!(
-                "extern fn {}({}) -> {} {eff}",
+                "{attr_prefix}extern fn {}({}) -> {} {eff}",
                 ex.name,
                 param_labels.join(", "),
                 format_ty(&ex.ret_ty)
             );
-            let doc_md = format!("Extern effects: `{eff}`");
+            let mut doc_md = format!("Extern effects: `{eff}`");
+            if !attrs.is_empty() {
+                let _ = write!(doc_md, " | Attributes: `{attrs}`");
+            }
             return Some(CalleeSignature {
                 label,
                 param_labels,

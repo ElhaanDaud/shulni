@@ -1085,3 +1085,356 @@ pub fn run() -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn lsp_seam_contracts_no_trap_trusted_extern_hover_hints_completion_sighelp_and_diagnostics()
+-> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("capabilities", Json::obj([]))])),
+    ]));
+    let _ = server.handle_message(&init_req);
+
+    // 1. Valid document covering @allow_secret, @trusted_extern, @no_trap, and requires ... else.
+    let ok_src = "\
+@allow_secret
+extern fn sink(k: Secret<Bytes>) -> U32 ! {}
+
+@no_trap
+@trusted_extern
+extern fn hw_step(n: U64) -> U64 ! {}
+
+@no_trap
+pub fn guarded(x: U64) -> U64 ! {} requires x > 0 else 7 ensures result > 0 {
+    hw_step(x)
+}
+
+pub fn caller(v: U64) -> U64 ! {} {
+    guarded(v)
+}
+";
+    let ok_uri = "file:///workspace/seam_ok.sn";
+    let open_ok = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(ok_uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(ok_src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let diag_ok = json::parse_json(&server.handle_message(&open_ok)[0])?;
+    let diags_ok = diag_ok
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing diagnostics array")?;
+    assert!(
+        diags_ok.is_empty(),
+        "expected zero diagnostics on valid seam doc, got: {diags_ok:?}"
+    );
+
+    // Semantic tokens emit decorator (3) and keyword (0).
+    let tok_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/semanticTokens/full")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(ok_uri))]))]),
+        ),
+    ]));
+    let tok_resp = json::parse_json(&server.handle_message(&tok_req)[0])?;
+    let tok_data = tok_resp
+        .get("result")
+        .and_then(|r| r.get("data"))
+        .and_then(Json::as_array)
+        .ok_or("missing semanticTokens data")?;
+    let tok_types: Vec<i64> = tok_data
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .filter_map(|c| c[3].as_i64())
+        .collect();
+    assert!(tok_types.contains(&3), "expected decorator token");
+    assert!(tok_types.contains(&0), "expected keyword token");
+
+    // Hover on no_trap, trusted_extern, guarded, and hw_step.
+    let hover_at = |srv: &mut LspServer, id: i64, line: i64, ch: i64| -> Result<String, String> {
+        let req = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("id", Json::Number(id)),
+            ("method", Json::s("textDocument/hover")),
+            (
+                "params",
+                Json::obj([
+                    ("textDocument", Json::obj([("uri", Json::s(ok_uri))])),
+                    (
+                        "position",
+                        Json::obj([
+                            ("line", Json::Number(line)),
+                            ("character", Json::Number(ch)),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]));
+        let resp = json::parse_json(&srv.handle_message(&req)[0])?;
+        Ok(resp
+            .get("result")
+            .and_then(|r| r.get("contents"))
+            .and_then(|c| c.get("value"))
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .to_owned())
+    };
+    let h_nt = hover_at(&mut server, 3, 3, 2)?;
+    assert!(h_nt.contains("@no_trap"), "got: {h_nt}");
+    let h_te = hover_at(&mut server, 4, 4, 2)?;
+    assert!(h_te.contains("@trusted_extern"), "got: {h_te}");
+    let h_guarded = hover_at(&mut server, 5, 8, 8)?;
+    assert!(
+        h_guarded.contains("@no_trap") && h_guarded.contains("Seam Guards"),
+        "got: {h_guarded}"
+    );
+    let h_hw = hover_at(&mut server, 6, 5, 11)?;
+    assert!(h_hw.contains("@trusted_extern"), "got: {h_hw}");
+
+    // Inlay hints include @no_trap, guard, and @trusted_extern.
+    let hint_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(7)),
+        ("method", Json::s("textDocument/inlayHint")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(ok_uri))])),
+                (
+                    "range",
+                    Json::obj([
+                        (
+                            "start",
+                            Json::obj([("line", Json::Number(0)), ("character", Json::Number(0))]),
+                        ),
+                        (
+                            "end",
+                            Json::obj([("line", Json::Number(20)), ("character", Json::Number(0))]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let hint_resp = json::parse_json(&server.handle_message(&hint_req)[0])?;
+    let hint_labels: Vec<&str> = hint_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing inlayHint array")?
+        .iter()
+        .filter_map(|h| h.get("label").and_then(Json::as_str))
+        .collect();
+    assert!(
+        hint_labels
+            .iter()
+            .any(|l| l.contains("@no_trap") && l.contains("guard")),
+        "got: {hint_labels:?}"
+    );
+    assert!(
+        hint_labels.iter().any(|l| l.contains("@trusted_extern")),
+        "got: {hint_labels:?}"
+    );
+
+    // Document symbols include @no_trap and @trusted_extern in details.
+    let sym_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(8)),
+        ("method", Json::s("textDocument/documentSymbol")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(ok_uri))]))]),
+        ),
+    ]));
+    let sym_resp = json::parse_json(&server.handle_message(&sym_req)[0])?;
+    let sym_details: Vec<&str> = sym_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing documentSymbol array")?
+        .iter()
+        .filter_map(|s| s.get("detail").and_then(Json::as_str))
+        .collect();
+    assert!(
+        sym_details
+            .iter()
+            .any(|d| d.contains("@no_trap") && d.contains("guard")),
+        "got: {sym_details:?}"
+    );
+    assert!(
+        sym_details.iter().any(|d| d.contains("@trusted_extern")),
+        "got: {sym_details:?}"
+    );
+
+    // Completion includes all 4 canonical item attributes.
+    let comp_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(9)),
+        ("method", Json::s("textDocument/completion")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(ok_uri))]))]),
+        ),
+    ]));
+    let comp_resp = json::parse_json(&server.handle_message(&comp_req)[0])?;
+    let comp_labels: Vec<&str> = comp_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing completion array")?
+        .iter()
+        .filter_map(|c| c.get("label").and_then(Json::as_str))
+        .collect();
+    for attr in [
+        "@allow_secret",
+        "@crypto_leaf",
+        "@no_trap",
+        "@trusted_extern",
+    ] {
+        assert!(
+            comp_labels.contains(&attr),
+            "missing completion attribute '{attr}'"
+        );
+    }
+
+    // SignatureHelp inside guarded(v) includes @no_trap and seam guard.
+    let sig_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(10)),
+        ("method", Json::s("textDocument/signatureHelp")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(ok_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(13)), ("character", Json::Number(12))]),
+                ),
+            ]),
+        ),
+    ]));
+    let sig_resp = json::parse_json(&server.handle_message(&sig_req)[0])?;
+    let sig_obj = sig_resp
+        .get("result")
+        .and_then(|r| r.get("signatures"))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .ok_or("missing signatureHelp entry")?;
+    let sig_label = sig_obj.get("label").and_then(Json::as_str).unwrap_or("");
+    let sig_doc = sig_obj
+        .get("documentation")
+        .and_then(|d| d.get("value"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(sig_label.contains("@no_trap"), "got: {sig_label}");
+    assert!(sig_doc.contains("seam guard"), "got: {sig_doc}");
+
+    // 2. Invalid @no_trap document reports SN_NO_TRAP_VIOLATION, SN_NO_TRAP_EXTERN_TRUST,
+    //    and SN_NO_TRAP_REQUIRES_ELSE plus code actions.
+    let bad_src = "\
+@no_trap
+extern fn untrusted_ext(x: U64) -> U64 ! {}
+
+@no_trap
+pub fn broken(a: U64, b: U64) -> U64 ! {} requires a > 0 {
+    let _u: U64 = untrusted_ext(a)
+    a / b
+}
+";
+    let bad_uri = "file:///workspace/seam_bad.sn";
+    let open_bad = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(bad_uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(bad_src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let diag_bad = json::parse_json(&server.handle_message(&open_bad)[0])?;
+    let bad_codes: Vec<&str> = diag_bad
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing bad diagnostics")?
+        .iter()
+        .filter_map(|d| d.get("code").and_then(Json::as_str))
+        .collect();
+    for expected in [
+        "SN_NO_TRAP_VIOLATION",
+        "SN_NO_TRAP_EXTERN_TRUST",
+        "SN_NO_TRAP_REQUIRES_ELSE",
+    ] {
+        assert!(
+            bad_codes.contains(&expected),
+            "missing '{expected}' in {bad_codes:?}"
+        );
+    }
+
+    let ca_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(11)),
+        ("method", Json::s("textDocument/codeAction")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(bad_uri))])),
+                (
+                    "range",
+                    Json::obj([
+                        (
+                            "start",
+                            Json::obj([("line", Json::Number(0)), ("character", Json::Number(0))]),
+                        ),
+                        (
+                            "end",
+                            Json::obj([("line", Json::Number(10)), ("character", Json::Number(0))]),
+                        ),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let ca_resp = json::parse_json(&server.handle_message(&ca_req)[0])?;
+    let ca_titles: Vec<&str> = ca_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing codeAction array")?
+        .iter()
+        .filter_map(|a| a.get("title").and_then(Json::as_str))
+        .collect();
+    for expected in [
+        "SN_NO_TRAP_VIOLATION",
+        "SN_NO_TRAP_EXTERN_TRUST",
+        "SN_NO_TRAP_REQUIRES_ELSE",
+    ] {
+        assert!(
+            ca_titles.iter().any(|t| t.contains(expected)),
+            "missing codeAction for '{expected}' in {ca_titles:?}"
+        );
+    }
+    Ok(())
+}
