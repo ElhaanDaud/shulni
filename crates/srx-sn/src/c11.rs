@@ -1,7 +1,9 @@
 //! Strict ISO C11 backend (`sn-emit-core`) and `ModuleSeam` header emitter (`specs/sn.md` §4).
 
-use crate::frontend::{BinOp, Diagnostic, Expr, FixKind, Stmt, UnOp};
-use crate::ir::{ConstIr, EnumIr, ExternIr, FnIr, IrTy, ModuleIr, StructIr};
+use crate::frontend::{BinOp, Diagnostic, Expr, FixKind, Span, Stmt, UnOp};
+use crate::ir::{
+    ConstIr, ContractIr, ContractKind, EnumIr, ExternIr, FnIr, IrTy, ModuleIr, StructIr,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -78,6 +80,10 @@ struct FnLowerCtx<'a, 'b> {
     loop_saw_break: bool,
     const_depth: u32,
     ret_ty: IrTy,
+    file_path: &'b str,
+    fn_name: &'b str,
+    ensures: Vec<&'b Expr>,
+    errors: Vec<Diagnostic>,
 }
 
 /// ISO C11 §5.2.4.1 minimum translation limit for `switch` cases per statement.
@@ -89,9 +95,125 @@ enum YieldFinish {
     Jump(usize),
 }
 
+/// Secondary `G17.3` crypto-exclusion token scan (`subtle`, `zeroize`, `HostOsSlab`, `McuStaticVault`).
+const FORBIDDEN_C11_CRYPTO_TOKENS: &[&str] = &["subtle", "zeroize", "HostOsSlab", "McuStaticVault"];
+
+fn scan_name_for_crypto_token(name: &str) -> Option<&'static str> {
+    FORBIDDEN_C11_CRYPTO_TOKENS
+        .iter()
+        .copied()
+        .find(|tok| name.contains(tok))
+}
+
+fn scan_expr_for_crypto_token(expr: &Expr) -> Option<&'static str> {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => None,
+        Expr::Ident(n, _) => scan_name_for_crypto_token(n),
+        Expr::Call { callee, args, .. } => scan_name_for_crypto_token(callee)
+            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
+        Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => scan_expr_for_crypto_token(receiver)
+            .or_else(|| scan_name_for_crypto_token(method))
+            .or_else(|| args.iter().find_map(scan_expr_for_crypto_token)),
+        Expr::Field { target, name, .. } => {
+            scan_expr_for_crypto_token(target).or_else(|| scan_name_for_crypto_token(name))
+        }
+        Expr::Index { target, index, .. } => {
+            scan_expr_for_crypto_token(target).or_else(|| scan_expr_for_crypto_token(index))
+        }
+        Expr::ArrayLit(elems, _) => elems.iter().find_map(scan_expr_for_crypto_token),
+        Expr::ArrayRepeat { value, .. } => scan_expr_for_crypto_token(value),
+        Expr::StructLit { name, fields, .. } => scan_name_for_crypto_token(name).or_else(|| {
+            fields
+                .iter()
+                .find_map(|(_, v)| scan_expr_for_crypto_token(v))
+        }),
+        Expr::Bin { lhs, rhs, .. } => {
+            scan_expr_for_crypto_token(lhs).or_else(|| scan_expr_for_crypto_token(rhs))
+        }
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            scan_expr_for_crypto_token(expr)
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => scan_expr_for_crypto_token(cond)
+            .or_else(|| scan_stmts_for_crypto_token(then_body))
+            .or_else(|| scan_stmts_for_crypto_token(else_body)),
+        Expr::Loop { body, .. } => scan_stmts_for_crypto_token(body),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => scan_expr_for_crypto_token(scrutinee).or_else(|| {
+            arms.iter().find_map(|a| {
+                scan_name_for_crypto_token(&a.pat).or_else(|| scan_expr_for_crypto_token(&a.expr))
+            })
+        }),
+    }
+}
+
+fn scan_stmts_for_crypto_token(stmts: &[Stmt]) -> Option<&'static str> {
+    for st in stmts {
+        let hit = match st {
+            Stmt::Let { name, value, .. } => {
+                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
+            }
+            Stmt::Assign { name, value, .. } => {
+                scan_name_for_crypto_token(name).or_else(|| scan_expr_for_crypto_token(value))
+            }
+            Stmt::IndexAssign {
+                name, index, value, ..
+            } => scan_name_for_crypto_token(name)
+                .or_else(|| scan_expr_for_crypto_token(index))
+                .or_else(|| scan_expr_for_crypto_token(value)),
+            Stmt::While { cond, body, .. } => {
+                scan_expr_for_crypto_token(cond).or_else(|| scan_stmts_for_crypto_token(body))
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => scan_name_for_crypto_token(var)
+                .or_else(|| scan_expr_for_crypto_token(start))
+                .or_else(|| scan_expr_for_crypto_token(end))
+                .or_else(|| scan_stmts_for_crypto_token(body)),
+            Stmt::Return { value, .. } => value.as_ref().and_then(scan_expr_for_crypto_token),
+            Stmt::Break(_) | Stmt::Continue(_) => None,
+            Stmt::Expr(e) => scan_expr_for_crypto_token(e),
+        };
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    None
+}
+
 /// Emits strict ISO C11 source, tracked `<crate>.h` header, and YAML source map.
 pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec<Diagnostic>> {
     let mut errs = Vec::new();
+    for ex in &module.externs {
+        if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
+            errs.push(Diagnostic {
+                code: "C11_NO_CRYPTO".to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: ex.name.clone(),
+                message: format!(
+                    "Extern symbol '{}' matches forbidden Backend Tier 1 crypto token '{tok}' (G9, G17.3).",
+                    ex.name
+                ),
+                fix_kind: FixKind::PqcUnsafe,
+                delta: String::new(),
+            });
+        }
+    }
     for f in &module.functions {
         if f.is_crypto_leaf {
             errs.push(Diagnostic {
@@ -100,7 +222,33 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
                 span: f.span,
                 fn_name: f.name.clone(),
                 message: format!(
-                    "Function '{}' is marked @crypto_leaf and cannot be compiled by Stage 1 ISO C11 (G9, G17.3).",
+                    "Function '{}' is marked @crypto_leaf and cannot be compiled by Backend Tier 1 ISO C11 (G9, G17.3).",
+                    f.name
+                ),
+                fix_kind: FixKind::PqcUnsafe,
+                delta: String::new(),
+            });
+        }
+        let body_tok = scan_name_for_crypto_token(&f.name)
+            .or_else(|| {
+                f.params
+                    .iter()
+                    .find_map(|(n, _, _)| scan_name_for_crypto_token(n))
+            })
+            .or_else(|| scan_stmts_for_crypto_token(&f.body))
+            .or_else(|| {
+                f.contracts
+                    .iter()
+                    .find_map(|c| scan_expr_for_crypto_token(&c.expr))
+            });
+        if let Some(tok) = body_tok {
+            errs.push(Diagnostic {
+                code: "C11_NO_CRYPTO".to_owned(),
+                file: module.module_path.clone(),
+                span: f.span,
+                fn_name: f.name.clone(),
+                message: format!(
+                    "Function '{}' references forbidden Backend Tier 1 crypto token '{tok}' (G9, G17.3).",
                     f.name
                 ),
                 fix_kind: FixKind::PqcUnsafe,
@@ -226,10 +374,9 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
     let mut c_src = String::new();
     let _ = writeln!(
         c_src,
-        "/* Generated by srx-sn Stage 1 (strict ISO C11). Do not edit. */"
+        "/* Generated by srx-sn Backend Tier 1 (strict ISO C11). Do not edit. */"
     );
     let _ = writeln!(c_src, "#include \"{crate_name}.h\"");
-    let _ = writeln!(c_src, "#include <string.h>");
     let _ = writeln!(c_src);
 
     if !module.functions.is_empty() {
@@ -238,11 +385,25 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
             "#if defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)"
         );
         let _ = writeln!(c_src, "#include <stdlib.h>");
+        let _ = writeln!(c_src, "#include <string.h>");
         let _ = writeln!(c_src, "static void sn_trap(void) {{ abort(); }}");
+        let _ = writeln!(
+            c_src,
+            "static void sn_memcpy(void *dst, const void *src, size_t n) {{ (void)memcpy(dst, src, n); }}"
+        );
         let _ = writeln!(c_src, "#else");
         let _ = writeln!(c_src, "static void sn_trap(void) {{");
         let _ = writeln!(c_src, "    volatile uint8_t sn_spin = 1u;");
         let _ = writeln!(c_src, "    while (sn_spin != 0u) {{}}");
+        let _ = writeln!(c_src, "}}");
+        let _ = writeln!(
+            c_src,
+            "static void sn_memcpy(void *dst, const void *src, size_t n) {{"
+        );
+        let _ = writeln!(c_src, "    uint8_t *d = (uint8_t *)dst;");
+        let _ = writeln!(c_src, "    const uint8_t *s = (const uint8_t *)src;");
+        let _ = writeln!(c_src, "    size_t i = 0u;");
+        let _ = writeln!(c_src, "    while (i < n) {{ d[i] = s[i]; i += 1u; }}");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src, "#endif");
         let _ = writeln!(c_src);
@@ -285,7 +446,7 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         let _ = writeln!(c_src);
         let _ = writeln!(c_src, "static int64_t sn_u64_to_i64(uint64_t u) {{");
         let _ = writeln!(c_src, "    int64_t s = 0;");
-        let _ = writeln!(c_src, "    memcpy(&s, &u, sizeof(s));");
+        let _ = writeln!(c_src, "    sn_memcpy(&s, &u, sizeof(s));");
         let _ = writeln!(c_src, "    return s;");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
@@ -327,7 +488,7 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         );
         let _ = writeln!(c_src, "    uint64_t out = 0u;");
         let _ = writeln!(c_src, "    if (n <= sizeof(out)) {{");
-        let _ = writeln!(c_src, "        memcpy(&out, src, n);");
+        let _ = writeln!(c_src, "        sn_memcpy(&out, src, n);");
         let _ = writeln!(c_src, "    }}");
         let _ = writeln!(c_src, "    return out;");
         let _ = writeln!(c_src, "}}");
@@ -413,12 +574,18 @@ pub fn emit_c11(module: &ModuleIr, crate_name: &str) -> Result<C11Artifacts, Vec
         emit_fn_impl(
             f,
             &mod_ctx,
+            &module.module_path,
             &mut c_typedefs,
             &mut emitted_types,
             &mut proto_and_impls,
+            &mut errs,
         );
         let c_end_line = u32::try_from(proto_and_impls.lines().count()).unwrap_or(c_start_line);
         fn_spans.push((f, format!("sn_{}", f.name), c_start_line, c_end_line));
+    }
+
+    if !errs.is_empty() {
+        return Err(errs);
     }
 
     let prefix_lines =
@@ -512,6 +679,7 @@ fn is_scalar_ty(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> bool {
         | IrTy::F32
         | IrTy::F64
         | IrTy::SecretHandle
+        | IrTy::LockGuard
         | IrTy::Handle(_) => true,
     }
 }
@@ -801,9 +969,11 @@ fn emit_fn_proto(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
 fn emit_fn_impl(
     f: &FnIr,
     mod_ctx: &ModuleCtx<'_>,
+    file_path: &str,
     body_typedefs: &mut String,
     emitted_types: &mut BTreeSet<String>,
     out: &mut String,
+    errs: &mut Vec<Diagnostic>,
 ) {
     let mut yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)> = BTreeMap::new();
     let mut param_slots: BTreeMap<String, (String, IrTy)> = BTreeMap::new();
@@ -857,6 +1027,12 @@ fn emit_fn_impl(
     emit_fn_proto(f, mod_ctx, out);
     let _ = writeln!(out, " {{");
 
+    let ensures: Vec<&Expr> = f
+        .contracts
+        .iter()
+        .filter(|c| matches!(c.kind, ContractKind::Ensures))
+        .map(|c| &c.expr)
+        .collect();
     let mut ctx = FnLowerCtx {
         mod_ctx,
         out: String::new(),
@@ -870,6 +1046,10 @@ fn emit_fn_impl(
         loop_saw_break: false,
         const_depth: 0,
         ret_ty: f.ret_ty.clone(),
+        file_path,
+        fn_name: &f.name,
+        ensures,
+        errors: Vec::new(),
     };
 
     ctx.writeln(1, "(void)sn_trap;");
@@ -917,6 +1097,7 @@ fn emit_fn_impl(
                 ctx.writeln(1, &format!("{frame_field} = sn_v_{name};"));
             }
         }
+        ctx.emit_requires_checks(&f.contracts, 1);
         if !matches!(f.ret_ty, IrTy::Unit) {
             ctx.ensure_body_ty(&f.ret_ty);
             let ret_cty = c_type_name(&f.ret_ty, mod_ctx);
@@ -932,9 +1113,13 @@ fn emit_fn_impl(
         emit_state_dispatch(&blocks, &mut ctx.out);
         ctx.writeln(1, "}");
         if !matches!(f.ret_ty, IrTy::Unit) {
+            ctx.emit_ensures_checks(Some("sn_ret"), 1);
             ctx.writeln(1, "return sn_ret;");
+        } else {
+            ctx.emit_ensures_checks(None, 1);
         }
     } else {
+        ctx.emit_requires_checks(&f.contracts, 1);
         let ends_with_return = matches!(f.body.last(), Some(Stmt::Return { .. }));
         let expected_ret = if matches!(f.ret_ty, IrTy::Unit) {
             None
@@ -949,7 +1134,9 @@ fn emit_fn_impl(
         );
         if !ends_with_return {
             match (&f.ret_ty, tail) {
-                (IrTy::Unit, _) => {}
+                (IrTy::Unit, _) => {
+                    ctx.emit_ensures_checks(None, 1);
+                }
                 (_, Some((val_expr, val_ty))) => {
                     ctx.emit_return_coerced(&val_expr, &val_ty, 1);
                 }
@@ -959,11 +1146,13 @@ fn emit_fn_impl(
                     let z = zero_init_expr(ret_ty, mod_ctx);
                     let tmp = ctx.fresh_tmp();
                     ctx.writeln(1, &format!("{cty} {tmp} = {z};"));
+                    ctx.emit_ensures_checks(Some(&tmp), 1);
                     ctx.writeln(1, &format!("return {tmp};"));
                 }
             }
         }
     }
+    errs.extend(ctx.errors);
 
     out.push_str(&ctx.out);
     let _ = writeln!(out, "}}");
@@ -1047,6 +1236,7 @@ fn stmt_has_yielding_call(stmt: &Stmt, mod_ctx: &ModuleCtx<'_>) -> bool {
         Stmt::Return { value, .. } => value
             .as_ref()
             .is_some_and(|e| expr_has_yielding_call(e, mod_ctx)),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
         Stmt::Expr(e) => expr_has_yielding_call(e, mod_ctx),
     }
 }
@@ -1099,6 +1289,7 @@ fn stmts_have_loop_ctrl(stmts: &[Stmt]) -> bool {
                     return true;
                 }
             }
+            Stmt::Break(_) | Stmt::Continue(_) => return true,
             // Nested loops capture their own break/continue.
             Stmt::While { .. } | Stmt::ForRange { .. } => {}
         }
@@ -1615,20 +1806,71 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         }
     }
 
+    fn emit_requires_checks(&mut self, contracts: &[ContractIr], indent: usize) {
+        for c in contracts {
+            if matches!(c.kind, ContractKind::Requires) {
+                let (val_expr, _) = self.lower_expr(&c.expr, indent);
+                self.writeln(indent, &format!("if (!({val_expr})) {{ sn_trap(); }}"));
+            }
+        }
+    }
+
+    fn emit_ensures_checks(&mut self, ret_var: Option<&str>, indent: usize) {
+        if self.ensures.is_empty() {
+            return;
+        }
+        let ensures_list: Vec<&'b Expr> = self.ensures.clone();
+        let ret_ty = self.ret_ty.clone();
+        let mut scope = BTreeMap::new();
+        if let Some(rv) = ret_var
+            && !matches!(ret_ty, IrTy::Unit)
+        {
+            scope.insert("result".to_owned(), (rv.to_owned(), ret_ty));
+        }
+        self.scopes.push(scope);
+        for expr in ensures_list {
+            let (val_expr, _) = self.lower_expr(expr, indent);
+            self.writeln(indent, &format!("if (!({val_expr})) {{ sn_trap(); }}"));
+        }
+        self.scopes.pop();
+    }
+
     fn emit_return_coerced(&mut self, val_expr: &str, val_ty: &IrTy, indent: usize) {
         let ret_ty = self.ret_ty.clone();
         self.ensure_body_ty(&ret_ty);
+        let cty = c_type_name(&ret_ty, self.mod_ctx);
         if is_scalar_ty(&ret_ty, self.mod_ctx) && is_scalar_ty(val_ty, self.mod_ctx) {
             let coerced = coerce_value(val_expr, val_ty, &ret_ty, self.mod_ctx);
-            self.writeln(indent, &format!("return {coerced};"));
-        } else if c_type_name(&ret_ty, self.mod_ctx) == c_type_name(val_ty, self.mod_ctx) {
-            self.writeln(indent, &format!("return {val_expr};"));
+            if self.ensures.is_empty() {
+                self.writeln(indent, &format!("return {coerced};"));
+            } else {
+                let tmp = self.fresh_tmp();
+                self.writeln(indent, &format!("{cty} {tmp} = {coerced};"));
+                self.emit_ensures_checks(Some(&tmp), indent);
+                self.writeln(indent, &format!("return {tmp};"));
+            }
+        } else if cty == c_type_name(val_ty, self.mod_ctx) {
+            if self.ensures.is_empty() {
+                self.writeln(indent, &format!("return {val_expr};"));
+            } else {
+                let tmp = self.fresh_tmp();
+                self.writeln(indent, &format!("{cty} {tmp} = {val_expr};"));
+                self.emit_ensures_checks(Some(&tmp), indent);
+                self.writeln(indent, &format!("return {tmp};"));
+            }
         } else {
-            let cty = c_type_name(&ret_ty, self.mod_ctx);
-            let z = zero_init_expr(&ret_ty, self.mod_ctx);
-            let tmp = self.fresh_tmp();
-            self.writeln(indent, &format!("{cty} {tmp} = {z};"));
-            self.writeln(indent, &format!("return {tmp};"));
+            self.errors.push(Diagnostic {
+                code: "C11_TYPE_MISMATCH".to_owned(),
+                file: self.file_path.to_owned(),
+                span: Span::single(1, 1),
+                fn_name: self.fn_name.to_owned(),
+                message: format!(
+                    "Return type mismatch in '{}': expected {ret_ty:?}, found {val_ty:?}.",
+                    self.fn_name
+                ),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            });
         }
     }
 
@@ -1889,6 +2131,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         if let Some(e) = value {
                             let _ = self.lower_expr(e, indent);
                         }
+                        self.emit_ensures_checks(None, indent);
                         self.writeln(indent, "return;");
                     } else if let Some(e) = value {
                         let expected = self.ret_ty.clone();
@@ -1902,7 +2145,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         let z = zero_init_expr(&ret_ty, self.mod_ctx);
                         let tmp = self.fresh_tmp();
                         self.writeln(indent, &format!("{cty} {tmp} = {z};"));
+                        self.emit_ensures_checks(Some(&tmp), indent);
                         self.writeln(indent, &format!("return {tmp};"));
+                    }
+                }
+                Stmt::Break(_) => {
+                    if self.loop_depth > 0 {
+                        self.loop_saw_break = true;
+                        self.writeln(indent, "break;");
+                    }
+                }
+                Stmt::Continue(_) => {
+                    if self.loop_depth > 0 {
+                        self.writeln(indent, "continue;");
                     }
                 }
                 Stmt::Expr(e) => {
@@ -2934,7 +3189,20 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             (v_tmp, (*ok_ty).clone())
                         }
                     }
-                    other => (ival, other),
+                    other => {
+                        self.errors.push(Diagnostic {
+                            code: "C11_BAD_TRY".to_owned(),
+                            file: self.file_path.to_owned(),
+                            span: Span::single(1, 1),
+                            fn_name: self.fn_name.to_owned(),
+                            message: format!(
+                                "Unsupported '?' operand type in C11 emit: {other:?}."
+                            ),
+                            fix_kind: FixKind::Mechanical,
+                            delta: String::new(),
+                        });
+                        (ival, other)
+                    }
                 }
             }
             Expr::MethodCall {
@@ -2980,6 +3248,17 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 for a in args {
                     let _ = self.lower_expr(a, indent);
                 }
+                self.errors.push(Diagnostic {
+                    code: "C11_BAD_METHOD".to_owned(),
+                    file: self.file_path.to_owned(),
+                    span: Span::single(1, 1),
+                    fn_name: self.fn_name.to_owned(),
+                    message: format!(
+                        "Unsupported method call '{method}' on type {rty:?} in C11 emit."
+                    ),
+                    fix_kind: FixKind::Mechanical,
+                    delta: String::new(),
+                });
                 ("0u".to_owned(), IrTy::U64)
             }
             Expr::Borrow { is_mut, target, .. } => {

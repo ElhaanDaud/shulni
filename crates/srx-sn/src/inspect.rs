@@ -11,6 +11,36 @@ use std::fmt::Write as _;
 /// `G5` `RP2350` static SRAM ceiling (`256 KiB`).
 pub const RP2350_STATIC_SRAM_BYTES: usize = 256 * 1024;
 
+/// `G17.4` reserved `RP2350` post-quantum cryptography arena (`24 KiB`, `crates/sn-base/src/crypto.rs:27`).
+pub const MCU_CRYPTO_ARENA_MAX_BYTES: usize = 24 * 1024;
+
+/// Default dual-core ISR stack reserve (`4096 B`).
+pub const DEFAULT_DUAL_ISR_BYTES: usize = 4096;
+
+/// Optional `RP2350` dual-core SRAM accounting inputs for advisory `budget` reporting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rp2350BudgetParams {
+    pub core0_entry: Option<String>,
+    pub core1_entry: Option<String>,
+    pub dual_isr_bytes: usize,
+    pub spsc_ring_bytes: usize,
+    pub static_data_bss_bytes: usize,
+    pub crypto_arena_bytes: usize,
+}
+
+impl Default for Rp2350BudgetParams {
+    fn default() -> Self {
+        Self {
+            core0_entry: None,
+            core1_entry: None,
+            dual_isr_bytes: DEFAULT_DUAL_ISR_BYTES,
+            spsc_ring_bytes: 0,
+            static_data_bss_bytes: 0,
+            crypto_arena_bytes: MCU_CRYPTO_ARENA_MAX_BYTES,
+        }
+    }
+}
+
 /// Static footprint and token estimate for one `.sn` source module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileBudget {
@@ -38,6 +68,14 @@ pub struct CorpusBudget {
     pub max_fn_name: String,
     pub rp2350_sram_limit_bytes: usize,
     pub within_rp2350_sram: bool,
+    pub advisory: bool,
+    pub core0_frame_bytes: usize,
+    pub core1_frame_bytes: usize,
+    pub dual_isr_bytes: usize,
+    pub spsc_ring_bytes: usize,
+    pub static_data_bss_bytes: usize,
+    pub crypto_arena_bytes: usize,
+    pub rp2350_estimated_sram_bytes: usize,
 }
 
 /// Typed repair recommendation produced by `srx-sn fix-plan --json`.
@@ -209,6 +247,14 @@ pub fn compute_file_budget(module: &ModuleIr, src: &str) -> FileBudget {
 
 /// Aggregates static SRAM and token metrics across a slice of checked modules.
 pub fn compute_corpus_budget(entries: &[(&ModuleIr, &str)]) -> CorpusBudget {
+    compute_corpus_budget_with_params(entries, &Rp2350BudgetParams::default())
+}
+
+/// Aggregates static SRAM and token metrics including dual-core `RP2350` advisory reserves.
+pub fn compute_corpus_budget_with_params(
+    entries: &[(&ModuleIr, &str)],
+    params: &Rp2350BudgetParams,
+) -> CorpusBudget {
     let mut files = Vec::with_capacity(entries.len());
     let mut total_loc = 0usize;
     let mut total_bytes = 0usize;
@@ -217,9 +263,19 @@ pub fn compute_corpus_budget(entries: &[(&ModuleIr, &str)]) -> CorpusBudget {
     let mut total_frame_bytes = 0usize;
     let mut max_fn_frame_bytes = 0usize;
     let mut max_fn_name = String::new();
+    let mut core0_frame_bytes = 0usize;
+    let mut core1_frame_bytes = 0usize;
 
     for (module, src) in entries {
         let fb = compute_file_budget(module, src);
+        for f in &module.functions {
+            if params.core0_entry.as_deref() == Some(f.name.as_str()) {
+                core0_frame_bytes = core0_frame_bytes.max(f.frame_layout.frame_bytes);
+            }
+            if params.core1_entry.as_deref() == Some(f.name.as_str()) {
+                core1_frame_bytes = core1_frame_bytes.max(f.frame_layout.frame_bytes);
+            }
+        }
         total_loc = total_loc.saturating_add(fb.loc);
         total_bytes = total_bytes.saturating_add(fb.bytes);
         total_estimated_tokens = total_estimated_tokens.saturating_add(fb.estimated_tokens);
@@ -232,6 +288,13 @@ pub fn compute_corpus_budget(entries: &[(&ModuleIr, &str)]) -> CorpusBudget {
         files.push(fb);
     }
     let combined_sram = total_struct_bytes.saturating_add(total_frame_bytes);
+    let rp2350_estimated_sram_bytes = combined_sram
+        .saturating_add(core0_frame_bytes)
+        .saturating_add(core1_frame_bytes)
+        .saturating_add(params.dual_isr_bytes)
+        .saturating_add(params.spsc_ring_bytes)
+        .saturating_add(params.static_data_bss_bytes)
+        .saturating_add(params.crypto_arena_bytes);
     CorpusBudget {
         files,
         total_loc,
@@ -242,7 +305,15 @@ pub fn compute_corpus_budget(entries: &[(&ModuleIr, &str)]) -> CorpusBudget {
         max_fn_frame_bytes,
         max_fn_name,
         rp2350_sram_limit_bytes: RP2350_STATIC_SRAM_BYTES,
-        within_rp2350_sram: combined_sram <= RP2350_STATIC_SRAM_BYTES,
+        within_rp2350_sram: rp2350_estimated_sram_bytes <= RP2350_STATIC_SRAM_BYTES,
+        advisory: true,
+        core0_frame_bytes,
+        core1_frame_bytes,
+        dual_isr_bytes: params.dual_isr_bytes,
+        spsc_ring_bytes: params.spsc_ring_bytes,
+        static_data_bss_bytes: params.static_data_bss_bytes,
+        crypto_arena_bytes: params.crypto_arena_bytes,
+        rp2350_estimated_sram_bytes,
     }
 }
 
@@ -262,7 +333,8 @@ pub fn render_budget_json(
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"schema_version\":1,\"abi_version\":1,\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{},\"files\":[",
+        "{{\"schema_version\":1,\"abi_version\":1,\"advisory\":{},\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"core0_frame_bytes\":{},\"core1_frame_bytes\":{},\"dual_isr_bytes\":{},\"spsc_ring_bytes\":{},\"static_data_bss_bytes\":{},\"crypto_arena_bytes\":{},\"rp2350_estimated_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{},\"files\":[",
+        budget.advisory,
         budget.files.len(),
         budget.total_loc,
         budget.total_bytes,
@@ -270,6 +342,13 @@ pub fn render_budget_json(
         budget.total_struct_bytes,
         budget.total_frame_bytes,
         combined_sram,
+        budget.core0_frame_bytes,
+        budget.core1_frame_bytes,
+        budget.dual_isr_bytes,
+        budget.spsc_ring_bytes,
+        budget.static_data_bss_bytes,
+        budget.crypto_arena_bytes,
+        budget.rp2350_estimated_sram_bytes,
         budget.max_fn_frame_bytes,
         json_escape(&budget.max_fn_name),
         budget.rp2350_sram_limit_bytes,

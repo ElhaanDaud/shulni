@@ -512,6 +512,7 @@ fn collect_qualified_paths_in_stmts(stmts: &[Stmt], out: &mut Vec<(Vec<String>, 
                     collect_qualified_paths_in_expr(v, out);
                 }
             }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::Expr(e) => collect_qualified_paths_in_expr(e, out),
         }
     }
@@ -1348,6 +1349,7 @@ impl AstRewriter {
                         self.rewrite_expr(v);
                     }
                 }
+                Stmt::Break(_) | Stmt::Continue(_) => {}
                 Stmt::Expr(e) => self.rewrite_expr(e),
             }
         }
@@ -1465,7 +1467,7 @@ impl AstRewriter {
 
 /// Loads, checks visibility/cycles, merges modules, and runs full IR validation.
 pub fn check_package(manifest_path: &Path) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
-    check_package_with_profile(manifest_path, ir::TargetProfile::HostOsSlab)
+    check_package_with_config(manifest_path, &crate::CompileConfig::default())
 }
 
 /// Loads, checks visibility/cycles, merges modules, and validates IR under an explicit [`ir::TargetProfile`].
@@ -1473,10 +1475,41 @@ pub fn check_package_with_profile(
     manifest_path: &Path,
     profile: ir::TargetProfile,
 ) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
+    let config = crate::CompileConfig {
+        target_profile: profile,
+        ..crate::CompileConfig::default()
+    };
+    check_package_with_config(manifest_path, &config)
+}
+
+/// Loads, checks visibility/cycles, merges modules, and validates IR under [`crate::CompileConfig`].
+pub fn check_package_with_config(
+    manifest_path: &Path,
+    config: &crate::CompileConfig,
+) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
     let loaded = load_package(manifest_path)?;
-    let ir =
-        ir::lower_and_check_with_profile(&loaded.merged_module, &loaded.merged_source, profile)?;
+    let ir = ir::lower_and_check_with_config(&loaded.merged_module, &loaded.merged_source, config)?;
     Ok((loaded, ir))
+}
+
+/// Returns the `SHA-256` hex digest of `sn.lock` under `root_dir`, or `"none"` if absent.
+pub fn lockfile_digest_or_none(root_dir: &Path) -> String {
+    let lock_path = root_dir.join("sn.lock");
+    match fs::read(&lock_path) {
+        Ok(bytes) => sha256_hex(&bytes),
+        Err(_) => "none".to_owned(),
+    }
+}
+
+/// Best-effort map from merged function name to `@fn:k` handle for error reporting.
+pub fn fn_handles_for_package(manifest_path: &Path) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Ok(loaded) = load_package(manifest_path) {
+        for (idx, f) in loaded.merged_module.functions.iter().enumerate() {
+            map.insert(f.name.clone(), format!("@fn:{idx}"));
+        }
+    }
+    map
 }
 
 /// Renders a deterministic `SHA-256` `sn.lock` TOML document.

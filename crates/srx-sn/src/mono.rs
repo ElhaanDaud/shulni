@@ -161,6 +161,7 @@ fn stmts_have_generics(stmts: &[Stmt]) -> bool {
                     return true;
                 }
             }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
             Stmt::Expr(e) => {
                 if expr_has_generics(e) {
                     return true;
@@ -674,6 +675,7 @@ impl<'a> MonoCtx<'a> {
                         let _ = self.rewrite_expr(v, subst, scopes, exp, depth);
                     }
                 }
+                Stmt::Break(_) | Stmt::Continue(_) => {}
                 Stmt::Expr(e) => {
                     let exp = if is_tail && !matches!(ret_ty, Ty::Named(n) if n == "Unit") {
                         Some(ret_ty)

@@ -1,7 +1,8 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
 use srx_sn::{
-    c11, cas, check_source, check_source_with_profile, frontend, guide, inspect, ir, pkg,
+    CompileConfig, c11, cas, check_source_with_config, fn_handles_from_source, frontend, guide,
+    inspect, ir, pkg,
 };
 use std::env;
 use std::fs;
@@ -85,18 +86,18 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
 
 fn parse_profile(raw: &str) -> Result<ir::TargetProfile, (u8, String)> {
     match raw {
-        "host" | "HostOsSlab" => Ok(ir::TargetProfile::HostOsSlab),
-        "mcu" | "rp2350" | "McuStaticVault" => Ok(ir::TargetProfile::McuStaticVault),
+        "host" | "HostOsSlab" => Ok(ir::TargetProfile::HOST),
+        "mcu" | "rp2350" | "McuStaticVault" | "McuRp2350" => Ok(ir::TargetProfile::MCU_RP2350),
         other => Err((
             3,
-            format!("Unknown profile '{other}'. Expected 'host' or 'mcu'."),
+            format!("Unknown profile '{other}'. Expected 'host' or 'rp2350'."),
         )),
     }
 }
 
 fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
-    let mut profile = ir::TargetProfile::HostOsSlab;
+    let mut config = CompileConfig::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -105,9 +106,19 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
             "--profile" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
-                    return Err((3, "check --profile requires 'host' or 'mcu'.".to_owned()));
+                    return Err((3, "check --profile requires 'host' or 'rp2350'.".to_owned()));
                 };
-                profile = parse_profile(val)?;
+                config.target_profile = parse_profile(val)?;
+            }
+            "--cache-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --cache-dir.".to_owned()));
+                };
+                config.cache_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown check argument '{other}'.")));
             }
             p => paths.push(PathBuf::from(p)),
         }
@@ -120,14 +131,17 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
         let start = Instant::now();
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-        if let Err(errs) = check_source_with_profile(&path.display().to_string(), &src, profile) {
+        let path_str = path.display().to_string();
+        if let Err(errs) = check_source_with_config(&path_str, &src, &config) {
             let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-            for (i, d) in errs.iter().enumerate() {
+            let handles = fn_handles_from_source(&path_str, &src);
+            for d in &errs {
                 if json {
-                    println!(
-                        "{}",
-                        cas::format_diagnostic_jsonl(d, 0, &format!("@fn:{i}"), ms)
-                    );
+                    let handle = handles
+                        .get(&d.fn_name)
+                        .map(String::as_str)
+                        .unwrap_or("@file");
+                    println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
                 } else {
                     eprintln!(
                         "{}:{}:{}: [{}] {}",
@@ -144,6 +158,7 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_dir: Option<PathBuf> = None;
     let mut abi_dir: Option<PathBuf> = None;
+    let mut config = CompileConfig::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -155,6 +170,19 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
             "--abi-dir" => {
                 i += 1;
                 abi_dir = args.get(i).map(PathBuf::from);
+            }
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-c11 --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.target_profile = parse_profile(val)?;
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown emit-c11 argument '{other}'.")));
             }
             p => paths.push(PathBuf::from(p)),
         }
@@ -169,7 +197,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     for path in paths {
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-        let module = check_source(&path.display().to_string(), &src)
+        let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before C11 emit.".to_owned()))?;
         let stem = path
             .file_stem()
@@ -185,7 +213,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
     let mut locked = false;
-    let mut profile = ir::TargetProfile::HostOsSlab;
+    let mut config = CompileConfig::default();
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -197,10 +225,17 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
                 let Some(val) = args.get(i) else {
                     return Err((
                         3,
-                        "pkg-check --profile requires 'host' or 'mcu'.".to_owned(),
+                        "pkg-check --profile requires 'host' or 'rp2350'.".to_owned(),
                     ));
                 };
-                profile = parse_profile(val)?;
+                config.target_profile = parse_profile(val)?;
+            }
+            "--cache-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --cache-dir.".to_owned()));
+                };
+                config.cache_dir = Some(PathBuf::from(val));
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-check argument '{other}'.")));
@@ -214,14 +249,16 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     };
     let start = Instant::now();
     let (loaded, _ir) =
-        pkg::check_package_with_profile(&manifest_path, profile).map_err(|errs| {
+        pkg::check_package_with_config(&manifest_path, &config).map_err(|errs| {
             let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-            for (i, d) in errs.iter().enumerate() {
+            let handles = pkg::fn_handles_for_package(&manifest_path);
+            for d in &errs {
                 if json {
-                    println!(
-                        "{}",
-                        cas::format_diagnostic_jsonl(d, 0, &format!("@fn:{i}"), ms)
-                    );
+                    let handle = handles
+                        .get(&d.fn_name)
+                        .map(String::as_str)
+                        .unwrap_or("@file");
+                    println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
                 } else {
                     eprintln!(
                         "{}:{}:{}: [{}] {}",
@@ -284,6 +321,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_dir: Option<PathBuf> = None;
     let mut abi_dir: Option<PathBuf> = None;
     let mut locked = false;
+    let mut config = CompileConfig::default();
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -297,6 +335,16 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 abi_dir = args.get(i).map(PathBuf::from);
             }
             "--locked" => locked = true,
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.target_profile = parse_profile(val)?;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-c11 argument '{other}'.")));
             }
@@ -313,7 +361,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let Some(abi_dir) = abi_dir else {
         return Err((3, "pkg-emit-c11 requires --abi-dir <dir>.".to_owned()));
     };
-    let (loaded, ir) = pkg::check_package(&manifest_path)
+    let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config)
         .map_err(|_| (1, "Package check failed before C11 emit.".to_owned()))?;
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
@@ -331,6 +379,7 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
     let mut cache_dir = PathBuf::from("target/sn-cache");
     let mut epoch = 0u64;
+    let mut config = CompileConfig::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -353,6 +402,16 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
                     return Err((3, "Missing value for --epoch.".to_owned()));
                 }
             }
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "cas-index --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.target_profile = parse_profile(val)?;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown cas-index argument '{other}'.")));
             }
@@ -360,10 +419,11 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
         }
         i += 1;
     }
+    config.cache_dir = Some(cache_dir.clone());
     for path in paths {
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-        let module = check_source(&path.display().to_string(), &src)
+        let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before indexing.".to_owned()))?;
         let sidecar = cas::build_sidecar(&module, epoch);
         cas::write_sidecar(&cache_dir, &sidecar, cas::MAX_CACHE_BYTES).map_err(|e| (3, e))?;
@@ -371,11 +431,133 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn json_str_field(obj: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = obj.find(&needle)?;
+    let rest = obj[start + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            }
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+fn json_usize_field(obj: &str, key: &str) -> Option<usize> {
+    let needle = format!("\"{key}\"");
+    let start = obj.find(&needle)?;
+    let rest = obj[start + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<usize>().ok()
+    }
+}
+
+fn parse_batch_manifest(raw: &str) -> Result<Vec<cas::PatchOp>, String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(|| "Batch manifest must be a JSON array.".to_owned())?;
+    let mut ops = Vec::new();
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+    let mut obj_start: Option<usize> = None;
+    for (idx, ch) in inner.char_indices() {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => {
+                if depth == 0 {
+                    obj_start = Some(idx);
+                }
+                depth += 1;
+            }
+            '}' => {
+                if depth == 0 {
+                    return Err("Unmatched '}' in batch manifest.".to_owned());
+                }
+                depth -= 1;
+                if depth == 0
+                    && let Some(st) = obj_start.take()
+                {
+                    let obj = &inner[st..=idx];
+                    let target_file = json_str_field(obj, "target_file")
+                        .ok_or_else(|| "Batch op missing target_file.".to_owned())?;
+                    let handle = json_str_field(obj, "handle")
+                        .ok_or_else(|| "Batch op missing handle.".to_owned())?;
+                    let expect_body_hash = json_str_field(obj, "expect_body_hash")
+                        .ok_or_else(|| "Batch op missing expect_body_hash.".to_owned())?;
+                    let expect_sig_hash = json_str_field(obj, "expect_sig_hash")
+                        .ok_or_else(|| "Batch op missing expect_sig_hash.".to_owned())?;
+                    let expect_file_hash = json_str_field(obj, "expect_file_hash")
+                        .ok_or_else(|| "Batch op missing expect_file_hash.".to_owned())?;
+                    let new_content = if let Some(patch_path) = json_str_field(obj, "patch_file") {
+                        fs::read_to_string(&patch_path).map_err(|e| {
+                            format!("Failed reading batch patch_file '{patch_path}': {e}")
+                        })?
+                    } else if let Some(inline) = json_str_field(obj, "new_content") {
+                        inline
+                    } else {
+                        return Err("Batch op requires patch_file or new_content.".to_owned());
+                    };
+                    let start_byte = json_usize_field(obj, "start_byte");
+                    let end_byte = json_usize_field(obj, "end_byte");
+                    ops.push(cas::PatchOp {
+                        target_file: PathBuf::from(target_file),
+                        handle,
+                        expect_body_hash,
+                        expect_sig_hash,
+                        expect_file_hash,
+                        start_byte,
+                        end_byte,
+                        new_content,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err("Unclosed '{' in batch manifest.".to_owned());
+    }
+    Ok(ops)
+}
+
 fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let mut cache_dir = PathBuf::from("target/sn-cache");
     let mut target: Option<PathBuf> = None;
     let mut handle: Option<String> = None;
     let mut patch_file: Option<PathBuf> = None;
+    let mut batch_manifest: Option<PathBuf> = None;
     let mut expect_body_hash: Option<String> = None;
     let mut expect_sig_hash: Option<String> = None;
     let mut expect_file_hash: Option<String> = None;
@@ -389,6 +571,24 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                     .get(i)
                     .map(PathBuf::from)
                     .ok_or_else(|| (3, "Missing value for --cache-dir.".to_owned()))?;
+            }
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "cas-patch --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                let _ = parse_profile(val)?;
+            }
+            "--batch-manifest" => {
+                i += 1;
+                batch_manifest = Some(
+                    args.get(i)
+                        .map(PathBuf::from)
+                        .ok_or_else(|| (3, "Missing value for --batch-manifest.".to_owned()))?,
+                );
             }
             "--target" => {
                 i += 1;
@@ -429,6 +629,36 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
             }
         }
         i += 1;
+    }
+    if let Some(manifest_path) = batch_manifest {
+        let raw = fs::read_to_string(&manifest_path).map_err(|e| {
+            (
+                3,
+                format!("Failed reading '{}': {e}", manifest_path.display()),
+            )
+        })?;
+        let ops = parse_batch_manifest(&raw).map_err(|e| (3, e))?;
+        let mut sidecars = std::collections::BTreeMap::new();
+        for op in &ops {
+            if !sidecars.contains_key(&op.target_file) {
+                let sc =
+                    cas::load_lease_sidecar(&cache_dir, epoch, &op.target_file).map_err(|err| {
+                        match err {
+                            cas::CasError::StaleHandle(m)
+                            | cas::CasError::SplitRequired(m)
+                            | cas::CasError::OverlapSpan(m) => (2, m),
+                            cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
+                        }
+                    })?;
+                sidecars.insert(op.target_file.clone(), sc);
+            }
+        }
+        return cas::apply_batch_patch(&cache_dir, &sidecars, &ops).map_err(|err| match err {
+            cas::CasError::StaleHandle(m)
+            | cas::CasError::SplitRequired(m)
+            | cas::CasError::OverlapSpan(m) => (2, m),
+            cas::CasError::Io(m) | cas::CasError::LockFailed(m) => (3, m),
+        });
     }
     let Some(target) = target else {
         return Err((3, "cas-patch requires --target <file>.".to_owned()));
@@ -584,8 +814,9 @@ fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
     };
     let src = fs::read_to_string(&path)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-    let module = check_source(&path.display().to_string(), &src)
-        .map_err(|_| (1, "Check failed before graph output.".to_owned()))?;
+    let module =
+        check_source_with_config(&path.display().to_string(), &src, &CompileConfig::default())
+            .map_err(|_| (1, "Check failed before graph output.".to_owned()))?;
     println!("{}", inspect::render_graph_json(&module));
     Ok(())
 }
@@ -593,11 +824,22 @@ fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
     let mut max_frame_bytes: Option<usize> = None;
     let mut max_sram_bytes: Option<usize> = None;
+    let mut config = CompileConfig::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => {}
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "budget --profile requires 'host' or 'rp2350'.".to_owned(),
+                    ));
+                };
+                config.target_profile = parse_profile(val)?;
+            }
             "--max-frame-bytes" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -638,7 +880,7 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
     for path in paths {
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-        let module = check_source(&path.display().to_string(), &src)
+        let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before budget computation.".to_owned()))?;
         loaded.push((module, src));
     }

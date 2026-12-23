@@ -69,9 +69,10 @@ pub fn b() -> Unit ! {Timer} {
 #[test]
 fn lock_held_across_yielding_call_rejected_sn_ir_03() {
     let src = "\
+extern fn acquire_lock() -> LockGuard ! {}
 extern fn io_flush() -> Unit ! {Io}
 pub fn bad() -> Unit ! {Io} {
-    let my_lock = 1
+    let g = acquire_lock()
     io_flush()
 }
 ";
@@ -4116,17 +4117,18 @@ int main(void) {
         String::from_utf8_lossy(&run.stderr)
     );
 
-    // Ensure SN_IR_03 still rejects locks held across yielding calls.
+    // Ensure SN_IR_03 still rejects LockGuard held across yielding calls.
     let lock_src = "\
+extern fn acquire_lock() -> LockGuard ! {}
 extern fn yield_io() -> U64 ! {Io}
 pub fn bad_lock() -> U64 ! {Io} {
-    let my_lock = 1
+    let g = acquire_lock()
     yield_io()
 }
 ";
     let lock_errs = check_source("bad_lock.sn", lock_src)
         .err()
-        .ok_or("expected SN_IR_03 for lock held across yield")?;
+        .ok_or("expected SN_IR_03 for LockGuard held across yield")?;
     assert!(lock_errs.iter().any(|d| d.code == "SN_IR_03"));
 
     // Ensure SN_IR_02 still rejects effectful recursion.
@@ -4899,5 +4901,363 @@ int main(void) {
         );
     }
 
+    Ok(())
+}
+
+#[test]
+fn cp2_span_free_body_hash_and_pass3_merkle_dep_env_hash() -> Result<(), String> {
+    let v1 = "\
+pub fn leaf(x: U64) -> U64 ! {} {
+    x + 1
+}
+pub fn caller(x: U64) -> U64 ! {} {
+    leaf(x)
+}
+";
+    let v1_comments = "\
+// leading comment shifts every line and byte span
+pub fn leaf(x: U64) -> U64 ! {} {
+    // inner comment
+    x + 1
+}
+pub fn caller(x: U64) -> U64 ! {} {
+    leaf(x)
+}
+";
+    let m1 = check_source("h1.sn", v1).map_err(|e| format!("{e:?}"))?;
+    let m1c = check_source("h1.sn", v1_comments).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(m1.functions[0].body_hash, m1c.functions[0].body_hash);
+    assert_eq!(m1.functions[1].body_hash, m1c.functions[1].body_hash);
+    assert_ne!(m1.source_hash, m1c.source_hash);
+
+    // Changing leaf's return type changes leaf.sig_hash and propagates into caller.dep_env_hash.
+    let v2 = "\
+pub fn leaf(x: U64) -> U32 ! {} {
+    x + 1
+}
+pub fn caller(x: U64) -> U64 ! {} {
+    leaf(x)
+}
+";
+    let m2 = check_source("h1.sn", v2).map_err(|e| format!("{e:?}"))?;
+    assert_ne!(m1.functions[0].sig_hash, m2.functions[0].sig_hash);
+    assert_ne!(m1.functions[1].dep_env_hash, m2.functions[1].dep_env_hash);
+    assert_eq!(m1.functions[1].body_hash, m2.functions[1].body_hash);
+    Ok(())
+}
+
+#[test]
+fn cp2_contracts_validation_and_c11_trap_execution() -> Result<(), String> {
+    // Pure contract passes check and traps at runtime under UBSan when violated.
+    let src = "\
+pub fn bounded_inc(x: U64) -> U64 ! {} requires x < 10 ensures result > x {
+    x + 1
+}
+";
+    let module = check_source("contract.sn", src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(module.functions[0].contracts.len(), 2);
+    let artifacts = emit_c11(&module, "contract").map_err(|e| format!("{e:?}"))?;
+    assert!(artifacts.c_source.contains("sn_trap()"));
+
+    let driver_ok = r#"
+#include "contract_ok.h"
+#include <stdio.h>
+int main(void) {
+    uint64_t r = sn_bounded_inc(5u);
+    if (r != 6u) { fprintf(stderr, "bad r=%llu\n", (unsigned long long)r); return 2; }
+    return 0;
+}
+"#;
+    let out_ok = compile_link_and_run_c11("contract_ok", src, driver_ok)?;
+    assert!(out_ok.status.success(), "expected ok contract run");
+
+    let driver_trap = r#"
+#include "contract_trap.h"
+int main(void) {
+    (void)sn_bounded_inc(20u);
+    return 0;
+}
+"#;
+    let out_trap = compile_link_and_run_c11("contract_trap", src, driver_trap)?;
+    assert!(!out_trap.status.success(), "expected requires trap on x=20");
+
+    // Reject effectful, non-Bool, Secret<T>, and `result`-shadowing contracts.
+    let bad_eff = "\
+extern fn ping() -> Bool ! {Io}
+pub fn f(x: U64) -> U64 ! {} requires ping() { x }
+";
+    assert!(
+        check_source("bad_eff.sn", bad_eff)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_EFFECT"))
+    );
+
+    let bad_ty = "pub fn f(x: U64) -> U64 ! {} requires x + 1 { x }\n";
+    assert!(
+        check_source("bad_ty.sn", bad_ty)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_TYPE"))
+    );
+
+    let bad_sec = "pub fn f(k: Secret<Bytes>) -> U64 ! {} requires ct_eq(k, k) { 0 }\n";
+    assert!(
+        check_source("bad_sec.sn", bad_sec)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "SN_INV_01"))
+    );
+
+    let bad_shadow = "pub fn f(result: U64) -> U64 ! {} ensures result > 0 { result }\n";
+    assert!(
+        check_source("bad_shadow.sn", bad_shadow)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "CONTRACT_SHADOW"))
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cp2_lexical_lock_guard_and_no_substring_false_positive() -> Result<(), String> {
+    // Plain integer named `my_lock` must NOT trigger SN_IR_03.
+    let ok_name = "\
+extern fn yield_io() -> Unit ! {Io}
+pub fn f() -> Unit ! {Io} {
+    let my_lock: U64 = 1
+    yield_io()
+}
+";
+    assert!(check_source("ok_name.sn", ok_name).is_ok());
+
+    // Explicit unlock releases LockGuard before yielding call.
+    let ok_unlock = "\
+extern fn acquire() -> LockGuard ! {}
+extern fn unlock(g: LockGuard) -> Unit ! {}
+extern fn yield_io() -> Unit ! {Io}
+pub fn f() -> Unit ! {Io} {
+    let g = acquire()
+    unlock(g)
+    yield_io()
+}
+";
+    assert!(check_source("ok_unlock.sn", ok_unlock).is_ok());
+
+    // LockGuard scoped inside `if` block does NOT leak past block exit.
+    let ok_scope = "\
+extern fn acquire() -> LockGuard ! {}
+extern fn yield_io() -> Unit ! {Io}
+pub fn f(flag: Bool) -> Unit ! {Io} {
+    if flag {
+        let g = acquire()
+    }
+    yield_io()
+}
+";
+    assert!(check_source("ok_scope.sn", ok_scope).is_ok());
+
+    // LockGuard held inside nested `if` block rejects yielding call.
+    let bad_nested = "\
+extern fn acquire() -> LockGuard ! {}
+extern fn yield_io() -> Unit ! {Io}
+pub fn f(flag: Bool) -> Unit ! {Io} {
+    if flag {
+        let g = acquire()
+        yield_io()
+    }
+}
+";
+    assert!(
+        check_source("bad_nested.sn", bad_nested)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "SN_IR_03"))
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cp2_recursive_secret_taint_and_allow_secret_extern() -> Result<(), String> {
+    // Untagged extern touching Secret<T> fails closed.
+    let bad_ext = "extern fn raw_sink(k: Secret<Bytes>) -> Unit ! {}\n";
+    assert!(
+        check_source("bad_ext.sn", bad_ext)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "SN_INV_01"))
+    );
+
+    // @allow_secret opts in explicit extern declaration.
+    let ok_ext = "\
+@allow_secret
+extern fn raw_sink(k: Secret<Bytes>) -> Unit ! {}
+pub fn run(k: Secret<Bytes>) -> Unit ! {} {
+    raw_sink(k)
+}
+";
+    let formatted = srx_sn::frontend::format_module(
+        &srx_sn::frontend::parse_module("ok_ext.sn", ok_ext).map_err(|e| format!("{e:?}"))?,
+    );
+    assert!(formatted.contains("@allow_secret"));
+    assert!(check_source("ok_ext.sn", &formatted).is_ok());
+
+    // Method call not in allowlist on Secret<T> fails closed.
+    let bad_method = "pub fn f(k: Secret<Bytes>) -> U64 ! {} { k.custom_leak() }\n";
+    assert!(
+        check_source("bad_method.sn", bad_method)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "SN_INV_01"))
+    );
+
+    // Secret in struct literal or if condition fails closed.
+    let bad_if = "pub fn f(k: Secret<Bool>) -> U64 ! {} { if k { 1 } else { 0 } }\n";
+    assert!(
+        check_source("bad_if.sn", bad_if)
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "SN_INV_01"))
+    );
+
+    Ok(())
+}
+
+#[test]
+fn cp2_mcu_rp2350_checks_c11_crypto_scan_freestanding_memcpy_and_cli() -> Result<(), String> {
+    // Aes256GcmSivHostOnly rejected on RP2350.
+    let host_only = "pub fn f() -> U64 ! {} { let _s = \"Aes256GcmSivHostOnly\"\n 0 }\n";
+    assert!(
+        srx_sn::check_source_with_profile(
+            "ho.sn",
+            host_only,
+            srx_sn::ir::TargetProfile::MCU_RP2350
+        )
+        .err()
+        .is_some_and(|e| e.iter().any(|d| d.code == "PQC_PROFILE"))
+    );
+
+    // Pure recursion rejected on RP2350 with MCU_REC, allowed on Host.
+    let pure_rec = "\
+pub fn fact(n: U64) -> U64 ! {} {
+    if n == 0 { 1 } else { n * fact(n - 1) }
+}
+";
+    assert!(check_source("rec.sn", pure_rec).is_ok());
+    assert!(
+        srx_sn::check_source_with_profile(
+            "rec.sn",
+            pure_rec,
+            srx_sn::ir::TargetProfile::MCU_RP2350
+        )
+        .err()
+        .is_some_and(|e| e.iter().any(|d| d.code == "MCU_REC"))
+    );
+
+    // Secondary 4-token crypto scan in c11.rs.
+    for tok in ["subtle", "zeroize", "HostOsSlab", "McuStaticVault"] {
+        let src = format!("pub fn use_{tok}() -> U64 ! {{}} {{ 0 }}\n");
+        let m = check_source("tok.sn", &src).map_err(|e| format!("{e:?}"))?;
+        let err = emit_c11(&m, "tok")
+            .err()
+            .ok_or_else(|| format!("expected C11_NO_CRYPTO for {tok}"))?;
+        assert!(err.iter().any(|d| d.code == "C11_NO_CRYPTO"), "{err:?}");
+    }
+
+    // Freestanding sn_memcpy emitted and <string.h> guarded inside __STDC_HOSTED__.
+    let clean = check_source("clean.sn", "pub fn id(x: U64) -> U64 ! {} { x }\n")
+        .map_err(|e| format!("{e:?}"))?;
+    let art = emit_c11(&clean, "clean").map_err(|e| format!("{e:?}"))?;
+    assert!(art.c_source.contains("static void sn_memcpy("));
+    assert!(
+        art.c_source
+            .contains("/* Generated by srx-sn Backend Tier 1")
+    );
+
+    // CLI budget --json emits "advisory":true and check --json reports real @fn:k handle.
+    let dir = temp_dir("cp2-cli");
+    let ok_path = dir.join("ok.sn");
+    let bad_path = dir.join("bad.sn");
+    fs::write(&ok_path, "pub fn alpha() -> U64 ! {} { 1 }\n").map_err(|e| e.to_string())?;
+    fs::write(
+        &bad_path,
+        "pub fn alpha() -> U64 ! {} { 1 }\npub fn beta(k: Secret<Bytes>) -> Bool ! {} { k == k }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let budget_out = Command::new(bin)
+        .args(["budget", "--json"])
+        .arg(&ok_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(budget_out.status.success());
+    let b_str = String::from_utf8_lossy(&budget_out.stdout);
+    assert!(b_str.contains("\"advisory\":true"), "got: {b_str}");
+    assert!(
+        b_str.contains("\"crypto_arena_bytes\":24576"),
+        "got: {b_str}"
+    );
+
+    let check_out = Command::new(bin)
+        .args(["check", "--json"])
+        .arg(&bad_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(check_out.status.code(), Some(1));
+    let c_str = String::from_utf8_lossy(&check_out.stdout);
+    assert!(c_str.contains("\"h\":\"@fn:1\""), "got: {c_str}");
+
+    // Unknown flag on check returns exit 3.
+    let bad_flag = Command::new(bin)
+        .args(["check", "--bogus-flag"])
+        .arg(&ok_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(bad_flag.status.code(), Some(3));
+
+    // cas-patch --batch-manifest applies multi-op patch end-to-end.
+    let cache_dir = dir.join("cache");
+    let target = dir.join("mod.sn");
+    let target_src = "pub fn a() -> U64 ! {} {\n    1\n}\n\npub fn b() -> U64 ! {} {\n    2\n}\n";
+    fs::write(&target, target_src).map_err(|e| e.to_string())?;
+    let idx_out = Command::new(bin)
+        .args(["cas-index", "--epoch", "1", "--cache-dir"])
+        .arg(&cache_dir)
+        .arg(&target)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        idx_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&idx_out.stderr)
+    );
+    let sc =
+        srx_sn::cas::load_lease_sidecar(&cache_dir, 1, &target).map_err(|e| format!("{e:?}"))?;
+    let patch_file = dir.join("patch.sn");
+    fs::write(&patch_file, "pub fn b() -> U64 ! {} {\n    99\n}\n").map_err(|e| e.to_string())?;
+    let manifest_path = dir.join("batch.json");
+    let manifest = format!(
+        "[{{\"target_file\":\"{}\",\"handle\":\"{}\",\"expect_body_hash\":\"{}\",\"expect_sig_hash\":\"{}\",\"expect_file_hash\":\"{}\",\"patch_file\":\"{}\"}}]",
+        target.display(),
+        sc.functions[1].handle,
+        sc.functions[1].body_hash,
+        sc.functions[1].sig_hash,
+        sc.file_hash,
+        patch_file.display()
+    );
+    fs::write(&manifest_path, manifest).map_err(|e| e.to_string())?;
+    let bp_out = Command::new(bin)
+        .args(["cas-patch", "--epoch", "1", "--cache-dir"])
+        .arg(&cache_dir)
+        .arg("--batch-manifest")
+        .arg(&manifest_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        bp_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bp_out.stderr)
+    );
+    let patched = fs::read_to_string(&target).map_err(|e| e.to_string())?;
+    assert!(
+        patched.contains("99") && patched.contains("pub fn a()"),
+        "got: {patched}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

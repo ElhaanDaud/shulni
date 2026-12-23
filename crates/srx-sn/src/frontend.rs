@@ -386,6 +386,8 @@ pub enum Stmt {
         value: Option<Expr>,
         span: Span,
     },
+    Break(Span),
+    Continue(Span),
     Expr(Expr),
 }
 
@@ -584,6 +586,7 @@ pub struct ExternDecl {
     pub params: Vec<Param>,
     pub ret_ty: Ty,
     pub effects: Vec<Effect>,
+    pub allow_secret: bool,
     pub span: Span,
 }
 
@@ -1417,10 +1420,14 @@ impl<'a> Parser<'a> {
         while !matches!(self.peek().kind, TokKind::Eof) {
             let item_start = self.peek().span;
             let mut is_crypto_leaf = false;
+            let mut allow_secret = false;
+            let mut attr_span = item_start;
             if matches!(self.peek().kind, TokKind::At) {
                 let at_span = self.bump().span;
+                attr_span = at_span;
                 match self.expect_ident() {
                     Ok((attr, _)) if attr == "crypto_leaf" => is_crypto_leaf = true,
+                    Ok((attr, _)) if attr == "allow_secret" => allow_secret = true,
                     Ok((attr, _)) => errs.push(diag(
                         "SYN_ATTR",
                         self.file,
@@ -1434,6 +1441,16 @@ impl<'a> Parser<'a> {
             }
             let is_pub = self.eat_kw("pub");
             if self.eat_kw("use") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_use(is_pub) {
                     Ok(u) => m.uses.push(u),
                     Err(e) => {
@@ -1442,6 +1459,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("fn") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_fn(is_pub, is_crypto_leaf, item_start) {
                     Ok(f) => m.functions.push(f),
                     Err(e) => {
@@ -1450,6 +1477,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("struct") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_struct(is_pub) {
                     Ok(s) => m.structs.push(s),
                     Err(e) => {
@@ -1458,6 +1495,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("enum") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_enum(is_pub) {
                     Ok(en) => m.enums.push(en),
                     Err(e) => {
@@ -1466,6 +1513,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("interface") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_interface(is_pub) {
                     Ok(iface) => m.interfaces.push(iface),
                     Err(e) => {
@@ -1474,6 +1531,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if !is_pub && self.eat_kw("impl") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_impl() {
                     Ok(imp) => m.impls.push(imp),
                     Err(e) => {
@@ -1482,6 +1549,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("const") {
+                if allow_secret {
+                    errs.push(diag(
+                        "SYN_ATTR",
+                        self.file,
+                        attr_span,
+                        "",
+                        "'@allow_secret' is only valid on 'extern fn'.",
+                        FixKind::Mechanical,
+                    ));
+                }
                 match self.parse_const(is_pub) {
                     Ok(c) => m.consts.push(c),
                     Err(e) => {
@@ -1490,7 +1567,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if self.eat_kw("extern") {
-                match self.parse_extern() {
+                match self.parse_extern(allow_secret) {
                     Ok(ex) => m.externs.push(ex),
                     Err(e) => {
                         errs.push(e);
@@ -1706,7 +1783,7 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_extern(&mut self) -> Result<ExternDecl, Diagnostic> {
+    fn parse_extern(&mut self, allow_secret: bool) -> Result<ExternDecl, Diagnostic> {
         if !self.eat_kw("fn") {
             let tok = self.peek().clone();
             return Err(diag(
@@ -1739,6 +1816,7 @@ impl<'a> Parser<'a> {
             params,
             ret_ty,
             effects,
+            allow_secret,
             span,
         })
     }
@@ -1917,6 +1995,20 @@ impl<'a> Parser<'a> {
                     self.bump();
                 }
                 stmts.push(Stmt::Return { value, span });
+            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "break") {
+                let span = self.peek().span;
+                self.bump();
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::Break(span));
+            } else if matches!(&self.peek().kind, TokKind::Ident(k) if k == "continue") {
+                let span = self.peek().span;
+                self.bump();
+                if matches!(self.peek().kind, TokKind::Semi) {
+                    self.bump();
+                }
+                stmts.push(Stmt::Continue(span));
             } else if let Some(op) = self.match_index_assign_prefix() {
                 let (name, span) = self.expect_ident()?;
                 self.expect_tok(&TokKind::LBracket)?;
@@ -2450,6 +2542,9 @@ pub fn format_module(m: &Module) -> String {
         out.push_str("\n\n");
     }
     for ex in &m.externs {
+        if ex.allow_secret {
+            out.push_str("@allow_secret\n");
+        }
         out.push_str("extern fn ");
         out.push_str(&ex.name);
         fmt_params(&ex.params, &mut out);
@@ -2668,6 +2763,8 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
                     out.push_str("return\n");
                 }
             }
+            Stmt::Break(_) => out.push_str("break\n"),
+            Stmt::Continue(_) => out.push_str("continue\n"),
             Stmt::Expr(e) => {
                 fmt_expr(e, out, indent);
                 out.push('\n');

@@ -98,6 +98,26 @@ pub enum TargetProfile {
     McuStaticVault,
 }
 
+impl TargetProfile {
+    /// Canonical alias matching `sn-base::TargetProfile::Host`.
+    pub const HOST: Self = Self::HostOsSlab;
+    /// Canonical alias matching `sn-base::TargetProfile::McuRp2350`.
+    pub const MCU_RP2350: Self = Self::McuStaticVault;
+
+    /// Returns `true` for the freestanding `RP2350` MCU profile.
+    pub const fn is_mcu(self) -> bool {
+        matches!(self, Self::McuStaticVault)
+    }
+
+    /// Returns the canonical CLI profile name (`"host"` or `"rp2350"`).
+    pub const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::HostOsSlab => "host",
+            Self::McuStaticVault => "rp2350",
+        }
+    }
+}
+
 /// Resolved IR type with static byte size and alignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrTy {
@@ -116,6 +136,7 @@ pub enum IrTy {
     Str,
     Bytes,
     SecretHandle,
+    LockGuard,
     Handle(Box<IrTy>),
     Ref { is_mut: bool, inner: Box<IrTy> },
     Option(Box<IrTy>),
@@ -143,6 +164,7 @@ impl IrTy {
                 "Str" => Self::Str,
                 "Bytes" => Self::Bytes,
                 "Secret" => Self::SecretHandle,
+                "LockGuard" => Self::LockGuard,
                 other => Self::Named(other.to_owned()),
             },
             Ty::Generic(n, _) if n == "Secret" => Self::SecretHandle,
@@ -175,7 +197,7 @@ impl IrTy {
             Self::I16 => "int16_t",
             Self::U32 => "uint32_t",
             Self::I32 => "int32_t",
-            Self::U64 | Self::SecretHandle | Self::Handle(_) => "uint64_t",
+            Self::U64 | Self::SecretHandle | Self::LockGuard | Self::Handle(_) => "uint64_t",
             Self::Ref { .. } => "void *",
             Self::I64 => "int64_t",
             Self::F32 => "float",
@@ -203,6 +225,7 @@ impl IrTy {
             Self::Str => "str".to_owned(),
             Self::Bytes => "bytes".to_owned(),
             Self::SecretHandle => "secret".to_owned(),
+            Self::LockGuard => "lock_guard".to_owned(),
             Self::Handle(inner) => format!("handle_{}", inner.mangle()),
             Self::Ref { is_mut, inner } => format!(
                 "{}_{}",
@@ -226,6 +249,7 @@ impl IrTy {
             | Self::I64
             | Self::F64
             | Self::SecretHandle
+            | Self::LockGuard
             | Self::Handle(_)
             | Self::Ref { .. }
             | Self::Named(_) => 8,
@@ -313,6 +337,7 @@ impl IrTy {
             | Self::Str
             | Self::Bytes
             | Self::SecretHandle
+            | Self::LockGuard
             | Self::Handle(_)
             | Self::Named(_) => true,
         }
@@ -431,6 +456,22 @@ pub struct ExternIr {
     pub params: Vec<(String, IrTy)>,
     pub ret_ty: IrTy,
     pub effects: EffectSet,
+    pub allow_secret: bool,
+}
+
+/// Contract clause kind (`Q1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContractKind {
+    Requires,
+    Ensures,
+}
+
+/// Checked contract clause attached to a function IR node (`Q1`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractIr {
+    pub kind: ContractKind,
+    pub expr: Expr,
+    pub span: Span,
 }
 
 /// Lowered enum variant descriptor (supports unit and payload variants).
@@ -476,6 +517,8 @@ pub struct FnIr {
     pub instrs: Vec<Instr>,
     pub terminator: Terminator,
     pub body: Vec<Stmt>,
+    pub contracts: Vec<ContractIr>,
+    pub contract_hash: String,
     pub frame_layout: FrameLayout,
     pub span: Span,
     pub body_hash: String,
@@ -498,6 +541,8 @@ pub struct ModuleIr {
     pub extern_effects: BTreeMap<String, EffectSet>,
     pub dep_edges: Vec<(String, String)>,
     pub scc_summaries: Vec<SccSummary>,
+    pub ir_cache_hits: usize,
+    pub ir_cache_misses: usize,
 }
 
 /// Tarjan SCC memoization summary (`SN-IR-05`).
@@ -583,6 +628,7 @@ fn check_mem04_stmts(stmts: &[Stmt], file: &str, fn_name: &str, errs: &mut Vec<D
                 check_mem04_stmts(else_body, file, fn_name, errs);
             }
             Stmt::Expr(Expr::Loop { body, .. }) => check_mem04_stmts(body, file, fn_name, errs),
+            Stmt::Break(_) | Stmt::Continue(_) => {}
             _ => {}
         }
     }
@@ -692,7 +738,7 @@ fn borrow_root_ident(expr: &Expr) -> Option<&str> {
 
 /// Lowers AST to typed SSA IR and checks `SN-IR-01`..`SN-IR-05` and `SN-MEM-01`..`SN-MEM-04`.
 pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Vec<Diagnostic>> {
-    lower_and_check_with_profile(module, raw_source, TargetProfile::HostOsSlab)
+    lower_and_check_with_config(module, raw_source, &crate::CompileConfig::default())
 }
 
 /// Lowers AST to typed SSA IR under an explicit [`TargetProfile`].
@@ -701,6 +747,20 @@ pub fn lower_and_check_with_profile(
     raw_source: &str,
     profile: TargetProfile,
 ) -> Result<ModuleIr, Vec<Diagnostic>> {
+    let config = crate::CompileConfig {
+        target_profile: profile,
+        ..crate::CompileConfig::default()
+    };
+    lower_and_check_with_config(module, raw_source, &config)
+}
+
+/// Lowers AST to typed SSA IR under an explicit [`crate::CompileConfig`].
+pub fn lower_and_check_with_config(
+    module: &Module,
+    raw_source: &str,
+    config: &crate::CompileConfig,
+) -> Result<ModuleIr, Vec<Diagnostic>> {
+    let profile = config.target_profile;
     let mut pre_errs = Vec::new();
     check_mem04_module(module, &mut pre_errs);
     if !pre_errs.is_empty() {
@@ -709,11 +769,12 @@ pub fn lower_and_check_with_profile(
     let mono_module = crate::mono::monomorphize_module(module)?;
     let module = &mono_module;
     let mut errs = Vec::new();
+    let known_types = collect_known_types(module);
     let mut extern_effects = BTreeMap::new();
     let mut externs = Vec::new();
     for ex in &module.externs {
         let eff = EffectSet::from_slice(&ex.effects);
-        if profile == TargetProfile::McuStaticVault && eff.contains(Effect::Alloc) {
+        if profile.is_mcu() && eff.contains(Effect::Alloc) {
             errs.push(make_diag(
                 "SN_MEM_03",
                 &module.file,
@@ -739,6 +800,60 @@ pub fn lower_and_check_with_profile(
                 FixKind::Mechanical,
             ));
         }
+        if !ex.allow_secret
+            && (ex.params.iter().any(|p| p.ty.contains_secret()) || ex.ret_ty.contains_secret())
+        {
+            errs.push(make_diag(
+                "SN_INV_01",
+                &module.file,
+                ex.span,
+                &ex.name,
+                format!(
+                    "Extern function '{}' exposes Secret<T> without '@allow_secret' (SN-INV-01).",
+                    ex.name
+                ),
+                FixKind::PqcUnsafe,
+            ));
+        }
+        for p in &ex.params {
+            check_ty_known(
+                &p.ty,
+                &known_types,
+                &module.file,
+                ex.span,
+                &ex.name,
+                &mut errs,
+            );
+            if profile.is_mcu() && ty_mentions_host_only_suite(&p.ty) {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    &module.file,
+                    ex.span,
+                    &ex.name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
+        check_ty_known(
+            &ex.ret_ty,
+            &known_types,
+            &module.file,
+            ex.span,
+            &ex.name,
+            &mut errs,
+        );
+        if profile.is_mcu() && ty_mentions_host_only_suite(&ex.ret_ty) {
+            errs.push(make_diag(
+                "PQC_PROFILE",
+                &module.file,
+                ex.span,
+                &ex.name,
+                "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4).".to_owned(),
+                FixKind::PqcUnsafe,
+            ));
+        }
         extern_effects.insert(ex.name.clone(), eff);
         externs.push(ExternIr {
             name: ex.name.clone(),
@@ -749,6 +864,7 @@ pub fn lower_and_check_with_profile(
                 .collect(),
             ret_ty: IrTy::from_surface(&ex.ret_ty),
             effects: eff,
+            allow_secret: ex.allow_secret,
         });
     }
 
@@ -781,6 +897,27 @@ pub fn lower_and_check_with_profile(
         .consts
         .iter()
         .map(|c| {
+            check_ty_known(
+                &c.ty,
+                &known_types,
+                &module.file,
+                c.span,
+                &c.name,
+                &mut errs,
+            );
+            if c.ty.contains_secret() {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    &module.file,
+                    c.span,
+                    &c.name,
+                    format!(
+                        "Const '{}' cannot store Secret<T> plaintext (SN-INV-01).",
+                        c.name
+                    ),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             if c.ty.contains_ref() {
                 errs.push(make_diag(
                     "SN_MEM_01",
@@ -792,6 +929,19 @@ pub fn lower_and_check_with_profile(
                         c.name
                     ),
                     FixKind::Mechanical,
+                ));
+            }
+            if profile.is_mcu()
+                && (ty_mentions_host_only_suite(&c.ty) || expr_mentions_host_only_suite(&c.value))
+            {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    &module.file,
+                    c.span,
+                    &c.name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
                 ));
             }
             ConstIr {
@@ -809,6 +959,25 @@ pub fn lower_and_check_with_profile(
         let mut max_align = 1usize;
         let mut fields = Vec::new();
         for f in &s.fields {
+            check_ty_known(
+                &f.ty,
+                &known_types,
+                &module.file,
+                s.span,
+                &s.name,
+                &mut errs,
+            );
+            if profile.is_mcu() && ty_mentions_host_only_suite(&f.ty) {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             if f.ty.contains_secret() {
                 errs.push(make_diag(
                     "SN_INV_01",
@@ -868,6 +1037,25 @@ pub fn lower_and_check_with_profile(
         let mut u_align = 1usize;
         for v in &en.variants {
             let payload_ir = v.payload.as_ref().map(|pty| {
+                check_ty_known(
+                    pty,
+                    &known_types,
+                    &module.file,
+                    en.span,
+                    &en.name,
+                    &mut errs,
+                );
+                if profile.is_mcu() && ty_mentions_host_only_suite(pty) {
+                    errs.push(make_diag(
+                        "PQC_PROFILE",
+                        &module.file,
+                        en.span,
+                        &en.name,
+                        "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                            .to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
                 if pty.contains_secret() {
                     errs.push(make_diag(
                         "SN_INV_01",
@@ -981,18 +1169,71 @@ pub fn lower_and_check_with_profile(
     }
     let mut extern_rets = BTreeMap::new();
     let mut extern_by_name: BTreeMap<String, &ExternIr> = BTreeMap::new();
+    let mut fn_sigs: BTreeMap<String, (Vec<(IrTy, bool)>, IrTy)> = BTreeMap::new();
     for ex in &externs {
         extern_rets.insert(ex.name.clone(), ex.ret_ty.clone());
         extern_by_name.insert(ex.name.clone(), ex);
+        fn_sigs.insert(
+            ex.name.clone(),
+            (
+                ex.params
+                    .iter()
+                    .map(|(_, t)| (t.clone(), matches!(t, IrTy::SecretHandle)))
+                    .collect(),
+                ex.ret_ty.clone(),
+            ),
+        );
+    }
+    for f in &module.functions {
+        fn_sigs.insert(
+            f.name.clone(),
+            (
+                f.params
+                    .iter()
+                    .map(|p| (IrTy::from_surface(&p.ty), p.ty.contains_secret()))
+                    .collect(),
+                IrTy::from_surface(&f.ret_ty),
+            ),
+        );
+    }
+    let mut enum_variants: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for en in &enums {
+        enum_variants.insert(
+            en.name.clone(),
+            en.variants.iter().map(|v| v.name.clone()).collect(),
+        );
     }
     let ty_ctx = IrTypeCtx {
         consts_ty,
         struct_fields,
         tagged_variants,
         tagged_variant_payloads,
+        enum_variants,
         extern_rets,
         fn_rets,
+        fn_sigs,
+        known_types: known_types.clone(),
+        profile,
     };
+
+    // Check const initializer expressions for secret taint (SN-INV-01).
+    for c in &consts {
+        let empty_secrets = BTreeSet::new();
+        let empty_scopes: Vec<BTreeMap<String, IrTy>> = Vec::new();
+        if expr_contains_secret(&c.value, &empty_secrets, &empty_scopes, &ty_ctx) {
+            errs.push(make_diag(
+                "SN_INV_01",
+                &module.file,
+                Span::single(1, 1),
+                &c.name,
+                format!(
+                    "Const '{}' initializer cannot depend on Secret<T> (SN-INV-01).",
+                    c.name
+                ),
+                FixKind::PqcUnsafe,
+            ));
+        }
+    }
 
     let mut functions = Vec::new();
     let mut fn_let_candidates: BTreeMap<String, Vec<(String, Span, IrTy)>> = BTreeMap::new();
@@ -1015,7 +1256,44 @@ pub fn lower_and_check_with_profile(
                 FixKind::Mechanical,
             ));
         }
+        check_ty_known(
+            &f.ret_ty,
+            &known_types,
+            &module.file,
+            f.span,
+            &f.name,
+            &mut errs,
+        );
+        if profile.is_mcu() && ty_mentions_host_only_suite(&f.ret_ty) {
+            errs.push(make_diag(
+                "PQC_PROFILE",
+                &module.file,
+                f.span,
+                &f.name,
+                "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4).".to_owned(),
+                FixKind::PqcUnsafe,
+            ));
+        }
         for p in &f.params {
+            check_ty_known(
+                &p.ty,
+                &known_types,
+                &module.file,
+                f.span,
+                &f.name,
+                &mut errs,
+            );
+            if profile.is_mcu() && ty_mentions_host_only_suite(&p.ty) {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    &module.file,
+                    f.span,
+                    &f.name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             let is_sec = p.ty.contains_secret();
             let ir_ty = IrTy::from_surface(&p.ty);
             if let Ty::Ref { is_mut, .. } = p.ty {
@@ -1046,10 +1324,105 @@ pub fn lower_and_check_with_profile(
             .as_deref()
             .map(EffectSet::from_slice)
             .unwrap_or_default();
-        let mut active_locks = 0usize;
+        let mut lock_scopes: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
         let mut instrs = Vec::new();
         let mut next_val = 0u32;
         let mut let_candidates: Vec<(String, Span, IrTy)> = Vec::new();
+        let fn_ret_ir = IrTy::from_surface(&f.ret_ty);
+        for p in &f.params {
+            if matches!(IrTy::from_surface(&p.ty), IrTy::LockGuard)
+                && let Some(ls) = lock_scopes.last_mut()
+            {
+                ls.insert(p.name.clone());
+            }
+        }
+
+        // Check contracts (Q1: pure, non-secret, Bool predicates; `result` reserved for ensures).
+        let mut checked_contracts = Vec::with_capacity(f.contracts.len());
+        let has_ensures = f.contracts.iter().any(|c| c.is_ensures);
+        if has_ensures && f.params.iter().any(|p| p.name == "result") {
+            errs.push(make_diag(
+                "CONTRACT_SHADOW",
+                &module.file,
+                f.span,
+                &f.name,
+                format!(
+                    "Function '{}' parameter 'result' shadows the reserved ensures return binding.",
+                    f.name
+                ),
+                FixKind::Mechanical,
+            ));
+        }
+        for c in &f.contracts {
+            let kind = if c.is_ensures {
+                ContractKind::Ensures
+            } else {
+                ContractKind::Requires
+            };
+            let mut c_scope = BTreeMap::new();
+            if c.is_ensures && !matches!(fn_ret_ir, IrTy::Unit) {
+                c_scope.insert("result".to_owned(), fn_ret_ir.clone());
+            }
+            locals_scope.push(c_scope);
+            let mut c_inferred = EffectSet::default();
+            let mut c_callees = Vec::new();
+            let mut c_locks = vec![BTreeSet::new()];
+            check_expr(
+                &c.expr,
+                &module.file,
+                &f.name,
+                &fn_ret_ir,
+                &secrets,
+                &ref_params,
+                &mut c_locks,
+                0,
+                &extern_effects,
+                &declared_map,
+                &ty_ctx,
+                &mut locals_scope,
+                &mut let_candidates,
+                &mut c_inferred,
+                &mut c_callees,
+                &mut errs,
+            );
+            if !c_inferred.is_empty() {
+                errs.push(make_diag(
+                    "CONTRACT_EFFECT",
+                    &module.file,
+                    c.span,
+                    &f.name,
+                    "Contract predicate must be pure with zero effects (Q1).".to_owned(),
+                    FixKind::CapabilityChange,
+                ));
+            }
+            if expr_references_secret(&c.expr, &secrets, &locals_scope, &ty_ctx) {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    &module.file,
+                    c.span,
+                    &f.name,
+                    "Contract predicate cannot inspect Secret<T> (SN-INV-01).".to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+            let c_ty = infer_ir_expr_ty(&c.expr, &locals_scope, &ty_ctx);
+            if !matches!(c_ty, IrTy::Bool) {
+                errs.push(make_diag(
+                    "CONTRACT_TYPE",
+                    &module.file,
+                    c.span,
+                    &f.name,
+                    format!("Contract predicate must evaluate to Bool, found {c_ty:?}."),
+                    FixKind::Mechanical,
+                ));
+            }
+            locals_scope.pop();
+            checked_contracts.push(ContractIr {
+                kind,
+                expr: c.expr.clone(),
+                span: c.span,
+            });
+        }
 
         for st in &f.body {
             match st {
@@ -1059,14 +1432,23 @@ pub fn lower_and_check_with_profile(
                     value,
                     span,
                 } => {
-                    let mut val_is_secret = ty.as_ref().is_some_and(Ty::contains_secret);
-                    if let Expr::Ident(id, _) = value
-                        && secrets.contains(id)
-                    {
-                        val_is_secret = true;
+                    if let Some(t) = ty {
+                        check_ty_known(t, &known_types, &module.file, *span, &f.name, &mut errs);
+                        if profile.is_mcu() && ty_mentions_host_only_suite(t) {
+                            errs.push(make_diag(
+                                "PQC_PROFILE",
+                                &module.file,
+                                *span,
+                                &f.name,
+                                "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                                    .to_owned(),
+                                FixKind::PqcUnsafe,
+                            ));
+                        }
                     }
-                    if name.contains("lock") || name.contains("guard") {
-                        active_locks += 1;
+                    let mut val_is_secret = ty.as_ref().is_some_and(Ty::contains_secret);
+                    if expr_contains_secret(value, &secrets, &locals_scope, &ty_ctx) {
+                        val_is_secret = true;
                     }
                     if ty.as_ref().is_some_and(Ty::contains_ref)
                         || matches!(value, Expr::Borrow { .. })
@@ -1087,9 +1469,11 @@ pub fn lower_and_check_with_profile(
                         value,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1104,6 +1488,11 @@ pub fn lower_and_check_with_profile(
                         .map(IrTy::from_surface)
                         .unwrap_or_else(|| infer_ir_expr_ty(value, &locals_scope, &ty_ctx));
                     let (slot_sz, _) = binding_ty.layout_of(&type_layouts);
+                    if matches!(binding_ty, IrTy::LockGuard)
+                        && let Some(ls) = lock_scopes.last_mut()
+                    {
+                        ls.insert(name.clone());
+                    }
                     if val_is_secret {
                         secrets.insert(name.clone());
                     } else if !matches!(binding_ty, IrTy::Unit) {
@@ -1142,9 +1531,11 @@ pub fn lower_and_check_with_profile(
                         value,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1154,7 +1545,9 @@ pub fn lower_and_check_with_profile(
                         &mut callees,
                         &mut errs,
                     );
-                    if secrets.contains(name) || expr_is_secret(value, &secrets) {
+                    if secrets.contains(name)
+                        || expr_contains_secret(value, &secrets, &locals_scope, &ty_ctx)
+                    {
                         errs.push(make_diag(
                             "SN_INV_01",
                             &module.file,
@@ -1190,9 +1583,11 @@ pub fn lower_and_check_with_profile(
                         index,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1206,9 +1601,11 @@ pub fn lower_and_check_with_profile(
                         value,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1218,7 +1615,9 @@ pub fn lower_and_check_with_profile(
                         &mut callees,
                         &mut errs,
                     );
-                    if secrets.contains(name) || expr_is_secret(value, &secrets) {
+                    if secrets.contains(name)
+                        || expr_contains_secret(value, &secrets, &locals_scope, &ty_ctx)
+                    {
                         errs.push(make_diag(
                             "SN_INV_01",
                             &module.file,
@@ -1231,14 +1630,16 @@ pub fn lower_and_check_with_profile(
                         ));
                     }
                 }
-                Stmt::While { cond, body, .. } => {
+                Stmt::While { cond, body, span } => {
                     check_expr(
                         cond,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1248,15 +1649,28 @@ pub fn lower_and_check_with_profile(
                         &mut callees,
                         &mut errs,
                     );
+                    if expr_contains_secret(cond, &secrets, &locals_scope, &ty_ctx) {
+                        errs.push(make_diag(
+                            "SN_INV_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            "While condition cannot depend on Secret<T> (SN-INV-01).".to_owned(),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
                     let mut nested_secrets = secrets.clone();
                     locals_scope.push(BTreeMap::new());
+                    lock_scopes.push(BTreeSet::new());
                     check_nested_stmts(
                         body,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &mut nested_secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        1,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1266,6 +1680,7 @@ pub fn lower_and_check_with_profile(
                         &mut callees,
                         &mut errs,
                     );
+                    lock_scopes.pop();
                     locals_scope.pop();
                 }
                 Stmt::ForRange {
@@ -1279,9 +1694,11 @@ pub fn lower_and_check_with_profile(
                         start,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1295,9 +1712,11 @@ pub fn lower_and_check_with_profile(
                         end,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1307,7 +1726,9 @@ pub fn lower_and_check_with_profile(
                         &mut callees,
                         &mut errs,
                     );
-                    if expr_is_secret(start, &secrets) || expr_is_secret(end, &secrets) {
+                    if expr_contains_secret(start, &secrets, &locals_scope, &ty_ctx)
+                        || expr_contains_secret(end, &secrets, &locals_scope, &ty_ctx)
+                    {
                         errs.push(make_diag(
                             "SN_INV_01",
                             &module.file,
@@ -1329,13 +1750,16 @@ pub fn lower_and_check_with_profile(
                     let mut loop_scope = BTreeMap::new();
                     loop_scope.insert(var.clone(), loop_ty);
                     locals_scope.push(loop_scope);
+                    lock_scopes.push(BTreeSet::new());
                     check_nested_stmts(
                         body,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &mut loop_secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        1,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1345,6 +1769,7 @@ pub fn lower_and_check_with_profile(
                         &mut callees,
                         &mut errs,
                     );
+                    lock_scopes.pop();
                     locals_scope.pop();
                 }
                 Stmt::Return { value, .. } => {
@@ -1353,9 +1778,11 @@ pub fn lower_and_check_with_profile(
                             e,
                             &module.file,
                             &f.name,
+                            &fn_ret_ir,
                             &secrets,
                             &ref_params,
-                            active_locks,
+                            &mut lock_scopes,
+                            0,
                             &extern_effects,
                             &declared_map,
                             &ty_ctx,
@@ -1367,19 +1794,26 @@ pub fn lower_and_check_with_profile(
                         );
                     }
                 }
+                Stmt::Break(span) | Stmt::Continue(span) => {
+                    errs.push(make_diag(
+                        "IR_LOOP_CTRL",
+                        &module.file,
+                        *span,
+                        &f.name,
+                        "'break' or 'continue' used outside a loop.".to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                }
                 Stmt::Expr(e) => {
-                    if let Expr::Call { callee, .. } = e
-                        && (callee == "unlock" || callee == "drop_guard")
-                    {
-                        active_locks = active_locks.saturating_sub(1);
-                    }
                     check_expr(
                         e,
                         &module.file,
                         &f.name,
+                        &fn_ret_ir,
                         &secrets,
                         &ref_params,
-                        active_locks,
+                        &mut lock_scopes,
+                        0,
                         &extern_effects,
                         &declared_map,
                         &ty_ctx,
@@ -1419,20 +1853,28 @@ pub fn lower_and_check_with_profile(
             dep_edges.push((f.name.clone(), c.clone()));
         }
 
+        let contract_text = canonical_contracts(&checked_contracts);
+        let contract_hash = sha256_hex(contract_text.as_bytes());
+        let mut body_text = canonical_stmts(&f.body);
+        body_text.push('|');
+        body_text.push_str(&contract_text);
         let sig_text = format!(
-            "{}:{:?}->{}:{}",
+            "pub={}|leaf={}|name={}|params=[{}]|ret={}|eff={}|contract={}",
+            f.is_pub,
+            f.is_crypto_leaf,
             f.name,
             params
                 .iter()
-                .map(|(_, t, _)| t.mangle())
-                .collect::<Vec<_>>(),
+                .map(|(n, t, _)| format!("{n}:{}", t.mangle()))
+                .collect::<Vec<_>>()
+                .join(","),
             IrTy::from_surface(&f.ret_ty).mangle(),
-            declared.0
+            inferred.0,
+            contract_hash
         );
-        let body_text = format!("{:?}", f.body);
         let dep_text = callees.join(",");
         let has_yield = inferred.has_yielding();
-        if profile == TargetProfile::McuStaticVault && inferred.contains(Effect::Alloc) {
+        if profile.is_mcu() && inferred.contains(Effect::Alloc) {
             errs.push(make_diag(
                 "SN_MEM_03",
                 &module.file,
@@ -1482,6 +1924,8 @@ pub fn lower_and_check_with_profile(
             instrs,
             terminator,
             body: f.body.clone(),
+            contracts: checked_contracts,
+            contract_hash,
             frame_layout: FrameLayout::default(),
             span: f.span,
             body_hash: sha256_hex(body_text.as_bytes()),
@@ -1652,6 +2096,113 @@ pub fn lower_and_check_with_profile(
         }
     }
 
+    // Pass 3: compute transitive Merkle sig_hash and dep_env_hash in reverse topological SCC order.
+    let mut struct_fingerprints: BTreeMap<String, String> = BTreeMap::new();
+    for s in &structs {
+        let fields = s
+            .fields
+            .iter()
+            .map(|sf| format!("{}:{}:{}", sf.name, sf.ty.mangle(), sf.offset))
+            .collect::<Vec<_>>()
+            .join(",");
+        struct_fingerprints.insert(
+            s.name.clone(),
+            format!("struct:{}:{}:{}:{fields}", s.name, s.size, s.align),
+        );
+    }
+    let mut enum_fingerprints: BTreeMap<String, String> = BTreeMap::new();
+    for en in &enums {
+        let vars = en
+            .variants
+            .iter()
+            .map(|v| {
+                format!(
+                    "{}:{}",
+                    v.name,
+                    v.payload
+                        .as_ref()
+                        .map_or_else(|| "none".to_owned(), IrTy::mangle)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        enum_fingerprints.insert(
+            en.name.clone(),
+            format!("enum:{}:{}:{}:{vars}", en.name, en.size, en.align),
+        );
+    }
+    let mut resolved_sig_hashes: BTreeMap<String, String> = BTreeMap::new();
+    let mut resolved_dep_hashes: BTreeMap<String, String> = BTreeMap::new();
+    for f in &functions {
+        resolved_sig_hashes.insert(f.name.clone(), f.sig_hash.clone());
+    }
+    for scc in &sccs {
+        let member_set: BTreeSet<&str> = scc.iter().map(String::as_str).collect();
+        let mut scc_sig_concat = String::new();
+        for name in scc {
+            if let Some(sh) = resolved_sig_hashes.get(name) {
+                scc_sig_concat.push_str(sh);
+            }
+        }
+        let scc_cycle_digest = sha256_hex(scc_sig_concat.as_bytes());
+        for name in scc {
+            let Some(&idx) = fn_idx_map.get(name) else {
+                continue;
+            };
+            let f = &functions[idx];
+            let mut dep_parts = Vec::new();
+            let mut unique_callees: BTreeSet<&str> =
+                f.body_callees.iter().map(String::as_str).collect();
+            unique_callees.remove(name.as_str());
+            for callee in unique_callees {
+                if member_set.contains(callee) {
+                    dep_parts.push(format!("cycle:{scc_cycle_digest}"));
+                } else if let Some(csig) = resolved_sig_hashes.get(callee) {
+                    let cdep = resolved_dep_hashes
+                        .get(callee)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    dep_parts.push(format!("fn:{callee}:{csig}:{cdep}"));
+                } else if let Some(&ex) = extern_by_name.get(callee) {
+                    let ep = ex
+                        .params
+                        .iter()
+                        .map(|(pn, pt)| format!("{pn}:{}", pt.mangle()))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    dep_parts.push(format!(
+                        "ext:{}:({ep})->{}:{}:{}",
+                        ex.name,
+                        ex.ret_ty.mangle(),
+                        ex.effects.0,
+                        ex.allow_secret
+                    ));
+                }
+            }
+            let mut ref_types = BTreeSet::new();
+            for (_, pty, _) in &f.params {
+                collect_ir_named_types(pty, &mut ref_types);
+            }
+            collect_ir_named_types(&f.ret_ty, &mut ref_types);
+            collect_stmts_named_types(&f.body, &mut ref_types);
+            for ct in &f.contracts {
+                collect_expr_named_types(&ct.expr, &mut ref_types);
+            }
+            for tname in ref_types {
+                if let Some(fp) = struct_fingerprints.get(&tname) {
+                    dep_parts.push(fp.clone());
+                } else if let Some(fp) = enum_fingerprints.get(&tname) {
+                    dep_parts.push(fp.clone());
+                }
+            }
+            dep_parts.sort();
+            dep_parts.dedup();
+            let dep_hash = sha256_hex(dep_parts.join("|").as_bytes());
+            functions[idx].dep_env_hash = dep_hash.clone();
+            resolved_dep_hashes.insert(name.clone(), dep_hash);
+        }
+    }
+
     let fn_map: BTreeMap<String, &FnIr> = functions.iter().map(|f| (f.name.clone(), f)).collect();
     let mut scc_summaries = Vec::new();
     for scc in sccs {
@@ -1681,6 +2232,23 @@ pub fn lower_and_check_with_profile(
                     scc.join(", ")
                 ),
                 FixKind::SplitRequired,
+            ));
+        } else if is_recursive && profile.is_mcu() {
+            let lead = scc.first().cloned().unwrap_or_default();
+            let span = fn_map
+                .get(&lead)
+                .map(|f| f.span)
+                .unwrap_or_else(|| Span::single(1, 1));
+            errs.push(make_diag(
+                "MCU_REC",
+                &module.file,
+                span,
+                &lead,
+                format!(
+                    "Recursion is forbidden on RP2350 McuRp2350 profile in SCC: {} (G5).",
+                    scc.join(", ")
+                ),
+                FixKind::Mechanical,
             ));
         }
         let mut combined_eff = EffectSet::default();
@@ -1716,6 +2284,8 @@ pub fn lower_and_check_with_profile(
         extern_effects,
         dep_edges,
         scc_summaries,
+        ir_cache_hits: 0,
+        ir_cache_misses: usize::from(config.enable_ir_cache),
     })
 }
 
@@ -1728,8 +2298,12 @@ struct IrTypeCtx {
     struct_fields: BTreeMap<String, BTreeMap<String, IrTy>>,
     tagged_variants: BTreeMap<String, String>,
     tagged_variant_payloads: BTreeMap<String, IrTy>,
+    enum_variants: BTreeMap<String, Vec<String>>,
     extern_rets: BTreeMap<String, IrTy>,
     fn_rets: BTreeMap<String, IrTy>,
+    fn_sigs: BTreeMap<String, (Vec<(IrTy, bool)>, IrTy)>,
+    known_types: BTreeSet<String>,
+    profile: TargetProfile,
 }
 
 fn is_signed_ir_int(ty: &IrTy) -> bool {
@@ -1975,9 +2549,11 @@ fn check_nested_stmts(
     stmts: &[Stmt],
     file: &str,
     fn_name: &str,
+    fn_ret_ty: &IrTy,
     secrets: &mut BTreeSet<String>,
     ref_params: &BTreeMap<String, bool>,
-    active_locks: usize,
+    lock_scopes: &mut Vec<BTreeSet<String>>,
+    loop_depth: usize,
     extern_effects: &BTreeMap<String, EffectSet>,
     declared_map: &BTreeMap<String, EffectSet>,
     ty_ctx: &IrTypeCtx,
@@ -1995,8 +2571,22 @@ fn check_nested_stmts(
                 value,
                 span,
             } => {
+                if let Some(t) = ty {
+                    check_ty_known(t, &ty_ctx.known_types, file, *span, fn_name, errs);
+                    if ty_ctx.profile.is_mcu() && ty_mentions_host_only_suite(t) {
+                        errs.push(make_diag(
+                            "PQC_PROFILE",
+                            file,
+                            *span,
+                            fn_name,
+                            "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                                .to_owned(),
+                            FixKind::PqcUnsafe,
+                        ));
+                    }
+                }
                 let mut val_is_secret = ty.as_ref().is_some_and(Ty::contains_secret);
-                if expr_is_secret(value, secrets) {
+                if expr_contains_secret(value, secrets, locals_scope, ty_ctx) {
                     val_is_secret = true;
                 }
                 if ty.as_ref().is_some_and(Ty::contains_ref)
@@ -2018,9 +2608,11 @@ fn check_nested_stmts(
                     value,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2034,6 +2626,11 @@ fn check_nested_stmts(
                     .as_ref()
                     .map(IrTy::from_surface)
                     .unwrap_or_else(|| infer_ir_expr_ty(value, locals_scope, ty_ctx));
+                if matches!(binding_ty, IrTy::LockGuard)
+                    && let Some(ls) = lock_scopes.last_mut()
+                {
+                    ls.insert(name.clone());
+                }
                 if val_is_secret {
                     secrets.insert(name.clone());
                 } else if !matches!(binding_ty, IrTy::Unit) {
@@ -2066,9 +2663,11 @@ fn check_nested_stmts(
                     value,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2078,7 +2677,9 @@ fn check_nested_stmts(
                     callees,
                     errs,
                 );
-                if secrets.contains(name) || expr_is_secret(value, secrets) {
+                if secrets.contains(name)
+                    || expr_contains_secret(value, secrets, locals_scope, ty_ctx)
+                {
                     errs.push(make_diag(
                         "SN_INV_01",
                         file,
@@ -2114,9 +2715,11 @@ fn check_nested_stmts(
                     index,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2130,9 +2733,11 @@ fn check_nested_stmts(
                     value,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2142,7 +2747,9 @@ fn check_nested_stmts(
                     callees,
                     errs,
                 );
-                if secrets.contains(name) || expr_is_secret(value, secrets) {
+                if secrets.contains(name)
+                    || expr_contains_secret(value, secrets, locals_scope, ty_ctx)
+                {
                     errs.push(make_diag(
                         "SN_INV_01",
                         file,
@@ -2155,14 +2762,16 @@ fn check_nested_stmts(
                     ));
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, span } => {
                 check_expr(
                     cond,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2172,15 +2781,28 @@ fn check_nested_stmts(
                     callees,
                     errs,
                 );
+                if expr_contains_secret(cond, secrets, locals_scope, ty_ctx) {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *span,
+                        fn_name,
+                        "While condition cannot depend on Secret<T> (SN-INV-01).".to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
                 let mut loop_secrets = secrets.clone();
                 locals_scope.push(BTreeMap::new());
+                lock_scopes.push(BTreeSet::new());
                 check_nested_stmts(
                     body,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     &mut loop_secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth + 1,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2190,6 +2812,7 @@ fn check_nested_stmts(
                     callees,
                     errs,
                 );
+                lock_scopes.pop();
                 locals_scope.pop();
             }
             Stmt::ForRange {
@@ -2203,9 +2826,11 @@ fn check_nested_stmts(
                     start,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2219,9 +2844,11 @@ fn check_nested_stmts(
                     end,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2231,7 +2858,9 @@ fn check_nested_stmts(
                     callees,
                     errs,
                 );
-                if expr_is_secret(start, secrets) || expr_is_secret(end, secrets) {
+                if expr_contains_secret(start, secrets, locals_scope, ty_ctx)
+                    || expr_contains_secret(end, secrets, locals_scope, ty_ctx)
+                {
                     errs.push(make_diag(
                         "SN_INV_01",
                         file,
@@ -2253,13 +2882,16 @@ fn check_nested_stmts(
                 let mut loop_scope = BTreeMap::new();
                 loop_scope.insert(var.clone(), loop_ty);
                 locals_scope.push(loop_scope);
+                lock_scopes.push(BTreeSet::new());
                 check_nested_stmts(
                     body,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     &mut loop_secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth + 1,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2269,6 +2901,7 @@ fn check_nested_stmts(
                     callees,
                     errs,
                 );
+                lock_scopes.pop();
                 locals_scope.pop();
             }
             Stmt::Return { value, .. } => {
@@ -2277,9 +2910,11 @@ fn check_nested_stmts(
                         e,
                         file,
                         fn_name,
+                        fn_ret_ty,
                         secrets,
                         ref_params,
-                        active_locks,
+                        lock_scopes,
+                        loop_depth,
                         extern_effects,
                         declared_map,
                         ty_ctx,
@@ -2291,14 +2926,28 @@ fn check_nested_stmts(
                     );
                 }
             }
+            Stmt::Break(span) | Stmt::Continue(span) => {
+                if loop_depth == 0 {
+                    errs.push(make_diag(
+                        "IR_LOOP_CTRL",
+                        file,
+                        *span,
+                        fn_name,
+                        "'break' or 'continue' used outside a loop.".to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                }
+            }
             Stmt::Expr(e) => {
                 check_expr(
                     e,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2318,9 +2967,11 @@ fn check_expr(
     expr: &Expr,
     file: &str,
     fn_name: &str,
+    fn_ret_ty: &IrTy,
     secrets: &BTreeSet<String>,
     ref_params: &BTreeMap<String, bool>,
-    active_locks: usize,
+    lock_scopes: &mut Vec<BTreeSet<String>>,
+    loop_depth: usize,
     extern_effects: &BTreeMap<String, EffectSet>,
     declared_map: &BTreeMap<String, EffectSet>,
     ty_ctx: &IrTypeCtx,
@@ -2331,10 +2982,47 @@ fn check_expr(
     errs: &mut Vec<Diagnostic>,
 ) {
     match expr {
-        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+        Expr::Int(_, _) | Expr::Bool(_, _) => {}
+        Expr::Str(s, span) => {
+            if ty_ctx.profile.is_mcu() && s.contains("Aes256GcmSivHostOnly") {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    file,
+                    *span,
+                    fn_name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
+        Expr::Ident(id, span) => {
+            if ty_ctx.profile.is_mcu() && id.contains("Aes256GcmSivHostOnly") {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    file,
+                    *span,
+                    fn_name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
         Expr::Call {
             callee, args, span, ..
         } => {
+            if ty_ctx.profile.is_mcu() && callee.contains("Aes256GcmSivHostOnly") {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    file,
+                    *span,
+                    fn_name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             if callee == "call_indirect" {
                 errs.push(make_diag(
                     "SN_IR_02",
@@ -2345,23 +3033,68 @@ fn check_expr(
                     FixKind::Mechanical,
                 ));
             }
+            if (callee == "unlock" || callee == "drop_guard")
+                && let Some(Expr::Ident(guard_name, _)) = args.first()
+            {
+                for scope in lock_scopes.iter_mut().rev() {
+                    if scope.remove(guard_name) {
+                        break;
+                    }
+                }
+            }
             callees.push(callee.clone());
             let call_eff = extern_effects
                 .get(callee)
                 .copied()
                 .or_else(|| declared_map.get(callee).copied())
                 .unwrap_or_default();
-            if call_eff.has_yielding() && active_locks > 0 {
+            if call_eff.has_yielding() && lock_scopes.iter().any(|s| !s.is_empty()) {
                 errs.push(make_diag(
                     "SN_IR_03",
                     file,
                     *span,
                     fn_name,
                     format!(
-                        "Cannot call yielding function '{callee}' while holding a lock or mutable guard (G12)."
+                        "Cannot call yielding function '{callee}' while holding a LockGuard (G12)."
                     ),
                     FixKind::Mechanical,
                 ));
+            }
+            // Check arity and secret argument discipline for known signatures.
+            if callee != "ct_eq"
+                && callee != "unlock"
+                && callee != "drop_guard"
+                && let Some((sig_params, _)) = ty_ctx.fn_sigs.get(callee)
+            {
+                if args.len() != sig_params.len() {
+                    errs.push(make_diag(
+                        "IR_CALL_ARITY",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Call to '{callee}' expected {} argument(s), found {}.",
+                            sig_params.len(),
+                            args.len()
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                } else {
+                    for (a, (_, p_is_secret)) in args.iter().zip(sig_params.iter()) {
+                        if !p_is_secret && expr_contains_secret(a, secrets, locals_scope, ty_ctx) {
+                            errs.push(make_diag(
+                                "SN_INV_01",
+                                file,
+                                *span,
+                                fn_name,
+                                format!(
+                                    "Cannot pass Secret<T> to non-secret parameter of '{callee}' (SN-INV-01)."
+                                ),
+                                FixKind::PqcUnsafe,
+                            ));
+                        }
+                    }
+                }
             }
             // SN-MEM-01: forbid mutable aliasing across arguments of a single call.
             let mut borrow_counts: BTreeMap<&str, (usize, bool)> = BTreeMap::new();
@@ -2411,9 +3144,11 @@ fn check_expr(
                     a,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2431,12 +3166,7 @@ fn check_expr(
             args,
             span,
         } => {
-            if expr_is_secret(receiver, secrets)
-                && matches!(
-                    method.as_str(),
-                    "clone" | "fmt" | "debug" | "display" | "serialize" | "to_string" | "as_bytes"
-                )
-            {
+            if expr_contains_secret(receiver, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
                     "SN_INV_01",
                     file,
@@ -2445,14 +3175,31 @@ fn check_expr(
                     format!("Method '{method}' is forbidden on Secret<T> (SN-INV-01)."),
                     FixKind::PqcUnsafe,
                 ));
+            } else {
+                let rty = infer_ir_expr_ty(receiver, locals_scope, ty_ctx);
+                let is_allowed_handle_method = matches!(rty, IrTy::Handle(_))
+                    && matches!(method.as_str(), "index" | "generation" | "is_valid")
+                    && args.is_empty();
+                if !is_allowed_handle_method {
+                    errs.push(make_diag(
+                        "IR_BAD_METHOD",
+                        file,
+                        *span,
+                        fn_name,
+                        format!("Unsupported method call '{method}' on type {rty:?}."),
+                        FixKind::Mechanical,
+                    ));
+                }
             }
             check_expr(
                 receiver,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2467,9 +3214,11 @@ fn check_expr(
                     a,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2486,9 +3235,11 @@ fn check_expr(
                 target,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2504,7 +3255,7 @@ fn check_expr(
             index,
             span,
         } => {
-            if expr_is_secret(target, secrets) {
+            if expr_contains_secret(target, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
                     "SN_INV_01",
                     file,
@@ -2518,9 +3269,11 @@ fn check_expr(
                 target,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2534,9 +3287,11 @@ fn check_expr(
                 index,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2547,15 +3302,27 @@ fn check_expr(
                 errs,
             );
         }
-        Expr::ArrayLit(elems, _) => {
+        Expr::ArrayLit(elems, span) => {
             for e in elems {
+                if expr_contains_secret(e, secrets, locals_scope, ty_ctx) {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *span,
+                        fn_name,
+                        "Array literal cannot store Secret<T> (SN-INV-01).".to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
                 check_expr(
                     e,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2567,14 +3334,26 @@ fn check_expr(
                 );
             }
         }
-        Expr::ArrayRepeat { value, .. } => {
+        Expr::ArrayRepeat { value, span, .. } => {
+            if expr_contains_secret(value, secrets, locals_scope, ty_ctx) {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    file,
+                    *span,
+                    fn_name,
+                    "Array repeat cannot store Secret<T> (SN-INV-01).".to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             check_expr(
                 value,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2585,15 +3364,40 @@ fn check_expr(
                 errs,
             );
         }
-        Expr::StructLit { fields, .. } => {
+        Expr::StructLit {
+            name, fields, span, ..
+        } => {
+            if ty_ctx.profile.is_mcu() && name.contains("Aes256GcmSivHostOnly") {
+                errs.push(make_diag(
+                    "PQC_PROFILE",
+                    file,
+                    *span,
+                    fn_name,
+                    "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                        .to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             for (_, v) in fields {
+                if expr_contains_secret(v, secrets, locals_scope, ty_ctx) {
+                    errs.push(make_diag(
+                        "SN_INV_01",
+                        file,
+                        *span,
+                        fn_name,
+                        "Struct literal field cannot store Secret<T> (SN-INV-01).".to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
                 check_expr(
                     v,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2606,7 +3410,9 @@ fn check_expr(
             }
         }
         Expr::Bin { op, lhs, rhs, span } => {
-            if expr_is_secret(lhs, secrets) || expr_is_secret(rhs, secrets) {
+            if expr_contains_secret(lhs, secrets, locals_scope, ty_ctx)
+                || expr_contains_secret(rhs, secrets, locals_scope, ty_ctx)
+            {
                 let msg = if matches!(op, BinOp::Eq | BinOp::Ne) {
                     "Equality operator on Secret<T> is forbidden; use ct_eq() instead (SN-INV-01)."
                         .to_owned()
@@ -2629,9 +3435,11 @@ fn check_expr(
                 lhs,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2645,9 +3453,11 @@ fn check_expr(
                 rhs,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2659,7 +3469,7 @@ fn check_expr(
             );
         }
         Expr::Unary { expr, span, .. } => {
-            if expr_is_secret(expr, secrets) {
+            if expr_contains_secret(expr, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
                     "SN_INV_01",
                     file,
@@ -2673,9 +3483,11 @@ fn check_expr(
                 expr,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2691,7 +3503,7 @@ fn check_expr(
             target,
             span,
         } => {
-            if expr_is_secret(target, secrets) {
+            if expr_contains_secret(target, secrets, locals_scope, ty_ctx) {
                 errs.push(make_diag(
                     "SN_INV_01",
                     file,
@@ -2720,9 +3532,11 @@ fn check_expr(
                 target,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2733,14 +3547,55 @@ fn check_expr(
                 errs,
             );
         }
-        Expr::Try(inner, _) => {
+        Expr::Try(inner, span) => {
+            let ity = infer_ir_expr_ty(inner, locals_scope, ty_ctx);
+            match (&ity, fn_ret_ty) {
+                (IrTy::Option(_), IrTy::Option(_)) | (IrTy::Result(_, _), IrTy::Result(_, _)) => {}
+                (IrTy::Option(_), _) => {
+                    errs.push(make_diag(
+                        "IR_BAD_TRY",
+                        file,
+                        *span,
+                        fn_name,
+                        "Operator '?' on Option<T> requires enclosing function to return Option<_>."
+                            .to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                }
+                (IrTy::Result(_, _), _) => {
+                    errs.push(make_diag(
+                        "IR_BAD_TRY",
+                        file,
+                        *span,
+                        fn_name,
+                        "Operator '?' on Result<T, E> requires enclosing function to return Result<_, E>."
+                            .to_owned(),
+                        FixKind::Mechanical,
+                    ));
+                }
+                other => {
+                    errs.push(make_diag(
+                        "IR_BAD_TRY",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Operator '?' requires Option or Result, found {:?}.",
+                            other.0
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+            }
             check_expr(
                 inner,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2755,15 +3610,27 @@ fn check_expr(
             cond,
             then_body,
             else_body,
-            ..
+            span,
         } => {
+            if expr_contains_secret(cond, secrets, locals_scope, ty_ctx) {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    file,
+                    *span,
+                    fn_name,
+                    "If condition cannot depend on Secret<T> (SN-INV-01).".to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             check_expr(
                 cond,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2775,13 +3642,16 @@ fn check_expr(
             );
             let mut then_secrets = secrets.clone();
             locals_scope.push(BTreeMap::new());
+            lock_scopes.push(BTreeSet::new());
             check_nested_stmts(
                 then_body,
                 file,
                 fn_name,
+                fn_ret_ty,
                 &mut then_secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2791,16 +3661,20 @@ fn check_expr(
                 callees,
                 errs,
             );
+            lock_scopes.pop();
             locals_scope.pop();
             let mut else_secrets = secrets.clone();
             locals_scope.push(BTreeMap::new());
+            lock_scopes.push(BTreeSet::new());
             check_nested_stmts(
                 else_body,
                 file,
                 fn_name,
+                fn_ret_ty,
                 &mut else_secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2810,18 +3684,22 @@ fn check_expr(
                 callees,
                 errs,
             );
+            lock_scopes.pop();
             locals_scope.pop();
         }
         Expr::Loop { body, .. } => {
             let mut loop_secrets = secrets.clone();
             locals_scope.push(BTreeMap::new());
+            lock_scopes.push(BTreeSet::new());
             check_nested_stmts(
                 body,
                 file,
                 fn_name,
+                fn_ret_ty,
                 &mut loop_secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth + 1,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2831,19 +3709,34 @@ fn check_expr(
                 callees,
                 errs,
             );
+            lock_scopes.pop();
             locals_scope.pop();
         }
         Expr::Match {
-            scrutinee, arms, ..
+            scrutinee,
+            arms,
+            span,
         } => {
+            if expr_contains_secret(scrutinee, secrets, locals_scope, ty_ctx) {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    file,
+                    *span,
+                    fn_name,
+                    "Match scrutinee cannot depend on Secret<T> (SN-INV-01).".to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
             let scr_ty = infer_ir_expr_ty(scrutinee, locals_scope, ty_ctx);
             check_expr(
                 scrutinee,
                 file,
                 fn_name,
+                fn_ret_ty,
                 secrets,
                 ref_params,
-                active_locks,
+                lock_scopes,
+                loop_depth,
                 extern_effects,
                 declared_map,
                 ty_ctx,
@@ -2853,7 +3746,20 @@ fn check_expr(
                 callees,
                 errs,
             );
+            let mut covered_pats = BTreeSet::new();
             for arm in arms {
+                if ty_ctx.profile.is_mcu() && arm.pat.contains("Aes256GcmSivHostOnly") {
+                    errs.push(make_diag(
+                        "PQC_PROFILE",
+                        file,
+                        *span,
+                        fn_name,
+                        "Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4)."
+                            .to_owned(),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+                covered_pats.insert(arm.pat.as_str());
                 let mut arm_scope = BTreeMap::new();
                 if let Some(binding) = &arm.binding {
                     let b_ty = match (&scr_ty, arm.pat.as_str()) {
@@ -2869,13 +3775,16 @@ fn check_expr(
                     arm_scope.insert(binding.clone(), b_ty);
                 }
                 locals_scope.push(arm_scope);
+                lock_scopes.push(BTreeSet::new());
                 check_expr(
                     &arm.expr,
                     file,
                     fn_name,
+                    fn_ret_ty,
                     secrets,
                     ref_params,
-                    active_locks,
+                    lock_scopes,
+                    loop_depth,
                     extern_effects,
                     declared_map,
                     ty_ctx,
@@ -2885,17 +3794,837 @@ fn check_expr(
                     callees,
                     errs,
                 );
+                lock_scopes.pop();
                 locals_scope.pop();
+            }
+            if !covered_pats.contains("_") {
+                match &scr_ty {
+                    IrTy::Option(_) => {
+                        if !covered_pats.contains("Some") || !covered_pats.contains("None") {
+                            errs.push(make_diag(
+                                "IR_MATCH_EXHAUSTIVE",
+                                file,
+                                *span,
+                                fn_name,
+                                "Non-exhaustive match on Option<T>; cover Some, None, or '_'."
+                                    .to_owned(),
+                                FixKind::Mechanical,
+                            ));
+                        }
+                    }
+                    IrTy::Result(_, _) => {
+                        if !covered_pats.contains("Ok") || !covered_pats.contains("Err") {
+                            errs.push(make_diag(
+                                "IR_MATCH_EXHAUSTIVE",
+                                file,
+                                *span,
+                                fn_name,
+                                "Non-exhaustive match on Result<T, E>; cover Ok, Err, or '_'."
+                                    .to_owned(),
+                                FixKind::Mechanical,
+                            ));
+                        }
+                    }
+                    IrTy::Named(en_name) => {
+                        if let Some(variants) = ty_ctx.enum_variants.get(en_name) {
+                            let missing: Vec<&str> = variants
+                                .iter()
+                                .map(String::as_str)
+                                .filter(|v| !covered_pats.contains(*v))
+                                .collect();
+                            if !missing.is_empty() {
+                                errs.push(make_diag(
+                                    "IR_MATCH_EXHAUSTIVE",
+                                    file,
+                                    *span,
+                                    fn_name,
+                                    format!(
+                                        "Non-exhaustive match on enum '{en_name}'; missing: {}.",
+                                        missing.join(", ")
+                                    ),
+                                    FixKind::Mechanical,
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
     }
 }
 
-fn expr_is_secret(expr: &Expr, secrets: &BTreeSet<String>) -> bool {
+fn expr_references_secret(
+    expr: &Expr,
+    secrets: &BTreeSet<String>,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> bool {
+    expr_contains_secret_inner(expr, secrets, locals_scope, ty_ctx, false)
+}
+
+fn expr_contains_secret(
+    expr: &Expr,
+    secrets: &BTreeSet<String>,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> bool {
+    expr_contains_secret_inner(expr, secrets, locals_scope, ty_ctx, true)
+}
+
+fn expr_contains_secret_inner(
+    expr: &Expr,
+    secrets: &BTreeSet<String>,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+    allow_ct_eq: bool,
+) -> bool {
     match expr {
-        Expr::Ident(n, _) => secrets.contains(n),
-        _ => false,
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => false,
+        Expr::Ident(n, _) => {
+            secrets.contains(n)
+                || matches!(lookup_local_ty(locals_scope, n), Some(IrTy::SecretHandle))
+        }
+        Expr::Call { callee, args, .. } => {
+            if allow_ct_eq && callee == "ct_eq" {
+                return false;
+            }
+            if matches!(
+                ty_ctx.fn_sigs.get(callee).map(|(_, r)| r),
+                Some(IrTy::SecretHandle)
+            ) {
+                return true;
+            }
+            args.iter()
+                .any(|a| expr_contains_secret_inner(a, secrets, locals_scope, ty_ctx, allow_ct_eq))
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_contains_secret_inner(receiver, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                || args.iter().any(|a| {
+                    expr_contains_secret_inner(a, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                })
+        }
+        Expr::Field { target, .. } => {
+            expr_contains_secret_inner(target, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::Index { target, index, .. } => {
+            expr_contains_secret_inner(target, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                || expr_contains_secret_inner(index, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::ArrayLit(elems, _) => elems
+            .iter()
+            .any(|e| expr_contains_secret_inner(e, secrets, locals_scope, ty_ctx, allow_ct_eq)),
+        Expr::ArrayRepeat { value, .. } => {
+            expr_contains_secret_inner(value, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, v)| {
+            expr_contains_secret_inner(v, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }),
+        Expr::Bin { lhs, rhs, .. } => {
+            expr_contains_secret_inner(lhs, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                || expr_contains_secret_inner(rhs, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            expr_contains_secret_inner(expr, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_contains_secret_inner(cond, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                || stmts_contain_secret_inner(then_body, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                || stmts_contain_secret_inner(else_body, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::Loop { body, .. } => {
+            stmts_contain_secret_inner(body, secrets, locals_scope, ty_ctx, allow_ct_eq)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_contains_secret_inner(scrutinee, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                || arms.iter().any(|a| {
+                    expr_contains_secret_inner(&a.expr, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                })
+        }
     }
+}
+
+fn stmts_contain_secret_inner(
+    stmts: &[Stmt],
+    secrets: &BTreeSet<String>,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+    allow_ct_eq: bool,
+) -> bool {
+    for st in stmts {
+        let hit = match st {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+                expr_contains_secret_inner(value, secrets, locals_scope, ty_ctx, allow_ct_eq)
+            }
+            Stmt::IndexAssign { index, value, .. } => {
+                expr_contains_secret_inner(index, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                    || expr_contains_secret_inner(value, secrets, locals_scope, ty_ctx, allow_ct_eq)
+            }
+            Stmt::While { cond, body, .. } => {
+                expr_contains_secret_inner(cond, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                    || stmts_contain_secret_inner(body, secrets, locals_scope, ty_ctx, allow_ct_eq)
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                expr_contains_secret_inner(start, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                    || expr_contains_secret_inner(end, secrets, locals_scope, ty_ctx, allow_ct_eq)
+                    || stmts_contain_secret_inner(body, secrets, locals_scope, ty_ctx, allow_ct_eq)
+            }
+            Stmt::Return { value, .. } => value.as_ref().is_some_and(|e| {
+                expr_contains_secret_inner(e, secrets, locals_scope, ty_ctx, allow_ct_eq)
+            }),
+            Stmt::Break(_) | Stmt::Continue(_) => false,
+            Stmt::Expr(e) => {
+                expr_contains_secret_inner(e, secrets, locals_scope, ty_ctx, allow_ct_eq)
+            }
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_known_types(module: &Module) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for builtin in [
+        "Unit",
+        "Bool",
+        "U8",
+        "U16",
+        "U32",
+        "U64",
+        "I8",
+        "I16",
+        "I32",
+        "I64",
+        "F32",
+        "F64",
+        "Str",
+        "Bytes",
+        "Secret",
+        "LockGuard",
+        "Handle",
+        "Option",
+        "Result",
+        "SlabPool",
+        "FrameArena",
+        "ArenaSlice",
+    ] {
+        set.insert(builtin.to_owned());
+    }
+    for s in &module.structs {
+        set.insert(s.name.clone());
+    }
+    for en in &module.enums {
+        set.insert(en.name.clone());
+    }
+    for iface in &module.interfaces {
+        set.insert(iface.name.clone());
+    }
+    set
+}
+
+fn check_ty_known(
+    ty: &Ty,
+    known: &BTreeSet<String>,
+    file: &str,
+    span: Span,
+    fn_name: &str,
+    errs: &mut Vec<Diagnostic>,
+) {
+    match ty {
+        Ty::Named(n) => {
+            if !known.contains(n) {
+                errs.push(make_diag(
+                    "IR_UNKNOWN_TYPE",
+                    file,
+                    span,
+                    fn_name,
+                    format!("Unknown type '{n}'."),
+                    FixKind::Mechanical,
+                ));
+            }
+        }
+        Ty::Generic(n, args) => {
+            if !known.contains(n) {
+                errs.push(make_diag(
+                    "IR_UNKNOWN_TYPE",
+                    file,
+                    span,
+                    fn_name,
+                    format!("Unknown generic type '{n}'."),
+                    FixKind::Mechanical,
+                ));
+            }
+            // Secret<T> inner type parameter is opaque (e.g. Secret<Seed32>).
+            if n != "Secret" {
+                for a in args {
+                    check_ty_known(a, known, file, span, fn_name, errs);
+                }
+            }
+        }
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
+            check_ty_known(inner, known, file, span, fn_name, errs);
+        }
+    }
+}
+
+fn ty_mentions_host_only_suite(ty: &Ty) -> bool {
+    match ty {
+        Ty::Named(n) => n.contains("Aes256GcmSivHostOnly"),
+        Ty::Generic(n, args) => {
+            n.contains("Aes256GcmSivHostOnly") || args.iter().any(ty_mentions_host_only_suite)
+        }
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => ty_mentions_host_only_suite(inner),
+    }
+}
+
+fn expr_mentions_host_only_suite(expr: &Expr) -> bool {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) => false,
+        Expr::Str(s, _) | Expr::Ident(s, _) => s.contains("Aes256GcmSivHostOnly"),
+        Expr::Call { callee, args, .. } => {
+            callee.contains("Aes256GcmSivHostOnly")
+                || args.iter().any(expr_mentions_host_only_suite)
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_mentions_host_only_suite(receiver)
+                || args.iter().any(expr_mentions_host_only_suite)
+        }
+        Expr::Field { target, .. } => expr_mentions_host_only_suite(target),
+        Expr::Index { target, index, .. } => {
+            expr_mentions_host_only_suite(target) || expr_mentions_host_only_suite(index)
+        }
+        Expr::ArrayLit(elems, _) => elems.iter().any(expr_mentions_host_only_suite),
+        Expr::ArrayRepeat { value, .. } => expr_mentions_host_only_suite(value),
+        Expr::StructLit { name, fields, .. } => {
+            name.contains("Aes256GcmSivHostOnly")
+                || fields.iter().any(|(_, v)| expr_mentions_host_only_suite(v))
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            expr_mentions_host_only_suite(lhs) || expr_mentions_host_only_suite(rhs)
+        }
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            expr_mentions_host_only_suite(expr)
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_mentions_host_only_suite(cond)
+                || stmts_mention_host_only_suite(then_body)
+                || stmts_mention_host_only_suite(else_body)
+        }
+        Expr::Loop { body, .. } => stmts_mention_host_only_suite(body),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_mentions_host_only_suite(scrutinee)
+                || arms.iter().any(|a| {
+                    a.pat.contains("Aes256GcmSivHostOnly") || expr_mentions_host_only_suite(&a.expr)
+                })
+        }
+    }
+}
+
+fn stmts_mention_host_only_suite(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|st| match st {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
+            expr_mentions_host_only_suite(value)
+        }
+        Stmt::IndexAssign { index, value, .. } => {
+            expr_mentions_host_only_suite(index) || expr_mentions_host_only_suite(value)
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_mentions_host_only_suite(cond) || stmts_mention_host_only_suite(body)
+        }
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            expr_mentions_host_only_suite(start)
+                || expr_mentions_host_only_suite(end)
+                || stmts_mention_host_only_suite(body)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_mentions_host_only_suite),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
+        Stmt::Expr(e) => expr_mentions_host_only_suite(e),
+    })
+}
+
+fn collect_ir_named_types(ty: &IrTy, out: &mut BTreeSet<String>) {
+    match ty {
+        IrTy::Named(n) => {
+            out.insert(n.clone());
+        }
+        IrTy::Handle(inner)
+        | IrTy::Ref { inner, .. }
+        | IrTy::Option(inner)
+        | IrTy::Array(inner, _) => collect_ir_named_types(inner, out),
+        IrTy::Result(ok, err) => {
+            collect_ir_named_types(ok, out);
+            collect_ir_named_types(err, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_ty_named_types(ty: &Ty, out: &mut BTreeSet<String>) {
+    match ty {
+        Ty::Named(n) => {
+            out.insert(n.clone());
+        }
+        Ty::Generic(n, args) => {
+            out.insert(n.clone());
+            for a in args {
+                collect_ty_named_types(a, out);
+            }
+        }
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => collect_ty_named_types(inner, out),
+    }
+}
+
+fn collect_expr_named_types(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+        Expr::Call {
+            type_args, args, ..
+        } => {
+            for ta in type_args {
+                collect_ty_named_types(ta, out);
+            }
+            for a in args {
+                collect_expr_named_types(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_expr_named_types(receiver, out);
+            for a in args {
+                collect_expr_named_types(a, out);
+            }
+        }
+        Expr::Field { target, .. } => collect_expr_named_types(target, out),
+        Expr::Index { target, index, .. } => {
+            collect_expr_named_types(target, out);
+            collect_expr_named_types(index, out);
+        }
+        Expr::ArrayLit(elems, _) => {
+            for e in elems {
+                collect_expr_named_types(e, out);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => collect_expr_named_types(value, out),
+        Expr::StructLit {
+            name,
+            type_args,
+            fields,
+            ..
+        } => {
+            out.insert(name.clone());
+            for ta in type_args {
+                collect_ty_named_types(ta, out);
+            }
+            for (_, v) in fields {
+                collect_expr_named_types(v, out);
+            }
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_named_types(lhs, out);
+            collect_expr_named_types(rhs, out);
+        }
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            collect_expr_named_types(expr, out);
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_expr_named_types(cond, out);
+            collect_stmts_named_types(then_body, out);
+            collect_stmts_named_types(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_stmts_named_types(body, out),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_named_types(scrutinee, out);
+            for arm in arms {
+                collect_expr_named_types(&arm.expr, out);
+            }
+        }
+    }
+}
+
+fn collect_stmts_named_types(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty {
+                    collect_ty_named_types(t, out);
+                }
+                collect_expr_named_types(value, out);
+            }
+            Stmt::Assign { value, .. } => collect_expr_named_types(value, out),
+            Stmt::IndexAssign { index, value, .. } => {
+                collect_expr_named_types(index, out);
+                collect_expr_named_types(value, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_named_types(cond, out);
+                collect_stmts_named_types(body, out);
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_named_types(start, out);
+                collect_expr_named_types(end, out);
+                collect_stmts_named_types(body, out);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    collect_expr_named_types(v, out);
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::Expr(e) => collect_expr_named_types(e, out),
+        }
+    }
+}
+
+fn canonical_ty(ty: &Ty, out: &mut String) {
+    match ty {
+        Ty::Named(n) => {
+            out.push_str("N:");
+            out.push_str(n);
+        }
+        Ty::Generic(n, args) => {
+            out.push_str("G:");
+            out.push_str(n);
+            out.push('<');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_ty(a, out);
+            }
+            out.push('>');
+        }
+        Ty::Array(inner, len) => {
+            out.push('[');
+            canonical_ty(inner, out);
+            out.push(';');
+            out.push_str(&len.to_string());
+            out.push(']');
+        }
+        Ty::Ref { is_mut, inner } => {
+            out.push_str(if *is_mut { "&mut " } else { "&" });
+            canonical_ty(inner, out);
+        }
+    }
+}
+
+fn canonical_expr(expr: &Expr, out: &mut String) {
+    match expr {
+        Expr::Int(v, _) => {
+            out.push_str("int:");
+            out.push_str(&v.to_string());
+        }
+        Expr::Bool(b, _) => {
+            out.push_str(if *b { "bool:1" } else { "bool:0" });
+        }
+        Expr::Str(s, _) => {
+            out.push_str("str:");
+            out.push_str(&s.len().to_string());
+            out.push(':');
+            out.push_str(s);
+        }
+        Expr::Ident(n, _) => {
+            out.push_str("id:");
+            out.push_str(n);
+        }
+        Expr::Call {
+            callee,
+            type_args,
+            args,
+            ..
+        } => {
+            out.push_str("call:");
+            out.push_str(callee);
+            out.push('<');
+            for (i, ta) in type_args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_ty(ta, out);
+            }
+            out.push_str(">(");
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_expr(a, out);
+            }
+            out.push(')');
+        }
+        Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            out.push_str("mcall:(");
+            canonical_expr(receiver, out);
+            out.push_str(").");
+            out.push_str(method);
+            out.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_expr(a, out);
+            }
+            out.push(')');
+        }
+        Expr::Field { target, name, .. } => {
+            out.push_str("fld:(");
+            canonical_expr(target, out);
+            out.push_str(").");
+            out.push_str(name);
+        }
+        Expr::Index { target, index, .. } => {
+            out.push_str("idx:(");
+            canonical_expr(target, out);
+            out.push_str(")[");
+            canonical_expr(index, out);
+            out.push(']');
+        }
+        Expr::ArrayLit(elems, _) => {
+            out.push_str("arr:[");
+            for (i, e) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_expr(e, out);
+            }
+            out.push(']');
+        }
+        Expr::ArrayRepeat { value, len, .. } => {
+            out.push_str("arrr:[");
+            canonical_expr(value, out);
+            out.push(';');
+            out.push_str(&len.to_string());
+            out.push(']');
+        }
+        Expr::StructLit {
+            name,
+            type_args,
+            fields,
+            ..
+        } => {
+            out.push_str("slit:");
+            out.push_str(name);
+            out.push('<');
+            for (i, ta) in type_args.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical_ty(ta, out);
+            }
+            out.push_str(">{");
+            for (i, (fnm, fv)) in fields.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(fnm);
+                out.push('=');
+                canonical_expr(fv, out);
+            }
+            out.push('}');
+        }
+        Expr::Bin { op, lhs, rhs, .. } => {
+            out.push_str("bin:");
+            out.push_str(op.as_str());
+            out.push('(');
+            canonical_expr(lhs, out);
+            out.push(',');
+            canonical_expr(rhs, out);
+            out.push(')');
+        }
+        Expr::Unary { op, expr, .. } => {
+            out.push_str("un:");
+            out.push_str(op.as_str());
+            out.push('(');
+            canonical_expr(expr, out);
+            out.push(')');
+        }
+        Expr::Borrow { is_mut, target, .. } => {
+            out.push_str(if *is_mut { "bmut:" } else { "bimm:" });
+            canonical_expr(target, out);
+        }
+        Expr::Try(inner, _) => {
+            out.push_str("try:(");
+            canonical_expr(inner, out);
+            out.push(')');
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            out.push_str("if:(");
+            canonical_expr(cond, out);
+            out.push_str("){");
+            out.push_str(&canonical_stmts(then_body));
+            out.push_str("}{");
+            out.push_str(&canonical_stmts(else_body));
+            out.push('}');
+        }
+        Expr::Loop { body, .. } => {
+            out.push_str("loop:{");
+            out.push_str(&canonical_stmts(body));
+            out.push('}');
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            out.push_str("match:(");
+            canonical_expr(scrutinee, out);
+            out.push_str("){");
+            for (i, arm) in arms.iter().enumerate() {
+                if i > 0 {
+                    out.push(';');
+                }
+                out.push_str(&arm.pat);
+                if let Some(b) = &arm.binding {
+                    out.push('(');
+                    out.push_str(b);
+                    out.push(')');
+                }
+                out.push_str("=>");
+                canonical_expr(&arm.expr, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn canonical_stmts(stmts: &[Stmt]) -> String {
+    let mut out = String::new();
+    for (i, st) in stmts.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        match st {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
+                out.push_str("let:");
+                out.push_str(name);
+                if let Some(t) = ty {
+                    out.push(':');
+                    canonical_ty(t, &mut out);
+                }
+                out.push('=');
+                canonical_expr(value, &mut out);
+            }
+            Stmt::Assign {
+                name,
+                fields,
+                op,
+                value,
+                ..
+            } => {
+                out.push_str("asg:");
+                out.push_str(name);
+                for f in fields {
+                    out.push('.');
+                    out.push_str(f);
+                }
+                out.push_str(op.as_str());
+                canonical_expr(value, &mut out);
+            }
+            Stmt::IndexAssign {
+                name,
+                index,
+                op,
+                value,
+                ..
+            } => {
+                out.push_str("iasg:");
+                out.push_str(name);
+                out.push('[');
+                canonical_expr(index, &mut out);
+                out.push(']');
+                out.push_str(op.as_str());
+                canonical_expr(value, &mut out);
+            }
+            Stmt::While { cond, body, .. } => {
+                out.push_str("while:(");
+                canonical_expr(cond, &mut out);
+                out.push_str("){");
+                out.push_str(&canonical_stmts(body));
+                out.push('}');
+            }
+            Stmt::ForRange {
+                var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                out.push_str("for:");
+                out.push_str(var);
+                out.push('=');
+                canonical_expr(start, &mut out);
+                out.push_str("..");
+                canonical_expr(end, &mut out);
+                out.push('{');
+                out.push_str(&canonical_stmts(body));
+                out.push('}');
+            }
+            Stmt::Return { value, .. } => {
+                out.push_str("ret:");
+                if let Some(v) = value {
+                    canonical_expr(v, &mut out);
+                }
+            }
+            Stmt::Break(_) => out.push_str("brk"),
+            Stmt::Continue(_) => out.push_str("cnt"),
+            Stmt::Expr(e) => {
+                out.push_str("expr:");
+                canonical_expr(e, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn canonical_contracts(contracts: &[ContractIr]) -> String {
+    let mut out = String::new();
+    for (i, c) in contracts.iter().enumerate() {
+        if i > 0 {
+            out.push(';');
+        }
+        out.push_str(match c.kind {
+            ContractKind::Requires => "req:",
+            ContractKind::Ensures => "ens:",
+        });
+        canonical_expr(&c.expr, &mut out);
+    }
+    out
 }
 
 fn tarjan_sccs(functions: &[FnIr]) -> Vec<Vec<String>> {
