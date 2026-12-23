@@ -98,7 +98,8 @@ EFFECT: "Alloc" | "BlockFfi" | "Entropy" | "Io" | "PqcKem" | "PqcSign" | "Task" 
 
 contract: ("requires" | "ensures") expr
 
-type_expr: "[" type_expr ";" INT "]"
+type_expr: "&" "mut"? type_expr
+         | "[" type_expr ";" INT "]"
          | path_ident ("<" type_list ">")?
 type_list: type_expr ("," type_expr)* ","?
 
@@ -126,7 +127,7 @@ bit_and: shift ("&" shift)*
 shift: additive (("<<" | ">>") additive)*
 additive: multiplicative (("+" | "-") multiplicative)*
 multiplicative: unary (("*" | "/" | "%") unary)*
-unary: ("-" | "!" | "~") unary | postfix
+unary: ("-" | "!" | "~" | "&" "mut"?) unary | postfix
 
 postfix: primary (try_suffix | method_suffix | field_suffix | index_suffix)*
 try_suffix: "?"
@@ -398,6 +399,7 @@ pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
         "\"<<\"",
         "\">>\"",
         "\"~\"",
+        "\"mut\"",
         "\"+=\"",
         "\"-=\"",
         "\"*=\"",

@@ -36,7 +36,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-FF-022` | Full multi-block `Yield` state-machine hoisting & live-slice offsets | `v0.1.0` | Implemented (`t-v01-yield-hoisting`) |
 | `SN-FF-023` | `sn.toml` package manifest & module import graph | `v0.2.0` | Implemented (`t-v02-modules`) |
 | `SN-FF-024` | Monomorphized generics & closed static interfaces | `v0.2.0` | Implemented (`t-v02-generics`) |
-| `SN-FF-025` | Non-storable second-class `&`/`&mut` params & `Handle<T>` checks | `v0.2.0` | Deferred (`SN-DEF-002`) |
+| `SN-FF-025` | Non-storable second-class `&`/`&mut` params & `Handle<T>` checks | `v0.2.0` | Implemented (`t-v02-borrows-handles`) |
 | `SN-FF-026` | `.sn`-native `sn-base` and `sn-sys` stdlib modules | `v0.2.0` | Deferred (`SN-DEF-005`) |
 | `SN-FF-027` | Host all `10` `Prangri` `pn-*` crates (`G4`, `G6`, `G13`, `G14`) | `v0.2.0` | Planned |
 | `SN-FF-028` | `Backend Tier 2` `wasm32`/`WASI 0.3` emitter (`sn-emit-wasm`, `G10`) | `v0.3.0` | Deferred (`SN-DEF-006`) |

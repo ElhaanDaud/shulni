@@ -90,6 +90,14 @@ impl EffectSet {
     }
 }
 
+/// Hardware memory profile (`specs/memory.md`, `features/memory.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TargetProfile {
+    #[default]
+    HostOsSlab,
+    McuStaticVault,
+}
+
 /// Resolved IR type with static byte size and alignment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IrTy {
@@ -108,6 +116,8 @@ pub enum IrTy {
     Str,
     Bytes,
     SecretHandle,
+    Handle(Box<IrTy>),
+    Ref { is_mut: bool, inner: Box<IrTy> },
     Option(Box<IrTy>),
     Result(Box<IrTy>, Box<IrTy>),
     Array(Box<IrTy>, usize),
@@ -136,6 +146,13 @@ impl IrTy {
                 other => Self::Named(other.to_owned()),
             },
             Ty::Generic(n, _) if n == "Secret" => Self::SecretHandle,
+            Ty::Generic(n, args) if n == "Handle" && args.len() == 1 => {
+                Self::Handle(Box::new(Self::from_surface(&args[0])))
+            }
+            Ty::Ref { is_mut, inner } => Self::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(Self::from_surface(inner)),
+            },
             Ty::Generic(n, args) if n == "Option" && args.len() == 1 => {
                 Self::Option(Box::new(Self::from_surface(&args[0])))
             }
@@ -158,7 +175,8 @@ impl IrTy {
             Self::I16 => "int16_t",
             Self::U32 => "uint32_t",
             Self::I32 => "int32_t",
-            Self::U64 | Self::SecretHandle => "uint64_t",
+            Self::U64 | Self::SecretHandle | Self::Handle(_) => "uint64_t",
+            Self::Ref { .. } => "void *",
             Self::I64 => "int64_t",
             Self::F32 => "float",
             Self::F64 => "double",
@@ -185,6 +203,12 @@ impl IrTy {
             Self::Str => "str".to_owned(),
             Self::Bytes => "bytes".to_owned(),
             Self::SecretHandle => "secret".to_owned(),
+            Self::Handle(inner) => format!("handle_{}", inner.mangle()),
+            Self::Ref { is_mut, inner } => format!(
+                "{}_{}",
+                if *is_mut { "ref_mut" } else { "ref" },
+                inner.mangle()
+            ),
             Self::Option(inner) => format!("opt_{}", inner.mangle()),
             Self::Result(ok, err) => format!("res_{}_{}", ok.mangle(), err.mangle()),
             Self::Array(inner, len) => format!("arr_{}_{len}", inner.mangle()),
@@ -198,7 +222,13 @@ impl IrTy {
             Self::Bool | Self::U8 | Self::I8 => 1,
             Self::U16 | Self::I16 => 2,
             Self::U32 | Self::I32 | Self::F32 => 4,
-            Self::U64 | Self::I64 | Self::F64 | Self::SecretHandle | Self::Named(_) => 8,
+            Self::U64
+            | Self::I64
+            | Self::F64
+            | Self::SecretHandle
+            | Self::Handle(_)
+            | Self::Ref { .. }
+            | Self::Named(_) => 8,
             Self::Str | Self::Bytes => 16,
             Self::Option(_) | Self::Result(_, _) | Self::Array(_, _) => 8,
         }
@@ -267,6 +297,7 @@ impl IrTy {
             Self::Option(inner) => inner.is_pointer_free(),
             Self::Result(ok, err) => ok.is_pointer_free() && err.is_pointer_free(),
             Self::Array(inner, _) => inner.is_pointer_free(),
+            Self::Ref { .. } => false,
             Self::Unit
             | Self::Bool
             | Self::U8
@@ -282,6 +313,7 @@ impl IrTy {
             | Self::Str
             | Self::Bytes
             | Self::SecretHandle
+            | Self::Handle(_)
             | Self::Named(_) => true,
         }
     }
@@ -496,8 +528,184 @@ fn make_diag(
     }
 }
 
-/// Lowers AST to typed SSA IR and checks `SN-IR-01`..`SN-IR-05`.
+fn ty_has_secret_container(ty: &Ty) -> Option<&'static str> {
+    match ty {
+        Ty::Generic(name, args) => {
+            if matches!(name.as_str(), "Handle" | "SlabPool" | "FrameArena")
+                && args.iter().any(Ty::contains_secret)
+            {
+                return Some(match name.as_str() {
+                    "Handle" => "Handle",
+                    "SlabPool" => "SlabPool",
+                    _ => "FrameArena",
+                });
+            }
+            for a in args {
+                if let Some(hit) = ty_has_secret_container(a) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => ty_has_secret_container(inner),
+        Ty::Named(_) => None,
+    }
+}
+
+fn check_mem04_stmts(stmts: &[Stmt], file: &str, fn_name: &str, errs: &mut Vec<Diagnostic>) {
+    for st in stmts {
+        match st {
+            Stmt::Let { ty, span, .. } => {
+                if let Some(t) = ty
+                    && let Some(container) = ty_has_secret_container(t)
+                {
+                    errs.push(make_diag(
+                        "SN_MEM_04",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Storing Secret<T> inside {container}<T> is forbidden (SN-MEM-04)."
+                        ),
+                        FixKind::PqcUnsafe,
+                    ));
+                }
+            }
+            Stmt::While { body, .. } | Stmt::ForRange { body, .. } => {
+                check_mem04_stmts(body, file, fn_name, errs);
+            }
+            Stmt::Expr(Expr::If {
+                then_body,
+                else_body,
+                ..
+            }) => {
+                check_mem04_stmts(then_body, file, fn_name, errs);
+                check_mem04_stmts(else_body, file, fn_name, errs);
+            }
+            Stmt::Expr(Expr::Loop { body, .. }) => check_mem04_stmts(body, file, fn_name, errs),
+            _ => {}
+        }
+    }
+}
+
+fn check_mem04_module(module: &Module, errs: &mut Vec<Diagnostic>) {
+    for s in &module.structs {
+        for f in &s.fields {
+            if let Some(c) = ty_has_secret_container(&f.ty) {
+                errs.push(make_diag(
+                    "SN_MEM_04",
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
+    }
+    for en in &module.enums {
+        for v in &en.variants {
+            if let Some(pty) = &v.payload
+                && let Some(c) = ty_has_secret_container(pty)
+            {
+                errs.push(make_diag(
+                    "SN_MEM_04",
+                    &module.file,
+                    en.span,
+                    &en.name,
+                    format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
+    }
+    for cst in &module.consts {
+        if let Some(c) = ty_has_secret_container(&cst.ty) {
+            errs.push(make_diag(
+                "SN_MEM_04",
+                &module.file,
+                cst.span,
+                &cst.name,
+                format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                FixKind::PqcUnsafe,
+            ));
+        }
+    }
+    for ex in &module.externs {
+        for p in &ex.params {
+            if let Some(c) = ty_has_secret_container(&p.ty) {
+                errs.push(make_diag(
+                    "SN_MEM_04",
+                    &module.file,
+                    ex.span,
+                    &ex.name,
+                    format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
+        if let Some(c) = ty_has_secret_container(&ex.ret_ty) {
+            errs.push(make_diag(
+                "SN_MEM_04",
+                &module.file,
+                ex.span,
+                &ex.name,
+                format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                FixKind::PqcUnsafe,
+            ));
+        }
+    }
+    for f in &module.functions {
+        for p in &f.params {
+            if let Some(c) = ty_has_secret_container(&p.ty) {
+                errs.push(make_diag(
+                    "SN_MEM_04",
+                    &module.file,
+                    f.span,
+                    &f.name,
+                    format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+        }
+        if let Some(c) = ty_has_secret_container(&f.ret_ty) {
+            errs.push(make_diag(
+                "SN_MEM_04",
+                &module.file,
+                f.span,
+                &f.name,
+                format!("Storing Secret<T> inside {c}<T> is forbidden (SN-MEM-04)."),
+                FixKind::PqcUnsafe,
+            ));
+        }
+        check_mem04_stmts(&f.body, &module.file, &f.name, errs);
+    }
+}
+
+fn borrow_root_ident(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Ident(n, _) => Some(n.as_str()),
+        Expr::Field { target, .. } | Expr::Index { target, .. } => borrow_root_ident(target),
+        _ => None,
+    }
+}
+
+/// Lowers AST to typed SSA IR and checks `SN-IR-01`..`SN-IR-05` and `SN-MEM-01`..`SN-MEM-04`.
 pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Vec<Diagnostic>> {
+    lower_and_check_with_profile(module, raw_source, TargetProfile::HostOsSlab)
+}
+
+/// Lowers AST to typed SSA IR under an explicit [`TargetProfile`].
+pub fn lower_and_check_with_profile(
+    module: &Module,
+    raw_source: &str,
+    profile: TargetProfile,
+) -> Result<ModuleIr, Vec<Diagnostic>> {
+    let mut pre_errs = Vec::new();
+    check_mem04_module(module, &mut pre_errs);
+    if !pre_errs.is_empty() {
+        return Err(pre_errs);
+    }
     let mono_module = crate::mono::monomorphize_module(module)?;
     let module = &mono_module;
     let mut errs = Vec::new();
@@ -505,6 +713,32 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
     let mut externs = Vec::new();
     for ex in &module.externs {
         let eff = EffectSet::from_slice(&ex.effects);
+        if profile == TargetProfile::McuStaticVault && eff.contains(Effect::Alloc) {
+            errs.push(make_diag(
+                "SN_MEM_03",
+                &module.file,
+                ex.span,
+                &ex.name,
+                format!(
+                    "RP2350 McuStaticVault profile forbids Alloc effect on extern fn '{}' (SN-MEM-03, G5).",
+                    ex.name
+                ),
+                FixKind::CapabilityChange,
+            ));
+        }
+        if ex.ret_ty.contains_ref() {
+            errs.push(make_diag(
+                "SN_MEM_01",
+                &module.file,
+                ex.span,
+                &ex.name,
+                format!(
+                    "Extern function '{}' cannot return second-class borrow (SN-MEM-01).",
+                    ex.name
+                ),
+                FixKind::Mechanical,
+            ));
+        }
         extern_effects.insert(ex.name.clone(), eff);
         externs.push(ExternIr {
             name: ex.name.clone(),
@@ -546,11 +780,26 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
     let consts: Vec<ConstIr> = module
         .consts
         .iter()
-        .map(|c| ConstIr {
-            is_pub: c.is_pub,
-            name: c.name.clone(),
-            ty: IrTy::from_surface(&c.ty),
-            value: c.value.clone(),
+        .map(|c| {
+            if c.ty.contains_ref() {
+                errs.push(make_diag(
+                    "SN_MEM_01",
+                    &module.file,
+                    c.span,
+                    &c.name,
+                    format!(
+                        "Const '{}' cannot store second-class borrow (SN-MEM-01).",
+                        c.name
+                    ),
+                    FixKind::Mechanical,
+                ));
+            }
+            ConstIr {
+                is_pub: c.is_pub,
+                name: c.name.clone(),
+                ty: IrTy::from_surface(&c.ty),
+                value: c.value.clone(),
+            }
         })
         .collect();
 
@@ -571,6 +820,19 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         s.name, f.name
                     ),
                     FixKind::PqcUnsafe,
+                ));
+            }
+            if f.ty.contains_ref() {
+                errs.push(make_diag(
+                    "SN_MEM_01",
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    format!(
+                        "Struct '{}' field '{}' cannot store second-class borrow (SN-MEM-01).",
+                        s.name, f.name
+                    ),
+                    FixKind::Mechanical,
                 ));
             }
             let ir_ty = IrTy::from_surface(&f.ty);
@@ -617,6 +879,19 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                             en.name, v.name
                         ),
                         FixKind::PqcUnsafe,
+                    ));
+                }
+                if pty.contains_ref() {
+                    errs.push(make_diag(
+                        "SN_MEM_01",
+                        &module.file,
+                        en.span,
+                        &en.name,
+                        format!(
+                            "Enum '{}' variant '{}' cannot store second-class borrow (SN-MEM-01).",
+                            en.name, v.name
+                        ),
+                        FixKind::Mechanical,
                     ));
                 }
                 let ir_ty = IrTy::from_surface(pty);
@@ -724,11 +999,40 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
     let mut dep_edges = Vec::new();
     for (idx, f) in module.functions.iter().enumerate() {
         let mut secrets = BTreeSet::new();
+        let mut ref_params: BTreeMap<String, bool> = BTreeMap::new();
         let mut params = Vec::new();
         let mut locals_scope: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
+        if f.ret_ty.contains_ref() {
+            errs.push(make_diag(
+                "SN_MEM_01",
+                &module.file,
+                f.span,
+                &f.name,
+                format!(
+                    "Function '{}' cannot return second-class borrow (SN-MEM-01).",
+                    f.name
+                ),
+                FixKind::Mechanical,
+            ));
+        }
         for p in &f.params {
             let is_sec = p.ty.contains_secret();
             let ir_ty = IrTy::from_surface(&p.ty);
+            if let Ty::Ref { is_mut, .. } = p.ty {
+                ref_params.insert(p.name.clone(), is_mut);
+            } else if p.ty.contains_ref() {
+                errs.push(make_diag(
+                    "SN_MEM_01",
+                    &module.file,
+                    f.span,
+                    &f.name,
+                    format!(
+                        "Parameter '{}' cannot wrap second-class borrow inside a container (SN-MEM-01).",
+                        p.name
+                    ),
+                    FixKind::Mechanical,
+                ));
+            }
             if is_sec {
                 secrets.insert(p.name.clone());
             } else if let Some(scope) = locals_scope.last_mut() {
@@ -764,11 +1068,27 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     if name.contains("lock") || name.contains("guard") {
                         active_locks += 1;
                     }
+                    if ty.as_ref().is_some_and(Ty::contains_ref)
+                        || matches!(value, Expr::Borrow { .. })
+                        || matches!(value, Expr::Ident(id, _) if ref_params.contains_key(id))
+                    {
+                        errs.push(make_diag(
+                            "SN_MEM_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            format!(
+                                "Second-class borrow cannot be stored in local '{name}' (SN-MEM-01)."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
                     check_expr(
                         value,
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -806,11 +1126,24 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     value,
                     span,
                 } => {
+                    if ref_params.get(name) == Some(&false) {
+                        errs.push(make_diag(
+                            "SN_MEM_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            format!(
+                                "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
                     check_expr(
                         value,
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -841,11 +1174,24 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                     value,
                     span,
                 } => {
+                    if ref_params.get(name) == Some(&false) {
+                        errs.push(make_diag(
+                            "SN_MEM_01",
+                            &module.file,
+                            *span,
+                            &f.name,
+                            format!(
+                                "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
                     check_expr(
                         index,
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -861,6 +1207,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -890,6 +1237,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -907,6 +1255,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &mut nested_secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -931,6 +1280,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -946,6 +1296,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -983,6 +1334,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &mut loop_secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -1002,6 +1354,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                             &module.file,
                             &f.name,
                             &secrets,
+                            &ref_params,
                             active_locks,
                             &extern_effects,
                             &declared_map,
@@ -1025,6 +1378,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                         &module.file,
                         &f.name,
                         &secrets,
+                        &ref_params,
                         active_locks,
                         &extern_effects,
                         &declared_map,
@@ -1078,6 +1432,32 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
         let body_text = format!("{:?}", f.body);
         let dep_text = callees.join(",");
         let has_yield = inferred.has_yielding();
+        if profile == TargetProfile::McuStaticVault && inferred.contains(Effect::Alloc) {
+            errs.push(make_diag(
+                "SN_MEM_03",
+                &module.file,
+                f.span,
+                &f.name,
+                format!(
+                    "RP2350 McuStaticVault profile forbids Alloc effect on fn '{}' (SN-MEM-03, G5).",
+                    f.name
+                ),
+                FixKind::CapabilityChange,
+            ));
+        }
+        if has_yield && !ref_params.is_empty() {
+            errs.push(make_diag(
+                "SN_MEM_02",
+                &module.file,
+                f.span,
+                &f.name,
+                format!(
+                    "Yielding function '{}' cannot accept borrow parameters '&T'/'&mut T' across Yield (SN-MEM-02, G12).",
+                    f.name
+                ),
+                FixKind::Mechanical,
+            ));
+        }
         let terminator = if has_yield {
             Terminator::Yield { resume: BlockId(1) }
         } else {
@@ -1162,7 +1542,7 @@ pub fn lower_and_check(module: &Module, raw_source: &str) -> Result<ModuleIr, Ve
                 let mut live_offsets = Vec::new();
 
                 for (pname, pty, is_sec) in &f.params {
-                    if *is_sec || matches!(pty, IrTy::Unit) {
+                    if *is_sec || matches!(pty, IrTy::Unit) || matches!(pty, IrTy::Ref { .. }) {
                         continue;
                     }
                     if !pty.is_pointer_free() {
@@ -1418,6 +1798,8 @@ fn infer_ir_expr_ty(
         Expr::Call { callee, args, .. } => {
             if callee == "ct_eq" {
                 IrTy::Bool
+            } else if callee == "handle_new" || callee == "Handle::new" {
+                IrTy::Handle(Box::new(IrTy::U64))
             } else if callee == "Some" && args.len() == 1 {
                 IrTy::Option(Box::new(infer_ir_expr_ty(&args[0], locals_scope, ty_ctx)))
             } else if callee == "Ok" && args.len() == 1 {
@@ -1442,7 +1824,10 @@ fn infer_ir_expr_ty(
         }
         Expr::StructLit { name, .. } => IrTy::Named(name.clone()),
         Expr::Field { target, name, .. } => {
-            let tgt_ty = infer_ir_expr_ty(target, locals_scope, ty_ctx);
+            let mut tgt_ty = infer_ir_expr_ty(target, locals_scope, ty_ctx);
+            while let IrTy::Ref { inner, .. } = tgt_ty {
+                tgt_ty = *inner;
+            }
             match tgt_ty {
                 IrTy::Named(sn) => ty_ctx
                     .struct_fields
@@ -1454,10 +1839,16 @@ fn infer_ir_expr_ty(
                 _ => IrTy::U64,
             }
         }
-        Expr::Index { target, .. } => match infer_ir_expr_ty(target, locals_scope, ty_ctx) {
-            IrTy::Array(inner, _) => (*inner).clone(),
-            _ => IrTy::U64,
-        },
+        Expr::Index { target, .. } => {
+            let mut tgt_ty = infer_ir_expr_ty(target, locals_scope, ty_ctx);
+            while let IrTy::Ref { inner, .. } = tgt_ty {
+                tgt_ty = *inner;
+            }
+            match tgt_ty {
+                IrTy::Array(inner, _) => (*inner).clone(),
+                _ => IrTy::U64,
+            }
+        }
         Expr::ArrayLit(elems, _) => {
             let elem_ty = elems
                 .first()
@@ -1504,6 +1895,10 @@ fn infer_ir_expr_ty(
             }
             UnOp::BitNot => infer_ir_expr_ty(expr, locals_scope, ty_ctx),
         },
+        Expr::Borrow { is_mut, target, .. } => IrTy::Ref {
+            is_mut: *is_mut,
+            inner: Box::new(infer_ir_expr_ty(target, locals_scope, ty_ctx)),
+        },
         Expr::If {
             then_body,
             else_body,
@@ -1537,7 +1932,22 @@ fn infer_ir_expr_ty(
             IrTy::Result(ok, _) => (*ok).clone(),
             _ => IrTy::U64,
         },
-        Expr::MethodCall { .. } => IrTy::U64,
+        Expr::MethodCall {
+            receiver, method, ..
+        } => {
+            if matches!(
+                infer_ir_expr_ty(receiver, locals_scope, ty_ctx),
+                IrTy::Handle(_)
+            ) {
+                match method.as_str() {
+                    "index" | "generation" => IrTy::U32,
+                    "is_valid" => IrTy::Bool,
+                    _ => IrTy::U64,
+                }
+            } else {
+                IrTy::U64
+            }
+        }
     }
 }
 
@@ -1566,6 +1976,7 @@ fn check_nested_stmts(
     file: &str,
     fn_name: &str,
     secrets: &mut BTreeSet<String>,
+    ref_params: &BTreeMap<String, bool>,
     active_locks: usize,
     extern_effects: &BTreeMap<String, EffectSet>,
     declared_map: &BTreeMap<String, EffectSet>,
@@ -1588,11 +1999,27 @@ fn check_nested_stmts(
                 if expr_is_secret(value, secrets) {
                     val_is_secret = true;
                 }
+                if ty.as_ref().is_some_and(Ty::contains_ref)
+                    || matches!(value, Expr::Borrow { .. })
+                    || matches!(value, Expr::Ident(id, _) if ref_params.contains_key(id))
+                {
+                    errs.push(make_diag(
+                        "SN_MEM_01",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Second-class borrow cannot be stored in local '{name}' (SN-MEM-01)."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
                 check_expr(
                     value,
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1623,11 +2050,24 @@ fn check_nested_stmts(
                 value,
                 span,
             } => {
+                if ref_params.get(name) == Some(&false) {
+                    errs.push(make_diag(
+                        "SN_MEM_01",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
                 check_expr(
                     value,
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1658,11 +2098,24 @@ fn check_nested_stmts(
                 value,
                 span,
             } => {
+                if ref_params.get(name) == Some(&false) {
+                    errs.push(make_diag(
+                        "SN_MEM_01",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Cannot mutate through immutable borrow '&T' parameter '{name}' (SN-MEM-01)."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
                 check_expr(
                     index,
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1678,6 +2131,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1707,6 +2161,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1724,6 +2179,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     &mut loop_secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1748,6 +2204,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1763,6 +2220,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1800,6 +2258,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     &mut loop_secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1819,6 +2278,7 @@ fn check_nested_stmts(
                         file,
                         fn_name,
                         secrets,
+                        ref_params,
                         active_locks,
                         extern_effects,
                         declared_map,
@@ -1837,6 +2297,7 @@ fn check_nested_stmts(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1858,6 +2319,7 @@ fn check_expr(
     file: &str,
     fn_name: &str,
     secrets: &BTreeSet<String>,
+    ref_params: &BTreeMap<String, bool>,
     active_locks: usize,
     extern_effects: &BTreeMap<String, EffectSet>,
     declared_map: &BTreeMap<String, EffectSet>,
@@ -1901,6 +2363,48 @@ fn check_expr(
                     FixKind::Mechanical,
                 ));
             }
+            // SN-MEM-01: forbid mutable aliasing across arguments of a single call.
+            let mut borrow_counts: BTreeMap<&str, (usize, bool)> = BTreeMap::new();
+            for a in args {
+                let binfo = match a {
+                    Expr::Borrow { is_mut, target, .. } => {
+                        borrow_root_ident(target).map(|root| (root, *is_mut))
+                    }
+                    Expr::Ident(id, _) => ref_params.get(id).map(|&is_mut| (id.as_str(), is_mut)),
+                    _ => None,
+                };
+                if let Some((root, is_mut)) = binfo {
+                    let entry = borrow_counts.entry(root).or_insert((0, false));
+                    entry.0 += 1;
+                    entry.1 |= is_mut;
+                    if call_eff.has_yielding() {
+                        errs.push(make_diag(
+                            "SN_MEM_02",
+                            file,
+                            *span,
+                            fn_name,
+                            format!(
+                                "Cannot pass borrow of '{root}' across yielding call '{callee}' (SN-MEM-02, G12)."
+                            ),
+                            FixKind::Mechanical,
+                        ));
+                    }
+                }
+            }
+            for (root, (count, any_mut)) in borrow_counts {
+                if count >= 2 && any_mut {
+                    errs.push(make_diag(
+                        "SN_MEM_01",
+                        file,
+                        *span,
+                        fn_name,
+                        format!(
+                            "Mutable borrow aliases another borrow of '{root}' in the same call (SN-MEM-01)."
+                        ),
+                        FixKind::Mechanical,
+                    ));
+                }
+            }
             inferred.union_with(call_eff);
             for a in args {
                 check_expr(
@@ -1908,6 +2412,7 @@ fn check_expr(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1946,6 +2451,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -1962,6 +2468,7 @@ fn check_expr(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -1980,6 +2487,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2011,6 +2519,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2026,6 +2535,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2044,6 +2554,7 @@ fn check_expr(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -2062,6 +2573,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2080,6 +2592,7 @@ fn check_expr(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,
@@ -2117,6 +2630,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2132,6 +2646,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2159,6 +2674,54 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
+                active_locks,
+                extern_effects,
+                declared_map,
+                ty_ctx,
+                locals_scope,
+                let_candidates,
+                inferred,
+                callees,
+                errs,
+            );
+        }
+        Expr::Borrow {
+            is_mut,
+            target,
+            span,
+        } => {
+            if expr_is_secret(target, secrets) {
+                errs.push(make_diag(
+                    "SN_INV_01",
+                    file,
+                    *span,
+                    fn_name,
+                    "Borrowing Secret<T> directly is forbidden (SN-INV-01).".to_owned(),
+                    FixKind::PqcUnsafe,
+                ));
+            }
+            if *is_mut
+                && let Some(root) = borrow_root_ident(target)
+                && ref_params.get(root) == Some(&false)
+            {
+                errs.push(make_diag(
+                    "SN_MEM_01",
+                    file,
+                    *span,
+                    fn_name,
+                    format!(
+                        "Cannot take mutable borrow of immutable '&T' parameter '{root}' (SN-MEM-01)."
+                    ),
+                    FixKind::Mechanical,
+                ));
+            }
+            check_expr(
+                target,
+                file,
+                fn_name,
+                secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2176,6 +2739,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2198,6 +2762,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2215,6 +2780,7 @@ fn check_expr(
                 file,
                 fn_name,
                 &mut then_secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2233,6 +2799,7 @@ fn check_expr(
                 file,
                 fn_name,
                 &mut else_secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2253,6 +2820,7 @@ fn check_expr(
                 file,
                 fn_name,
                 &mut loop_secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2274,6 +2842,7 @@ fn check_expr(
                 file,
                 fn_name,
                 secrets,
+                ref_params,
                 active_locks,
                 extern_effects,
                 declared_map,
@@ -2305,6 +2874,7 @@ fn check_expr(
                     file,
                     fn_name,
                     secrets,
+                    ref_params,
                     active_locks,
                     extern_effects,
                     declared_map,

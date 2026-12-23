@@ -68,7 +68,7 @@ extern_decl   := "extern" "fn" IDENT "(" params? ")" ("->" type)? effect_row? ";
 fn_decl       := ("@" "crypto_leaf")? "pub"? "fn" IDENT type_params? "(" params? ")" ("->" type)? effect_row? contract* block
 effect_row    := "!" "{" (EFFECT ("," EFFECT)* ","?)? "}"
 contract      := ("requires" | "ensures") expr
-type          := "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
+type          := "&" "mut"? type | "[" type ";" INT "]" | path_ident ("<" type ("," type)* ","? ">")?
 block         := "{" stmt* "}"
 stmt          := "let" IDENT (":" type)? "=" expr ";"?
                | IDENT "[" expr "]" ASSIGN_OP expr ";"?

@@ -383,7 +383,9 @@ fn collect_qualified_paths_in_ty(ty: &Ty, out: &mut Vec<(Vec<String>, Span)>, sp
                 collect_qualified_paths_in_ty(a, out, span);
             }
         }
-        Ty::Array(inner, _) => collect_qualified_paths_in_ty(inner, out, span),
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => {
+            collect_qualified_paths_in_ty(inner, out, span)
+        }
         _ => {}
     }
 }
@@ -448,7 +450,9 @@ fn collect_qualified_paths_in_expr(expr: &Expr, out: &mut Vec<(Vec<String>, Span
             collect_qualified_paths_in_expr(lhs, out);
             collect_qualified_paths_in_expr(rhs, out);
         }
-        Expr::Unary { expr, .. } | Expr::Try(expr, _) => collect_qualified_paths_in_expr(expr, out),
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            collect_qualified_paths_in_expr(expr, out)
+        }
         Expr::If {
             cond,
             then_body,
@@ -1293,7 +1297,7 @@ impl AstRewriter {
                     self.rewrite_ty(a);
                 }
             }
-            Ty::Array(inner, _) => self.rewrite_ty(inner),
+            Ty::Array(inner, _) | Ty::Ref { inner, .. } => self.rewrite_ty(inner),
         }
     }
 
@@ -1416,7 +1420,9 @@ impl AstRewriter {
                 self.rewrite_expr(lhs);
                 self.rewrite_expr(rhs);
             }
-            Expr::Unary { expr: inner, .. } | Expr::Try(inner, _) => self.rewrite_expr(inner),
+            Expr::Unary { expr: inner, .. }
+            | Expr::Borrow { target: inner, .. }
+            | Expr::Try(inner, _) => self.rewrite_expr(inner),
             Expr::If {
                 cond,
                 then_body,
@@ -1459,8 +1465,17 @@ impl AstRewriter {
 
 /// Loads, checks visibility/cycles, merges modules, and runs full IR validation.
 pub fn check_package(manifest_path: &Path) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
+    check_package_with_profile(manifest_path, ir::TargetProfile::HostOsSlab)
+}
+
+/// Loads, checks visibility/cycles, merges modules, and validates IR under an explicit [`ir::TargetProfile`].
+pub fn check_package_with_profile(
+    manifest_path: &Path,
+    profile: ir::TargetProfile,
+) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
     let loaded = load_package(manifest_path)?;
-    let ir = ir::lower_and_check(&loaded.merged_module, &loaded.merged_source)?;
+    let ir =
+        ir::lower_and_check_with_profile(&loaded.merged_module, &loaded.merged_source, profile)?;
     Ok((loaded, ir))
 }
 

@@ -24,7 +24,7 @@ fn mono_diag(code: &str, file: &str, span: Span, msg: String, fix_kind: FixKind)
 }
 
 fn is_builtin_generic(name: &str) -> bool {
-    matches!(name, "Option" | "Result" | "Secret")
+    matches!(name, "Option" | "Result" | "Secret" | "Handle")
 }
 
 fn mangle_ident(raw: &str) -> String {
@@ -59,10 +59,18 @@ pub fn mangle_ty(ty: &Ty) -> String {
                     format!("res_{}_{}", arg_parts[0], arg_parts[1])
                 }
                 "Secret" if arg_parts.len() == 1 => format!("secret_{}", arg_parts[0]),
+                "Handle" if arg_parts.len() == 1 => format!("handle_{}", arg_parts[0]),
                 other => format!("{}__{}", mangle_ident(other), arg_parts.join("__")),
             }
         }
         Ty::Array(inner, len) => format!("arr_{}_{len}", mangle_ty(inner)),
+        Ty::Ref { is_mut, inner } => {
+            if *is_mut {
+                format!("ref_mut_{}", mangle_ty(inner))
+            } else {
+                format!("ref_{}", mangle_ty(inner))
+            }
+        }
     }
 }
 
@@ -77,7 +85,7 @@ fn ty_has_user_generic(ty: &Ty) -> bool {
     match ty {
         Ty::Named(_) => false,
         Ty::Generic(n, args) => !is_builtin_generic(n) || args.iter().any(ty_has_user_generic),
-        Ty::Array(inner, _) => ty_has_user_generic(inner),
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => ty_has_user_generic(inner),
     }
 }
 
@@ -98,7 +106,9 @@ fn expr_has_generics(expr: &Expr) -> bool {
             type_args, fields, ..
         } => !type_args.is_empty() || fields.iter().any(|(_, v)| expr_has_generics(v)),
         Expr::Bin { lhs, rhs, .. } => expr_has_generics(lhs) || expr_has_generics(rhs),
-        Expr::Unary { expr: inner, .. } | Expr::Try(inner, _) => expr_has_generics(inner),
+        Expr::Unary { expr: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _) => expr_has_generics(inner),
         Expr::If {
             cond,
             then_body,
@@ -211,6 +221,10 @@ fn subst_ty(ty: &Ty, subst: &BTreeMap<String, Ty>) -> Ty {
             Ty::Generic(n.clone(), args.iter().map(|a| subst_ty(a, subst)).collect())
         }
         Ty::Array(inner, len) => Ty::Array(Box::new(subst_ty(inner, subst)), *len),
+        Ty::Ref { is_mut, inner } => Ty::Ref {
+            is_mut: *is_mut,
+            inner: Box::new(subst_ty(inner, subst)),
+        },
     }
 }
 
@@ -289,6 +303,10 @@ impl<'a> MonoCtx<'a> {
         match ty {
             Ty::Named(_) => ty.clone(),
             Ty::Array(inner, len) => Ty::Array(Box::new(self.resolve_ty(inner, span, depth)), *len),
+            Ty::Ref { is_mut, inner } => Ty::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(self.resolve_ty(inner, span, depth)),
+            },
             Ty::Generic(name, args) => {
                 let resolved_args: Vec<Ty> = args
                     .iter()
@@ -527,6 +545,9 @@ impl<'a> MonoCtx<'a> {
             (Ty::Array(pi, _), Ty::Array(ai, _)) => {
                 self.unify_ty_pattern(pi, ai, bindings, tparams);
             }
+            (Ty::Ref { inner: pi, .. }, Ty::Ref { inner: ai, .. }) => {
+                self.unify_ty_pattern(pi, ai, bindings, tparams);
+            }
             (Ty::Generic(pn, pargs), Ty::Generic(an, aargs))
                 if pn == an && pargs.len() == aargs.len() =>
             {
@@ -667,6 +688,7 @@ impl<'a> MonoCtx<'a> {
 
     fn resolve_field_ty(&self, tgt: &Ty, field: &str) -> Ty {
         match tgt {
+            Ty::Ref { inner, .. } => self.resolve_field_ty(inner, field),
             Ty::Named(n) => self
                 .concrete_struct_fields
                 .get(n)
@@ -758,6 +780,13 @@ impl<'a> MonoCtx<'a> {
                 let mut arg_tys = Vec::with_capacity(args.len());
                 for a in args.iter_mut() {
                     arg_tys.push(self.rewrite_expr(a, subst, scopes, None, depth));
+                }
+                if matches!(&recv_ty, Ty::Generic(n, _) if n == "Handle") {
+                    return match method.as_str() {
+                        "index" | "generation" => Ty::Named("U32".to_owned()),
+                        "is_valid" => Ty::Named("Bool".to_owned()),
+                        _ => Ty::Named("U64".to_owned()),
+                    };
                 }
                 if let Ty::Named(ref rname) = recv_ty
                     && let Some(iface) = self.interfaces.get(rname).copied()
@@ -911,7 +940,26 @@ impl<'a> MonoCtx<'a> {
                         return Ty::Named("U64".to_owned());
                     }
 
-                    // 3. Generic enum constructor: Either::<L, R>::Left(v) or Either::Left(v).
+                    // 3. Built-in Handle::<T>::new(idx, gen) or Handle::new(idx, gen).
+                    if prefix == "Handle" && member == "new" && args.len() == 2 {
+                        for a in args.iter_mut() {
+                            let _ = self.rewrite_expr(a, subst, scopes, None, depth);
+                        }
+                        let inner_ty = resolved_targs
+                            .first()
+                            .cloned()
+                            .or_else(|| match expected {
+                                Some(Ty::Generic(n, a)) if n == "Handle" && a.len() == 1 => {
+                                    Some(a[0].clone())
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| Ty::Named("U64".to_owned()));
+                        *callee = "handle_new".to_owned();
+                        return Ty::Generic("Handle".to_owned(), vec![inner_ty]);
+                    }
+
+                    // 4. Generic enum constructor: Either::<L, R>::Left(v) or Either::Left(v).
                     if let Some(e_decl) = self.generic_enums.get(prefix).copied() {
                         let e_args = if !resolved_targs.is_empty() {
                             resolved_targs.clone()
@@ -1125,6 +1173,13 @@ impl<'a> MonoCtx<'a> {
                     UnOp::BitNot => it,
                 }
             }
+            Expr::Borrow { is_mut, target, .. } => {
+                let inner = self.rewrite_expr(target, subst, scopes, None, depth);
+                Ty::Ref {
+                    is_mut: *is_mut,
+                    inner: Box::new(inner),
+                }
+            }
             Expr::Try(inner, _) => {
                 let it = self.rewrite_expr(inner, subst, scopes, None, depth);
                 match it {
@@ -1231,7 +1286,7 @@ fn collect_struct_deps(ty: &Ty, known: &BTreeSet<String>, out: &mut Vec<String>)
                 collect_struct_deps(a, known, out);
             }
         }
-        Ty::Array(inner, _) => collect_struct_deps(inner, known, out),
+        Ty::Array(inner, _) | Ty::Ref { inner, .. } => collect_struct_deps(inner, known, out),
     }
 }
 

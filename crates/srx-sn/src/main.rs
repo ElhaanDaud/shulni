@@ -1,6 +1,8 @@
 //! `srx-sn` CLI (`specs/sn.md` §6). Exit codes: 0 pass, 1 compile error, 2 stale CAS, 3 I/O error.
 
-use srx_sn::{c11, cas, check_source, frontend, guide, inspect, pkg};
+use srx_sn::{
+    c11, cas, check_source, check_source_with_profile, frontend, guide, inspect, ir, pkg,
+};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -81,15 +83,35 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn parse_profile(raw: &str) -> Result<ir::TargetProfile, (u8, String)> {
+    match raw {
+        "host" | "HostOsSlab" => Ok(ir::TargetProfile::HostOsSlab),
+        "mcu" | "rp2350" | "McuStaticVault" => Ok(ir::TargetProfile::McuStaticVault),
+        other => Err((
+            3,
+            format!("Unknown profile '{other}'. Expected 'host' or 'mcu'."),
+        )),
+    }
+}
+
 fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
+    let mut profile = ir::TargetProfile::HostOsSlab;
     let mut paths = Vec::new();
-    for a in args {
-        if a == "--json" {
-            json = true;
-        } else {
-            paths.push(PathBuf::from(a));
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "check --profile requires 'host' or 'mcu'.".to_owned()));
+                };
+                profile = parse_profile(val)?;
+            }
+            p => paths.push(PathBuf::from(p)),
         }
+        i += 1;
     }
     if paths.is_empty() {
         return Err((3, "check requires at least one .sn path.".to_owned()));
@@ -98,7 +120,7 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
         let start = Instant::now();
         let src = fs::read_to_string(&path)
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
-        if let Err(errs) = check_source(&path.display().to_string(), &src) {
+        if let Err(errs) = check_source_with_profile(&path.display().to_string(), &src, profile) {
             let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
             for (i, d) in errs.iter().enumerate() {
                 if json {
@@ -163,41 +185,55 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
     let mut locked = false;
+    let mut profile = ir::TargetProfile::HostOsSlab;
     let mut manifest: Option<PathBuf> = None;
-    for a in args {
-        match a.as_str() {
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
             "--json" => json = true,
             "--locked" => locked = true,
+            "--profile" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-check --profile requires 'host' or 'mcu'.".to_owned(),
+                    ));
+                };
+                profile = parse_profile(val)?;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-check argument '{other}'.")));
             }
             p => manifest = Some(PathBuf::from(p)),
         }
+        i += 1;
     }
     let Some(manifest_path) = manifest else {
         return Err((3, "pkg-check requires a sn.toml path.".to_owned()));
     };
     let start = Instant::now();
-    let (loaded, _ir) = pkg::check_package(&manifest_path).map_err(|errs| {
-        let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
-        for (i, d) in errs.iter().enumerate() {
-            if json {
-                println!(
-                    "{}",
-                    cas::format_diagnostic_jsonl(d, 0, &format!("@fn:{i}"), ms)
-                );
-            } else {
-                eprintln!(
-                    "{}:{}:{}: [{}] {}",
-                    d.file, d.span.line, d.span.col, d.code, d.message
-                );
+    let (loaded, _ir) =
+        pkg::check_package_with_profile(&manifest_path, profile).map_err(|errs| {
+            let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+            for (i, d) in errs.iter().enumerate() {
+                if json {
+                    println!(
+                        "{}",
+                        cas::format_diagnostic_jsonl(d, 0, &format!("@fn:{i}"), ms)
+                    );
+                } else {
+                    eprintln!(
+                        "{}:{}:{}: [{}] {}",
+                        d.file, d.span.line, d.span.col, d.code, d.message
+                    );
+                }
             }
-        }
-        (
-            1,
-            format!("Package check failed with {} error(s).", errs.len()),
-        )
-    })?;
+            (
+                1,
+                format!("Package check failed with {} error(s).", errs.len()),
+            )
+        })?;
     if locked {
         let lock_path = loaded.root_dir.join("sn.lock");
         let lock_raw = fs::read_to_string(&lock_path)

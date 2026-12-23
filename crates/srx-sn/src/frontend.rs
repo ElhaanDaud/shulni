@@ -119,6 +119,7 @@ pub enum Ty {
     Named(String),
     Generic(String, Vec<Ty>),
     Array(Box<Ty>, usize),
+    Ref { is_mut: bool, inner: Box<Ty> },
 }
 
 impl fmt::Display for Ty {
@@ -136,6 +137,13 @@ impl fmt::Display for Ty {
                 f.write_str(">")
             }
             Self::Array(inner, len) => write!(f, "[{inner}; {len}]"),
+            Self::Ref { is_mut, inner } => {
+                if *is_mut {
+                    write!(f, "&mut {inner}")
+                } else {
+                    write!(f, "&{inner}")
+                }
+            }
         }
     }
 }
@@ -145,7 +153,16 @@ impl Ty {
         match self {
             Self::Named(n) => n == "Secret",
             Self::Generic(n, args) => n == "Secret" || args.iter().any(Self::contains_secret),
-            Self::Array(inner, _) => inner.contains_secret(),
+            Self::Array(inner, _) | Self::Ref { inner, .. } => inner.contains_secret(),
+        }
+    }
+
+    pub fn contains_ref(&self) -> bool {
+        match self {
+            Self::Named(_) => false,
+            Self::Generic(_, args) => args.iter().any(Self::contains_ref),
+            Self::Array(inner, _) => inner.contains_ref(),
+            Self::Ref { .. } => true,
         }
     }
 }
@@ -411,6 +428,11 @@ pub enum Expr {
         expr: Box<Expr>,
         span: Span,
     },
+    Borrow {
+        is_mut: bool,
+        target: Box<Expr>,
+        span: Span,
+    },
     Try(Box<Expr>, Span),
     If {
         cond: Box<Expr>,
@@ -445,6 +467,7 @@ impl Expr {
             | Self::StructLit { span: s, .. }
             | Self::Bin { span: s, .. }
             | Self::Unary { span: s, .. }
+            | Self::Borrow { span: s, .. }
             | Self::Try(_, s)
             | Self::If { span: s, .. }
             | Self::Loop { span: s, .. }
@@ -1489,6 +1512,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_ty(&mut self) -> Result<Ty, Diagnostic> {
+        if matches!(self.peek().kind, TokKind::Amp) {
+            self.bump();
+            let is_mut = self.eat_kw("mut");
+            let inner = self.parse_ty()?;
+            return Ok(Ty::Ref {
+                is_mut,
+                inner: Box::new(inner),
+            });
+        }
         if matches!(self.peek().kind, TokKind::LBracket) {
             self.bump();
             let inner = self.parse_ty()?;
@@ -1932,6 +1964,16 @@ impl<'a> Parser<'a> {
                 Ok(Expr::Unary {
                     op: UnOp::BitNot,
                     expr: Box::new(expr),
+                    span,
+                })
+            }
+            TokKind::Amp => {
+                let span = self.bump().span;
+                let is_mut = self.eat_kw("mut");
+                let target = self.parse_unary()?;
+                Ok(Expr::Borrow {
+                    is_mut,
+                    target: Box::new(target),
                     span,
                 })
             }
@@ -2703,6 +2745,10 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             if wrap {
                 out.push(')');
             }
+        }
+        Expr::Borrow { is_mut, target, .. } => {
+            out.push_str(if *is_mut { "&mut " } else { "&" });
+            fmt_expr(target, out, indent);
         }
         Expr::Try(inner, _) => {
             fmt_expr(inner, out, indent);

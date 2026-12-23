@@ -15,6 +15,15 @@ pub mod sha256;
 
 /// Compiles one `.sn` source buffer through `frontend` and `ir` validation.
 pub fn check_source(file: &str, src: &str) -> Result<ir::ModuleIr, Vec<frontend::Diagnostic>> {
+    check_source_with_profile(file, src, ir::TargetProfile::HostOsSlab)
+}
+
+/// Compiles one `.sn` source buffer under an explicit [`ir::TargetProfile`].
+pub fn check_source_with_profile(
+    file: &str,
+    src: &str,
+    profile: ir::TargetProfile,
+) -> Result<ir::ModuleIr, Vec<frontend::Diagnostic>> {
     let ast = frontend::parse_module(file, src)?;
-    ir::lower_and_check(&ast, src)
+    ir::lower_and_check_with_profile(&ast, src, profile)
 }

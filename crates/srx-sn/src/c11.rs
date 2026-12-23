@@ -471,6 +471,15 @@ fn c_type_name(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> String {
         {
             format!("srx_{n}_t")
         }
+        IrTy::Handle(_) => "uint64_t".to_owned(),
+        IrTy::Ref {
+            is_mut: true,
+            inner,
+        } => format!("{} *", c_type_name(inner, mod_ctx)),
+        IrTy::Ref {
+            is_mut: false,
+            inner,
+        } => format!("const {} *", c_type_name(inner, mod_ctx)),
         IrTy::Option(inner) => format!("srx_opt_{}_t", inner.mangle()),
         IrTy::Result(ok, err) => format!("srx_res_{}_{}_t", ok.mangle(), err.mangle()),
         IrTy::Array(inner, len) => format!("srx_arr_{}_{len}_t", inner.mangle()),
@@ -483,6 +492,7 @@ fn is_scalar_ty(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> bool {
         IrTy::Unit
         | IrTy::Str
         | IrTy::Bytes
+        | IrTy::Ref { .. }
         | IrTy::Option(_)
         | IrTy::Result(_, _)
         | IrTy::Array(_, _) => false,
@@ -501,7 +511,8 @@ fn is_scalar_ty(ty: &IrTy, mod_ctx: &ModuleCtx<'_>) -> bool {
         | IrTy::I64
         | IrTy::F32
         | IrTy::F64
-        | IrTy::SecretHandle => true,
+        | IrTy::SecretHandle
+        | IrTy::Handle(_) => true,
     }
 }
 
@@ -580,6 +591,9 @@ fn ensure_composite_typedef(
     out: &mut String,
 ) {
     match ty {
+        IrTy::Ref { inner, .. } | IrTy::Handle(inner) => {
+            ensure_composite_typedef(inner, mod_ctx, emitted, out);
+        }
         IrTy::Array(inner, len) => {
             ensure_composite_typedef(inner, mod_ctx, emitted, out);
             let cname = c_type_name(ty, mod_ctx);
@@ -986,7 +1000,9 @@ fn expr_has_yielding_call(expr: &Expr, mod_ctx: &ModuleCtx<'_>) -> bool {
         Expr::Bin { lhs, rhs, .. } => {
             expr_has_yielding_call(lhs, mod_ctx) || expr_has_yielding_call(rhs, mod_ctx)
         }
-        Expr::Unary { expr, .. } | Expr::Try(expr, _) => expr_has_yielding_call(expr, mod_ctx),
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            expr_has_yielding_call(expr, mod_ctx)
+        }
         Expr::If {
             cond,
             then_body,
@@ -1053,7 +1069,9 @@ fn expr_has_loop_ctrl(expr: &Expr) -> bool {
         } => expr_has_loop_ctrl(scrutinee) || arms.iter().any(|a| expr_has_loop_ctrl(&a.expr)),
         Expr::Call { args, .. } => args.iter().any(expr_has_loop_ctrl),
         Expr::Bin { lhs, rhs, .. } => expr_has_loop_ctrl(lhs) || expr_has_loop_ctrl(rhs),
-        Expr::Unary { expr, .. } | Expr::Try(expr, _) => expr_has_loop_ctrl(expr),
+        Expr::Unary { expr, .. } | Expr::Borrow { target: expr, .. } | Expr::Try(expr, _) => {
+            expr_has_loop_ctrl(expr)
+        }
         _ => false,
     }
 }
@@ -1480,6 +1498,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             Expr::Call { callee, .. } => {
                 if callee == "ct_eq" {
                     IrTy::Bool
+                } else if callee == "handle_new" || callee == "Handle::new" {
+                    IrTy::Handle(Box::new(IrTy::U64))
                 } else if let Some(ex) = self.mod_ctx.externs.get(callee.as_str()) {
                     ex.ret_ty.clone()
                 } else if let Some(f) = self.mod_ctx.functions.get(callee.as_str()) {
@@ -1548,6 +1568,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
                 UnOp::BitNot => self.infer_expr_ty(expr),
             },
+            Expr::Borrow { is_mut, target, .. } => IrTy::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(self.infer_expr_ty(target)),
+            },
             Expr::If {
                 then_body,
                 else_body,
@@ -1575,7 +1599,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 IrTy::Result(ok, _) => (*ok).clone(),
                 _ => IrTy::U64,
             },
-            Expr::MethodCall { .. } => IrTy::U64,
+            Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                if matches!(self.infer_expr_ty(receiver), IrTy::Handle(_)) {
+                    match method.as_str() {
+                        "index" | "generation" => IrTy::U32,
+                        "is_valid" => IrTy::Bool,
+                        _ => IrTy::U64,
+                    }
+                } else {
+                    IrTy::U64
+                }
+            }
         }
     }
 
@@ -1619,6 +1655,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
 
     fn resolve_field_ty(&self, tgt_ty: &IrTy, field_name: &str) -> IrTy {
         match tgt_ty {
+            IrTy::Ref { inner, .. } => self.resolve_field_ty(inner, field_name),
             IrTy::Named(sn) => {
                 if let Some(s) = self.mod_ctx.structs.get(sn.as_str())
                     && let Some(f) = s.fields.iter().find(|f| f.name == field_name)
@@ -1711,10 +1748,25 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     ..
                 } => {
                     let target_info = self.lookup_var(name).map(|(base_name, base_ty)| {
-                        let mut lhs_expr = base_name;
-                        let mut target_ty = base_ty;
-                        for field in fields {
-                            lhs_expr.push('.');
+                        let (mut lhs_expr, mut target_ty, via_ptr) = match base_ty {
+                            IrTy::Ref {
+                                is_mut: true,
+                                inner,
+                            } => {
+                                if fields.is_empty() {
+                                    (format!("(*{base_name})"), *inner, false)
+                                } else {
+                                    (base_name, *inner, true)
+                                }
+                            }
+                            other => (base_name, other, false),
+                        };
+                        for (idx, field) in fields.iter().enumerate() {
+                            if idx == 0 && via_ptr {
+                                lhs_expr.push_str("->");
+                            } else {
+                                lhs_expr.push('.');
+                            }
                             lhs_expr.push_str(field);
                             target_ty = self.resolve_field_ty(&target_ty, field);
                         }
@@ -1749,6 +1801,25 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.lower_expr_expected(value, indent, Some(&elem_ty));
                         if len > 0 && !matches!(elem_ty.as_ref(), IrTy::Unit) {
                             let lhs = format!("{base_name}.data[(size_t){idx_tmp}]");
+                            self.emit_assign_op(&lhs, &elem_ty, op, &val_expr, &val_ty, indent);
+                        }
+                    } else if let Some((
+                        base_name,
+                        IrTy::Ref {
+                            is_mut: true,
+                            inner,
+                        },
+                    )) = arr_info
+                        && let IrTy::Array(elem_ty, len) = *inner
+                    {
+                        self.writeln(
+                            indent,
+                            &format!("if ({idx_tmp} >= {len}u) {{ sn_trap(); }}"),
+                        );
+                        let (val_expr, val_ty) =
+                            self.lower_expr_expected(value, indent, Some(&elem_ty));
+                        if len > 0 && !matches!(elem_ty.as_ref(), IrTy::Unit) {
+                            let lhs = format!("{base_name}->data[(size_t){idx_tmp}]");
                             self.emit_assign_op(&lhs, &elem_ty, op, &val_expr, &val_ty, indent);
                         }
                     } else {
@@ -1999,8 +2070,14 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.writeln(indent, "continue;");
                     return ("0u".to_owned(), IrTy::Unit);
                 }
-                if let Some(found) = self.lookup_var(name) {
-                    return found;
+                if let Some((cname, cty)) = self.lookup_var(name) {
+                    if let IrTy::Ref { is_mut, inner } = cty {
+                        if matches!(expected_ty, Some(IrTy::Ref { .. })) {
+                            return (cname, IrTy::Ref { is_mut, inner });
+                        }
+                        return (format!("(*{cname})"), *inner);
+                    }
+                    return (cname, cty);
                 }
                 if self.const_depth < 8
                     && let Some(c) = self.mod_ctx.consts.get(name.as_str())
@@ -2178,6 +2255,22 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
             },
             Expr::Call { callee, args, .. } => {
+                if (callee == "handle_new" || callee == "Handle::new") && args.len() == 2 {
+                    let (i_val, _) = self.lower_expr(&args[0], indent);
+                    let (g_val, _) = self.lower_expr(&args[1], indent);
+                    let tmp = self.fresh_tmp();
+                    self.writeln(
+                        indent,
+                        &format!(
+                            "uint64_t {tmp} = (((uint64_t)(uint32_t)({g_val}) << 32u) | (uint64_t)(uint32_t)({i_val}));"
+                        ),
+                    );
+                    let ret_ty = match expected_ty {
+                        Some(IrTy::Handle(inner)) => IrTy::Handle(inner.clone()),
+                        _ => IrTy::Handle(Box::new(IrTy::U64)),
+                    };
+                    return (tmp, ret_ty);
+                }
                 if callee == "ct_eq" && args.len() == 2 {
                     let (a0, _) = self.lower_expr(&args[0], indent);
                     let (a1, _) = self.lower_expr(&args[1], indent);
@@ -2386,6 +2479,21 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
             }
             Expr::Field { target, name, .. } => {
+                if let Expr::Ident(vname, _) = target.as_ref()
+                    && let Some((cname, IrTy::Ref { inner, .. })) = self.lookup_var(vname)
+                {
+                    let fty = self.resolve_field_ty(&inner, name);
+                    let is_struct = matches!(&*inner, IrTy::Named(sn) if self.mod_ctx.structs.contains_key(sn.as_str()));
+                    let is_slice = matches!(&*inner, IrTy::Str | IrTy::Bytes) && name == "len";
+                    if is_struct || is_slice {
+                        self.ensure_body_ty(&fty);
+                        let cty = c_type_name(&fty, self.mod_ctx);
+                        let tmp = self.fresh_tmp();
+                        self.writeln(indent, &format!("{cty} {tmp} = ({cname})->{name};"));
+                        return (tmp, fty);
+                    }
+                    return ("0u".to_owned(), IrTy::U64);
+                }
                 let (tval, tty) = self.lower_expr(target, indent);
                 let fty = self.resolve_field_ty(&tty, name);
                 let is_struct = matches!(&tty, IrTy::Named(sn) if self.mod_ctx.structs.contains_key(sn.as_str()));
@@ -2829,14 +2937,85 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     other => (ival, other),
                 }
             }
-            Expr::MethodCall { receiver, args, .. } => {
-                let _ = self.lower_expr(receiver, indent);
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let (rval, rty) = self.lower_expr(receiver, indent);
+                if matches!(rty, IrTy::Handle(_)) {
+                    match method.as_str() {
+                        "index" => {
+                            let tmp = self.fresh_tmp();
+                            self.writeln(
+                                indent,
+                                &format!(
+                                    "uint32_t {tmp} = (uint32_t)((uint64_t)({rval}) & 0xFFFFFFFFull);"
+                                ),
+                            );
+                            return (tmp, IrTy::U32);
+                        }
+                        "generation" => {
+                            let tmp = self.fresh_tmp();
+                            self.writeln(
+                                indent,
+                                &format!("uint32_t {tmp} = (uint32_t)((uint64_t)({rval}) >> 32u);"),
+                            );
+                            return (tmp, IrTy::U32);
+                        }
+                        "is_valid" => {
+                            let tmp = self.fresh_tmp();
+                            self.writeln(
+                                indent,
+                                &format!(
+                                    "uint8_t {tmp} = (uint8_t)(((uint64_t)({rval}) >> 32u) != 0u ? 1u : 0u);"
+                                ),
+                            );
+                            return (tmp, IrTy::Bool);
+                        }
+                        _ => {}
+                    }
+                }
                 for a in args {
                     let _ = self.lower_expr(a, indent);
                 }
                 ("0u".to_owned(), IrTy::U64)
             }
+            Expr::Borrow { is_mut, target, .. } => {
+                let (ptr_expr, inner_ty) = self.lower_lvalue_ptr(target, indent);
+                (
+                    ptr_expr,
+                    IrTy::Ref {
+                        is_mut: *is_mut,
+                        inner: Box::new(inner_ty),
+                    },
+                )
+            }
             Expr::Index { target, index, .. } => {
+                if let Expr::Ident(vname, _) = target.as_ref()
+                    && let Some((cname, IrTy::Ref { inner, .. })) = self.lookup_var(vname)
+                    && let IrTy::Array(elem_ty, len) = *inner
+                {
+                    let (ival, _) = self.lower_expr(index, indent);
+                    let idx_tmp = self.fresh_tmp();
+                    self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
+                    self.writeln(
+                        indent,
+                        &format!("if ({idx_tmp} >= {len}u) {{ sn_trap(); }}"),
+                    );
+                    if len == 0 || matches!(elem_ty.as_ref(), IrTy::Unit) {
+                        return ("0u".to_owned(), IrTy::Unit);
+                    }
+                    self.ensure_body_ty(&elem_ty);
+                    let e_cty = c_type_name(&elem_ty, self.mod_ctx);
+                    let out_tmp = self.fresh_tmp();
+                    self.writeln(
+                        indent,
+                        &format!("{e_cty} {out_tmp} = ({cname})->data[(size_t){idx_tmp}];"),
+                    );
+                    return (out_tmp, (*elem_ty).clone());
+                }
                 let (tval, tty) = self.lower_expr(target, indent);
                 let (ival, _) = self.lower_expr(index, indent);
                 if let IrTy::Array(elem_ty, len) = tty {
@@ -2861,6 +3040,54 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 } else {
                     ("0u".to_owned(), IrTy::U64)
                 }
+            }
+        }
+    }
+
+    fn lower_lvalue_ptr(&mut self, target: &Expr, indent: usize) -> (String, IrTy) {
+        match target {
+            Expr::Ident(name, _) => {
+                if let Some((cname, cty)) = self.lookup_var(name) {
+                    if let IrTy::Ref { inner, .. } = cty {
+                        return (cname, *inner);
+                    }
+                    return (format!("&{cname}"), cty);
+                }
+                ("NULL".to_owned(), IrTy::U64)
+            }
+            Expr::Field {
+                target: base, name, ..
+            } => {
+                let (bptr, bty) = self.lower_lvalue_ptr(base, indent);
+                let fty = self.resolve_field_ty(&bty, name);
+                (format!("(&({bptr})->{name})"), fty)
+            }
+            Expr::Index {
+                target: base,
+                index,
+                ..
+            } => {
+                let (bptr, bty) = self.lower_lvalue_ptr(base, indent);
+                let (ival, _) = self.lower_expr(index, indent);
+                if let IrTy::Array(elem_ty, len) = bty {
+                    let idx_tmp = self.fresh_tmp();
+                    self.writeln(indent, &format!("uint64_t {idx_tmp} = (uint64_t)({ival});"));
+                    self.writeln(
+                        indent,
+                        &format!("if ({idx_tmp} >= {len}u) {{ sn_trap(); }}"),
+                    );
+                    (format!("(&({bptr})->data[(size_t){idx_tmp}])"), *elem_ty)
+                } else {
+                    (bptr, IrTy::U64)
+                }
+            }
+            other => {
+                let (val, ty) = self.lower_expr(other, indent);
+                self.ensure_body_ty(&ty);
+                let cty = c_type_name(&ty, self.mod_ctx);
+                let tmp = self.fresh_tmp();
+                self.writeln(indent, &format!("{cty} {tmp} = {val};"));
+                (format!("&{tmp}"), ty)
             }
         }
     }

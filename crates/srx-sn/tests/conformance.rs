@@ -4342,3 +4342,263 @@ pub fn f(x: Pair<Secret<U64>, U32>) -> U64 ! {} { 0 }
 
     Ok(())
 }
+
+#[test]
+fn v02_borrows_handles_and_memory_rules_under_ubsan() -> Result<(), String> {
+    let src = "\
+extern fn ext_tick(v: U64) -> U64 ! {Timer}
+
+pub struct Point {
+    x: U64,
+    y: U64,
+}
+
+pub struct Node {
+    val: U64,
+    gen: U32,
+}
+
+fn read_sum(p: &Point) -> U64 ! {} {
+    p.x + p.y
+}
+
+fn shift_point(p: &mut Point, dx: U64, dy: U64) -> Unit ! {} {
+    p.x += dx
+    p.y += dy
+}
+
+fn forward_shift(p: &mut Point, d: U64) -> U64 ! {} {
+    shift_point(p, d, d * 2)
+    read_sum(p)
+}
+
+fn add_to_scalar(dst: &mut U64, delta: U64) -> Unit ! {} {
+    dst += delta
+}
+
+fn bump_array(arr: &mut [U64; 4], idx: U64, delta: U64) -> Unit ! {} {
+    arr[idx] += delta
+}
+
+fn slab_lookup(nodes: &[Node; 2], h: Handle<Node>) -> Option<U64> ! {} {
+    if !h.is_valid() {
+        return None
+    }
+    let idx: U32 = h.index()
+    if idx >= 2 {
+        return None
+    }
+    let node = nodes[idx]
+    if node.gen == h.generation() {
+        Some(node.val)
+    } else {
+        None
+    }
+}
+
+pub fn run_borrows_and_handles(x: U64, y: U64) -> U64 ! {Timer} {
+    let pt = Point { x: x, y: y }
+    let s1 = forward_shift(&mut pt, 3)
+    let acc: U64 = 10
+    add_to_scalar(&mut acc, 5)
+    let nums: [U64; 4] = [1, 2, 3, 4]
+    bump_array(&mut nums, 2, 7)
+
+    let h_ok: Handle<Node> = Handle::<Node>::new(1, 7)
+    let h_stale: Handle<Node> = handle_new(1, 6)
+    let t = ext_tick(s1 + acc + nums[2])
+    let pool: [Node; 2] = [Node { val: 11, gen: 1 }, Node { val: 42, gen: 7 }]
+    let found = match slab_lookup(&pool, h_ok) {
+        Some(v) => v,
+        None => 0,
+    }
+    let stale = match slab_lookup(&pool, h_stale) {
+        Some(v) => v,
+        None => 99,
+    }
+    t + found + stale + pt.x + pt.y
+}
+";
+    let ast = parse_module("mem_model.sn", src).map_err(|e| format!("parse: {e:?}"))?;
+    let formatted = format_module(&ast);
+    let ast2 = parse_module("mem_model.sn", &formatted).map_err(|e| format!("reparse: {e:?}"))?;
+    assert_eq!(
+        formatted,
+        format_module(&ast2),
+        "borrow/handle formatter not idempotent:\n{formatted}"
+    );
+    let module = check_source("mem_model.sn", &formatted).map_err(|e| format!("check: {e:?}"))?;
+    let run_fn = module
+        .functions
+        .iter()
+        .find(|f| f.name == "run_borrows_and_handles")
+        .ok_or("missing run_borrows_and_handles")?;
+    assert!(
+        run_fn
+            .frame_layout
+            .live_slots
+            .iter()
+            .all(|s| s.ty.is_pointer_free()),
+        "yielding frame contained raw pointer: {:?}",
+        run_fn.frame_layout.live_slots
+    );
+    assert!(
+        run_fn
+            .frame_layout
+            .live_slots
+            .iter()
+            .any(|s| matches!(s.ty, srx_sn::ir::IrTy::Handle(_)) && s.size == 8)
+    );
+
+    let driver_c = r#"
+#include "mem_model.h"
+#include <stdint.h>
+#include <stdio.h>
+
+uint64_t ext_tick(uint64_t v) {
+    return v + 100ull;
+}
+
+int main(void) {
+    /*
+      x=4, y=5
+      forward_shift(&mut pt, 3): pt=(7, 11), s1=18
+      acc=15, nums[2]=10
+      t = ext_tick(18 + 15 + 10) = 143
+      found = 42, stale = 99
+      total = 143 + 42 + 99 + 7 + 11 = 302
+    */
+    uint64_t got = sn_run_borrows_and_handles(4ull, 5ull);
+    if (got != 302ull) {
+        fprintf(stderr, "mem_model mismatch: got=%llu exp=302\n", (unsigned long long)got);
+        return 1;
+    }
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("mem_model", &formatted, driver_c)?;
+    assert!(
+        run.status.success(),
+        "mem_model failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // SN-MEM-01: non-storable borrows, no escape, no mutation through &T, no mutable aliasing.
+    let mem01_cases = [
+        ("struct_field", "pub struct Bad { r: &U64 }\n"),
+        ("enum_variant", "pub enum Bad { V(&mut U64) }\n"),
+        ("return_ref", "pub fn bad(x: &U64) -> &U64 ! {} { x }\n"),
+        (
+            "return_opt_ref",
+            "pub fn bad(x: &U64) -> Option<&U64> ! {} { Some(x) }\n",
+        ),
+        (
+            "let_borrow",
+            "pub fn bad() -> U64 ! {} {\n    let x = 1\n    let r = &x\n    0\n}\n",
+        ),
+        (
+            "let_copy_ref",
+            "fn bad(x: &U64) -> U64 ! {} {\n    let r = x\n    0\n}\n",
+        ),
+        (
+            "mutate_shared",
+            "fn bad(x: &U64) -> Unit ! {} {\n    x = 2\n}\n",
+        ),
+        (
+            "alias_mut_shared",
+            "fn f(a: &mut U64, b: &U64) -> Unit ! {} {}\npub fn bad() -> Unit ! {} {\n    let x = 1\n    f(&mut x, &x)\n}\n",
+        ),
+        (
+            "alias_mut_mut",
+            "fn f(a: &mut U64, b: &mut U64) -> Unit ! {} {}\npub fn bad() -> Unit ! {} {\n    let x = 1\n    f(&mut x, &mut x)\n}\n",
+        ),
+    ];
+    for (label, bad_src) in mem01_cases {
+        let errs = check_source(label, bad_src)
+            .err()
+            .ok_or_else(|| format!("expected SN_MEM_01 for {label}"))?;
+        assert!(
+            errs.iter().any(|d| d.code == "SN_MEM_01"),
+            "missing SN_MEM_01 for {label}: {errs:?}"
+        );
+    }
+
+    // SN-MEM-02: borrows cannot cross yielding function boundaries (G12).
+    let yield_param =
+        "extern fn tick() -> U64 ! {Timer}\npub fn bad(x: &mut U64) -> U64 ! {Timer} { tick() }\n";
+    let errs = check_source("yield_param.sn", yield_param)
+        .err()
+        .ok_or("expected SN_MEM_02 for yielding fn with &mut param")?;
+    assert!(errs.iter().any(|d| d.code == "SN_MEM_02"), "{errs:?}");
+
+    let yield_arg = "extern fn ext_mut(p: &mut U64) -> U64 ! {Io}\npub fn bad() -> U64 ! {Io} {\n    let x = 1\n    ext_mut(&mut x)\n}\n";
+    let errs = check_source("yield_arg.sn", yield_arg)
+        .err()
+        .ok_or("expected SN_MEM_02 for borrow passed to yielding call")?;
+    assert!(errs.iter().any(|d| d.code == "SN_MEM_02"), "{errs:?}");
+
+    // SN-MEM-03: ! {Alloc} allowed on HostOsSlab, rejected on McuStaticVault (RP2350, G5).
+    let alloc_src = "extern fn heap_alloc(n: U64) -> U64 ! {Alloc}\npub fn f() -> U64 ! {Alloc} { heap_alloc(16) }\n";
+    assert!(
+        srx_sn::check_source_with_profile(
+            "alloc.sn",
+            alloc_src,
+            srx_sn::ir::TargetProfile::HostOsSlab
+        )
+        .is_ok()
+    );
+    let mcu_errs = srx_sn::check_source_with_profile(
+        "alloc.sn",
+        alloc_src,
+        srx_sn::ir::TargetProfile::McuStaticVault,
+    )
+    .err()
+    .ok_or("expected SN_MEM_03 on McuStaticVault")?;
+    assert!(
+        mcu_errs.iter().any(|d| d.code == "SN_MEM_03"),
+        "{mcu_errs:?}"
+    );
+
+    // SN-MEM-03 via CLI `--profile mcu`.
+    let dir = temp_dir("mem03-cli");
+    let alloc_path = dir.join("alloc.sn");
+    fs::write(&alloc_path, alloc_src).map_err(|e| e.to_string())?;
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cli_host = Command::new(bin)
+        .args(["check", "--profile", "host"])
+        .arg(&alloc_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(cli_host.status.success(), "expected host profile check ok");
+    let cli_mcu = Command::new(bin)
+        .args(["check", "--profile", "mcu"])
+        .arg(&alloc_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!cli_mcu.status.success(), "expected mcu profile rejection");
+    assert!(
+        String::from_utf8_lossy(&cli_mcu.stderr).contains("SN_MEM_03"),
+        "expected SN_MEM_03 in stderr: {}",
+        String::from_utf8_lossy(&cli_mcu.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    // SN-MEM-04: Secret<T> forbidden inside Handle<T>, SlabPool<T>, and FrameArena<T>.
+    for bad_ty in [
+        "Handle<Secret<U64>>",
+        "SlabPool<Secret<U64>>",
+        "FrameArena<Secret<U64>>",
+    ] {
+        let bad_src = format!("pub fn bad(x: {bad_ty}) -> U64 ! {{}} {{ 0 }}\n");
+        let errs = check_source("bad_mem04.sn", &bad_src)
+            .err()
+            .ok_or_else(|| format!("expected SN_MEM_04 for {bad_ty}"))?;
+        assert!(
+            errs.iter().any(|d| d.code == "SN_MEM_04"),
+            "missing SN_MEM_04 for {bad_ty}: {errs:?}"
+        );
+    }
+
+    Ok(())
+}

@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Normative (`v0.2.0` Full Enforcement — see `SN-DEF-002`)
+* **Status:** Normative (`v0.2.0` Enforced — `t-v02-borrows-handles`)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Specs Index](./README.md) | [SN-P08 Regions](../principles/regions.md) | [ADR-0002](../adr/0002-memory-model.md)
 
