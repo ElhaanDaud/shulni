@@ -55,8 +55,15 @@ fn compile_c11(
     let mut cmd = Command::new(cc);
     cmd.current_dir(dir);
     if is_msvc {
-        cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
-            .arg(format!("/I{}", abi_dir.display()));
+        cmd.args([
+            "/nologo",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/D_CRT_SECURE_NO_WARNINGS",
+        ])
+        .arg(format!("/I{}", abi_dir.display()));
         for s in sources {
             cmd.arg(s);
         }
