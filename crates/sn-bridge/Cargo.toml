@@ -1,0 +1,18 @@
+[package]
+name = "sn-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Coarse-grained FoundationBridge codegen, ModuleSeam ABI checks, and host dispatch seams for Shulni."
+
+[dependencies]
+sn-base = { path = "../sn-base" }
+
+[dev-dependencies]
+srx-sn = { path = "../srx-sn" }
+
+[lints]
+workspace = true

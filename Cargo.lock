@@ -7,6 +7,14 @@ name = "sn-base"
 version = "0.0.1"
 
 [[package]]
+name = "sn-bridge"
+version = "0.0.1"
+dependencies = [
+ "sn-base",
+ "srx-sn",
+]
+
+[[package]]
 name = "sn-lsp"
 version = "0.0.1"
 dependencies = [

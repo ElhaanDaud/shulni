@@ -1,0 +1,841 @@
+//! Normative `FoundationBridge` seam registry, C11 layout calculator, and granularity linter
+//! (`specs/abi.md` §1–3, `features/interop.md` §3).
+
+pub use sn_base::SRX_ABI_VERSION;
+
+/// Prohibited fine-grained or unsafe operation name fragments across `FoundationBridge`.
+pub const PROHIBITED_OP_PATTERNS: &[&str] = &[
+    "char_at",
+    "byte_at",
+    "on_token",
+    "next_token",
+    "raw_ptr",
+    "copy_secret",
+];
+
+/// Audited Rust `Foundation` crate groups exposed via coarse handle-batched seams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BridgeCrate {
+    Ropey,
+    TreeSitter,
+    CedarPolicy,
+    StorageDoc,
+    TransportStream,
+}
+
+impl BridgeCrate {
+    /// Returns all five canonical `FoundationBridge` crate groups.
+    pub const ALL: [Self; 5] = [
+        Self::Ropey,
+        Self::TreeSitter,
+        Self::CedarPolicy,
+        Self::StorageDoc,
+        Self::TransportStream,
+    ];
+
+    /// Returns the short canonical slug (`ropey`, `tree_sitter`, etc.).
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Ropey => "ropey",
+            Self::TreeSitter => "tree_sitter",
+            Self::CedarPolicy => "cedar_policy",
+            Self::StorageDoc => "storage_doc",
+            Self::TransportStream => "transport_stream",
+        }
+    }
+
+    /// Returns the rollback environment switch key (`SRX_BACKEND_<CRATE>`, `specs/abi.md` §3).
+    pub const fn env_key(self) -> &'static str {
+        match self {
+            Self::Ropey => "SRX_BACKEND_ROPEY",
+            Self::TreeSitter => "SRX_BACKEND_TREE_SITTER",
+            Self::CedarPolicy => "SRX_BACKEND_CEDAR_POLICY",
+            Self::StorageDoc => "SRX_BACKEND_STORAGE_DOC",
+            Self::TransportStream => "SRX_BACKEND_TRANSPORT_STREAM",
+        }
+    }
+
+    /// Returns the human-readable upstream crate label.
+    pub const fn crate_label(self) -> &'static str {
+        match self {
+            Self::Ropey => "ropey",
+            Self::TreeSitter => "tree-sitter",
+            Self::CedarPolicy => "cedar-policy",
+            Self::StorageDoc => "rusqlite / loro",
+            Self::TransportStream => "rustls / iroh",
+        }
+    }
+}
+
+/// Fixed-width POD field type permitted inside `ModuleSeam` C11 structs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PodTy {
+    U8,
+    U16,
+    U32,
+    U64,
+    I32,
+    I64,
+    Bool,
+    HandleU64,
+    ArenaSlice,
+}
+
+impl PodTy {
+    /// Returns the exact ISO C11 byte size.
+    pub const fn size(self) -> usize {
+        match self {
+            Self::U8 | Self::Bool => 1,
+            Self::U16 => 2,
+            Self::U32 | Self::I32 => 4,
+            Self::U64 | Self::I64 | Self::HandleU64 => 8,
+            Self::ArenaSlice => 16,
+        }
+    }
+
+    /// Returns the exact ISO C11 alignment.
+    pub const fn align(self) -> usize {
+        match self {
+            Self::U8 | Self::Bool => 1,
+            Self::U16 => 2,
+            Self::U32 | Self::I32 | Self::ArenaSlice => 4,
+            Self::U64 | Self::I64 | Self::HandleU64 => 8,
+        }
+    }
+
+    /// Returns the `<stdint.h>` C11 type spelling.
+    pub const fn c_type(self) -> &'static str {
+        match self {
+            Self::U8 | Self::Bool => "uint8_t",
+            Self::U16 => "uint16_t",
+            Self::U32 => "uint32_t",
+            Self::U64 | Self::HandleU64 => "uint64_t",
+            Self::I32 => "int32_t",
+            Self::I64 => "int64_t",
+            Self::ArenaSlice => "srx_slice_t",
+        }
+    }
+
+    /// Returns the Shulni (`.sn`) type spelling.
+    pub const fn sn_type(self) -> &'static str {
+        match self {
+            Self::U8 => "U8",
+            Self::U16 => "U16",
+            Self::U32 => "U32",
+            Self::U64 | Self::HandleU64 => "U64",
+            Self::I32 => "I32",
+            Self::I64 => "I64",
+            Self::Bool => "Bool",
+            Self::ArenaSlice => "Bytes",
+        }
+    }
+
+    /// Returns the Rust `#[repr(C)]` type spelling.
+    pub const fn rust_type(self) -> &'static str {
+        match self {
+            Self::U8 | Self::Bool => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 | Self::HandleU64 => "u64",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::ArenaSlice => "sn_base::ArenaSlice",
+        }
+    }
+}
+
+/// One field inside a `#[repr(C)]` `FoundationBridge` POD struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PodField {
+    pub name: &'static str,
+    pub ty: PodTy,
+}
+
+/// Computed deterministic ISO C11 layout for a [`PodStructSpec`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StructLayout {
+    pub size: usize,
+    pub align: usize,
+    pub offsets: Vec<(&'static str, usize)>,
+}
+
+/// Specification of one `ModuleSeam` POD struct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PodStructSpec {
+    pub name: &'static str,
+    pub fields: Vec<PodField>,
+}
+
+impl PodStructSpec {
+    /// Computes exact ISO C11 struct `(size, align, field_offsets)`.
+    pub fn layout(&self) -> StructLayout {
+        let mut offset = 0usize;
+        let mut max_align = 1usize;
+        let mut offsets = Vec::with_capacity(self.fields.len());
+        for f in &self.fields {
+            let al = f.ty.align();
+            let sz = f.ty.size();
+            offset = align_up(offset, al);
+            offsets.push((f.name, offset));
+            offset = offset.saturating_add(sz);
+            max_align = max_align.max(al);
+        }
+        StructLayout {
+            size: align_up(offset, max_align),
+            align: max_align,
+            offsets,
+        }
+    }
+}
+
+const fn align_up(val: usize, align: usize) -> usize {
+    if align <= 1 {
+        return val;
+    }
+    let rem = val % align;
+    if rem == 0 { val } else { val + (align - rem) }
+}
+
+/// Parameter descriptor across `.sn`, C11, and Rust boundaries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeParam {
+    pub name: &'static str,
+    pub sn_ty: &'static str,
+    pub c_ty: &'static str,
+    pub rust_ty: &'static str,
+}
+
+/// Coarse-grained operation descriptor inside a [`BridgeSeamSpec`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeOpSpec {
+    pub name: &'static str,
+    pub params: Vec<BridgeParam>,
+    pub ret_sn: &'static str,
+    pub ret_c: &'static str,
+    pub ret_rust: &'static str,
+    pub effects: Vec<&'static str>,
+    pub is_batched: bool,
+}
+
+/// Complete specification of one `FoundationBridge` seam (`specs/abi.md` §2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeSeamSpec {
+    pub kind: BridgeCrate,
+    pub seam_name: &'static str,
+    pub handle_type: &'static str,
+    pub prohibited_note: &'static str,
+    pub structs: Vec<PodStructSpec>,
+    pub ops: Vec<BridgeOpSpec>,
+}
+
+/// Verifies `caller_abi` matches pinned [`SRX_ABI_VERSION`] (`1u32`).
+pub const fn verify_abi_version(caller_abi: u32) -> Result<(), &'static str> {
+    if caller_abi == SRX_ABI_VERSION {
+        Ok(())
+    } else {
+        Err("SRX_ABI_VERSION mismatch across FoundationBridge boundary")
+    }
+}
+
+/// Validates that `spec` obeys `specs/abi.md` granularity, pointer, and secret-opacity rules.
+pub fn validate_seam_spec(spec: &BridgeSeamSpec) -> Result<(), Vec<String>> {
+    let mut errs = Vec::new();
+    if spec.seam_name.is_empty() {
+        errs.push("Seam name cannot be empty.".to_owned());
+    }
+    if spec.structs.is_empty() {
+        errs.push(format!(
+            "Seam '{}' must declare at least one POD struct.",
+            spec.seam_name
+        ));
+    }
+    if spec.ops.is_empty() {
+        errs.push(format!(
+            "Seam '{}' must declare at least one operation.",
+            spec.seam_name
+        ));
+    }
+
+    for s in &spec.structs {
+        if s.fields.is_empty() {
+            errs.push(format!(
+                "Struct '{}' in seam '{}' cannot have zero fields.",
+                s.name, spec.seam_name
+            ));
+        }
+        if s.name.contains("Secret") {
+            errs.push(format!(
+                "Struct '{}' in seam '{}' cannot carry Secret<T> across normal arenas (SN-INV-01).",
+                s.name, spec.seam_name
+            ));
+        }
+        for f in &s.fields {
+            if f.name.contains("secret") && !f.name.contains("no_secret") {
+                errs.push(format!(
+                    "Field '{}.{}' in seam '{}' looks like plaintext secret data in a normal arena.",
+                    s.name, f.name, spec.seam_name
+                ));
+            }
+        }
+    }
+
+    for op in &spec.ops {
+        if !op.is_batched {
+            errs.push(format!(
+                "Operation '{}' in seam '{}' violates coarse-grained batching contract.",
+                op.name, spec.seam_name
+            ));
+        }
+        for pat in PROHIBITED_OP_PATTERNS {
+            if op.name.contains(pat) {
+                errs.push(format!(
+                    "Operation '{}' in seam '{}' matches prohibited pattern '{pat}'.",
+                    op.name, spec.seam_name
+                ));
+            }
+        }
+        for p in &op.params {
+            for ty_str in [p.sn_ty, p.c_ty, p.rust_ty] {
+                if ty_str.contains("*mut") || ty_str.contains("*const") || ty_str.contains('*') {
+                    errs.push(format!(
+                        "Parameter '{}.{}' uses prohibited raw pointer type '{ty_str}'.",
+                        op.name, p.name
+                    ));
+                }
+                if ty_str.contains("Secret<") {
+                    errs.push(format!(
+                        "Parameter '{}.{}' passes Secret<T> across normal FoundationBridge seam.",
+                        op.name, p.name
+                    ));
+                }
+                if ty_str.contains('&') {
+                    errs.push(format!(
+                        "Parameter '{}.{}' passes unguarded borrow '{ty_str}' across C-ABI.",
+                        op.name, p.name
+                    ));
+                }
+            }
+        }
+        for ret_str in [op.ret_sn, op.ret_c, op.ret_rust] {
+            if ret_str.contains('*') || ret_str.contains('&') || ret_str.contains("Secret<") {
+                errs.push(format!(
+                    "Return type '{ret_str}' of '{}' violates FoundationBridge ABI safety.",
+                    op.name
+                ));
+            }
+        }
+    }
+
+    if errs.is_empty() { Ok(()) } else { Err(errs) }
+}
+
+/// Returns all five canonical `FoundationBridge` seams from `specs/abi.md` §2.
+pub fn canonical_seams() -> Vec<BridgeSeamSpec> {
+    vec![
+        BridgeSeamSpec {
+            kind: BridgeCrate::Ropey,
+            seam_name: "ropey_buffer",
+            handle_type: "BufferHandle",
+            prohibited_note: "Per-character char_at(i) FFI calls are forbidden.",
+            structs: vec![
+                PodStructSpec {
+                    name: "BufferEditOp",
+                    fields: vec![
+                        PodField {
+                            name: "start_byte",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "end_byte",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "text_offset",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "text_len",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+                PodStructSpec {
+                    name: "ViewportSlice",
+                    fields: vec![
+                        PodField {
+                            name: "first_line",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "line_count",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "byte_offset",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "byte_len",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+            ],
+            ops: vec![
+                BridgeOpSpec {
+                    name: "ropey_open_buffer",
+                    params: vec![BridgeParam {
+                        name: "abi_version",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    }],
+                    ret_sn: "U64",
+                    ret_c: "uint64_t",
+                    ret_rust: "u64",
+                    effects: vec!["Alloc"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "ropey_apply_edit_batch",
+                    params: vec![
+                        BridgeParam {
+                            name: "handle",
+                            sn_ty: "U64",
+                            c_ty: "uint64_t",
+                            rust_ty: "u64",
+                        },
+                        BridgeParam {
+                            name: "op",
+                            sn_ty: "BufferEditOp",
+                            c_ty: "srx_bridge_BufferEditOp_t",
+                            rust_ty: "BufferEditOp",
+                        },
+                        BridgeParam {
+                            name: "batch_count",
+                            sn_ty: "U32",
+                            c_ty: "uint32_t",
+                            rust_ty: "u32",
+                        },
+                    ],
+                    ret_sn: "ViewportSlice",
+                    ret_c: "srx_bridge_ViewportSlice_t",
+                    ret_rust: "ViewportSlice",
+                    effects: vec!["Alloc"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "ropey_viewport_slice",
+                    params: vec![
+                        BridgeParam {
+                            name: "handle",
+                            sn_ty: "U64",
+                            c_ty: "uint64_t",
+                            rust_ty: "u64",
+                        },
+                        BridgeParam {
+                            name: "first_line",
+                            sn_ty: "U32",
+                            c_ty: "uint32_t",
+                            rust_ty: "u32",
+                        },
+                        BridgeParam {
+                            name: "line_count",
+                            sn_ty: "U32",
+                            c_ty: "uint32_t",
+                            rust_ty: "u32",
+                        },
+                    ],
+                    ret_sn: "ViewportSlice",
+                    ret_c: "srx_bridge_ViewportSlice_t",
+                    ret_rust: "ViewportSlice",
+                    effects: vec![],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "ropey_close_buffer",
+                    params: vec![BridgeParam {
+                        name: "handle",
+                        sn_ty: "U64",
+                        c_ty: "uint64_t",
+                        rust_ty: "u64",
+                    }],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec![],
+                    is_batched: true,
+                },
+            ],
+        },
+        BridgeSeamSpec {
+            kind: BridgeCrate::TreeSitter,
+            seam_name: "treesitter_parse",
+            handle_type: "ParseHandle",
+            prohibited_note: "Per-token callbacks across C-ABI are forbidden.",
+            structs: vec![
+                PodStructSpec {
+                    name: "SyntaxSpan",
+                    fields: vec![
+                        PodField {
+                            name: "start_byte",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "end_byte",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "kind_id",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "flags",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+                PodStructSpec {
+                    name: "ParseDelta",
+                    fields: vec![
+                        PodField {
+                            name: "edit_start",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "old_end",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "new_end",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "reserved",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+            ],
+            ops: vec![
+                BridgeOpSpec {
+                    name: "ts_open_parser",
+                    params: vec![BridgeParam {
+                        name: "abi_version",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    }],
+                    ret_sn: "U64",
+                    ret_c: "uint64_t",
+                    ret_rust: "u64",
+                    effects: vec!["Alloc"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "ts_parse_delta_batch",
+                    params: vec![
+                        BridgeParam {
+                            name: "handle",
+                            sn_ty: "U64",
+                            c_ty: "uint64_t",
+                            rust_ty: "u64",
+                        },
+                        BridgeParam {
+                            name: "delta",
+                            sn_ty: "ParseDelta",
+                            c_ty: "srx_bridge_ParseDelta_t",
+                            rust_ty: "ParseDelta",
+                        },
+                        BridgeParam {
+                            name: "delta_count",
+                            sn_ty: "U32",
+                            c_ty: "uint32_t",
+                            rust_ty: "u32",
+                        },
+                    ],
+                    ret_sn: "SyntaxSpan",
+                    ret_c: "srx_bridge_SyntaxSpan_t",
+                    ret_rust: "SyntaxSpan",
+                    effects: vec!["Alloc"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "ts_close_parser",
+                    params: vec![BridgeParam {
+                        name: "handle",
+                        sn_ty: "U64",
+                        c_ty: "uint64_t",
+                        rust_ty: "u64",
+                    }],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec![],
+                    is_batched: true,
+                },
+            ],
+        },
+        BridgeSeamSpec {
+            kind: BridgeCrate::CedarPolicy,
+            seam_name: "cedar_policy",
+            handle_type: "PolicyBatch",
+            prohibited_note: "Unbatched evaluation loops in the UI render path are forbidden.",
+            structs: vec![
+                PodStructSpec {
+                    name: "PolicyRequest",
+                    fields: vec![
+                        PodField {
+                            name: "principal_id",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "action_id",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "resource_id",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "context_hash",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+                PodStructSpec {
+                    name: "PolicyBatchResult",
+                    fields: vec![
+                        PodField {
+                            name: "evaluated",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "allow_mask_lo",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "allow_mask_hi",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "status",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+            ],
+            ops: vec![BridgeOpSpec {
+                name: "cedar_eval_batch",
+                params: vec![
+                    BridgeParam {
+                        name: "abi_version",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                    BridgeParam {
+                        name: "req",
+                        sn_ty: "PolicyRequest",
+                        c_ty: "srx_bridge_PolicyRequest_t",
+                        rust_ty: "PolicyRequest",
+                    },
+                    BridgeParam {
+                        name: "batch_count",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    },
+                ],
+                ret_sn: "PolicyBatchResult",
+                ret_c: "srx_bridge_PolicyBatchResult_t",
+                ret_rust: "PolicyBatchResult",
+                effects: vec![],
+                is_batched: true,
+            }],
+        },
+        BridgeSeamSpec {
+            kind: BridgeCrate::StorageDoc,
+            seam_name: "storage_doc",
+            handle_type: "DbHandle / DocHandle",
+            prohibited_note: "Unchecked raw pointer borrows across DB or CRDT seams are forbidden.",
+            structs: vec![
+                PodStructSpec {
+                    name: "TxBatchHeader",
+                    fields: vec![
+                        PodField {
+                            name: "tx_id",
+                            ty: PodTy::U64,
+                        },
+                        PodField {
+                            name: "op_count",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "schema_version",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+                PodStructSpec {
+                    name: "TxCommitResult",
+                    fields: vec![
+                        PodField {
+                            name: "revision",
+                            ty: PodTy::U64,
+                        },
+                        PodField {
+                            name: "applied_ops",
+                            ty: PodTy::U32,
+                        },
+                        PodField {
+                            name: "status",
+                            ty: PodTy::U32,
+                        },
+                    ],
+                },
+            ],
+            ops: vec![
+                BridgeOpSpec {
+                    name: "storage_open_handle",
+                    params: vec![BridgeParam {
+                        name: "abi_version",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    }],
+                    ret_sn: "U64",
+                    ret_c: "uint64_t",
+                    ret_rust: "u64",
+                    effects: vec!["BlockFfi", "Io"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "storage_commit_tx_batch",
+                    params: vec![
+                        BridgeParam {
+                            name: "handle",
+                            sn_ty: "U64",
+                            c_ty: "uint64_t",
+                            rust_ty: "u64",
+                        },
+                        BridgeParam {
+                            name: "hdr",
+                            sn_ty: "TxBatchHeader",
+                            c_ty: "srx_bridge_TxBatchHeader_t",
+                            rust_ty: "TxBatchHeader",
+                        },
+                    ],
+                    ret_sn: "TxCommitResult",
+                    ret_c: "srx_bridge_TxCommitResult_t",
+                    ret_rust: "TxCommitResult",
+                    effects: vec!["BlockFfi", "Io"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "storage_close_handle",
+                    params: vec![BridgeParam {
+                        name: "handle",
+                        sn_ty: "U64",
+                        c_ty: "uint64_t",
+                        rust_ty: "u64",
+                    }],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec!["BlockFfi"],
+                    is_batched: true,
+                },
+            ],
+        },
+        BridgeSeamSpec {
+            kind: BridgeCrate::TransportStream,
+            seam_name: "transport_stream",
+            handle_type: "StreamFrame",
+            prohibited_note: "Copying secret bytes into normal .sn arenas is forbidden.",
+            structs: vec![PodStructSpec {
+                name: "StreamFrameMeta",
+                fields: vec![
+                    PodField {
+                        name: "lease_raw",
+                        ty: PodTy::HandleU64,
+                    },
+                    PodField {
+                        name: "stream_id",
+                        ty: PodTy::U32,
+                    },
+                    PodField {
+                        name: "payload_len",
+                        ty: PodTy::U32,
+                    },
+                    PodField {
+                        name: "flags",
+                        ty: PodTy::U32,
+                    },
+                    PodField {
+                        name: "epoch",
+                        ty: PodTy::U32,
+                    },
+                ],
+            }],
+            ops: vec![
+                BridgeOpSpec {
+                    name: "transport_open_stream",
+                    params: vec![BridgeParam {
+                        name: "abi_version",
+                        sn_ty: "U32",
+                        c_ty: "uint32_t",
+                        rust_ty: "u32",
+                    }],
+                    ret_sn: "U64",
+                    ret_c: "uint64_t",
+                    ret_rust: "u64",
+                    effects: vec!["Io"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "transport_submit_frame",
+                    params: vec![BridgeParam {
+                        name: "meta",
+                        sn_ty: "StreamFrameMeta",
+                        c_ty: "srx_bridge_StreamFrameMeta_t",
+                        rust_ty: "StreamFrameMeta",
+                    }],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec!["Io"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "transport_begin_drain",
+                    params: vec![BridgeParam {
+                        name: "lease_raw",
+                        sn_ty: "U64",
+                        c_ty: "uint64_t",
+                        rust_ty: "u64",
+                    }],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec!["Io"],
+                    is_batched: true,
+                },
+                BridgeOpSpec {
+                    name: "transport_complete_drain",
+                    params: vec![BridgeParam {
+                        name: "lease_raw",
+                        sn_ty: "U64",
+                        c_ty: "uint64_t",
+                        rust_ty: "u64",
+                    }],
+                    ret_sn: "U32",
+                    ret_c: "uint32_t",
+                    ret_rust: "u32",
+                    effects: vec!["Io"],
+                    is_batched: true,
+                },
+            ],
+        },
+    ]
+}

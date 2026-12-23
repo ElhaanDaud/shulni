@@ -32,3 +32,4 @@ External Rust `Foundation` crates stay behind handle-batched seams to prevent pe
 ## 3. Rollback Contract
 
 * Track B consumers keep `SRX_BACKEND_<CRATE>=rust|sn` and `SRX_GUI_BACKEND=gpui|srx-sbc` switches for `<= 1` restart rollback with zero data loss.
+* `crates/sn-bridge/` implements the zero-dependency schema registry, granularity linter, 3-target zero-`cbindgen` emitter (`.sn`, strict ISO C11 `abi/<seam>.h`, and Rust `catch_unwind` host stubs), `SlabPool`-backed host dispatch runtime, `SRX_BACKEND_<CRATE>` router, and `N-1` additive schema envelope decoder (`SN-FF-029`).

@@ -7,7 +7,7 @@ path = [
   "SECURITY.md", "SUPPORT.md", "CONDUCT.md", "CHANGELOG.md", "DEFERRED.md",
   "LICENSE", "NOTICE", "DCO", "TRADEMARKS.md",
   ".github/CODEOWNERS", ".github/workflows/*.yml", ".githooks/*", ".srx/*",
-  "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-sys/**", "crates/sn-xtask/**",
+  "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-bridge/**", "crates/sn-sys/**", "crates/sn-xtask/**",
   "crates/sn-arcade/**", "crates/sn-arcade-sys/**", "crates/sn-site/**", "fuzz/**", "stdlib/**",
   "adr/*.md", "brand/**", "design/*.md", "dossiers/**", "features/*.md", "learn/*.md",
   "plan/**", "principles/*.md", "research/**", "scripts/**", "specs/*.md", "CHANGELOG.d/*.md"
