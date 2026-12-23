@@ -100,6 +100,7 @@ pattern       := "_" | BOOL | INT | path_ident ("(" IDENT ")")?
 * **Primitive types:** `Unit`, `Bool`, `U8`, `U16`, `U32`, `U64`, `I8`, `I16`, `I32`, `I64`, `F32`, `F64`, `Str`, `Bytes`.
 * **Effect identifiers:** `Io`, `Timer`, `Task`, `Alloc`, `BlockFfi`, `PqcKem`, `PqcSign`, `Entropy`.
 * **Keywords forbidden in Wave 0:** `async`, `await`, `unsafe`, `macro`, `dyn`, `yield`, `goto`, `setjmp`.
+* **Tree depth limit:** The parser rejects a tree deeper than `MAX_TREE_DEPTH = 512` levels with `SYN_NEST_DEPTH` (exit code `1`). Each expression node, statement, type node, and pair of parentheses adds one level; function-body statements, contracts, constants, and all item-level types (signature, struct field, enum payload, impl target, interface, and constant types) start at level 1. For example, the statement `1 + 1 + 1` has depth 4. Each `else if` adds 2 levels (a statement and an `if` expression), so an else-if ladder in a function body accepts at most 255 `if` keywords (1 `if` and 254 `else if`).
 * **Canonical formatter rules:**
   * Indent blocks with 4 ASCII spaces. Use LF line endings and one trailing newline.
   * Sort effect identifiers alphabetically inside `! { ... }`.

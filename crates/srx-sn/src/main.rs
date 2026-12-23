@@ -1682,7 +1682,13 @@ fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
-const MAIN_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// Worker thread stack. `frontend::MAX_TREE_DEPTH` (512) times the measured
+/// debug cost per tree level (about 40 KiB in `c11::FnLowerCtx`) needs about
+/// 20 MiB; 64 MiB keeps more than 3x headroom. The OS commits thread stack
+/// pages on first use, so the unused part costs only address space. If the OS
+/// cannot spawn this thread, `main` calls `run` on the default main thread.
+/// That stack is too small for the 512-level budget in a debug build.
+const MAIN_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let outcome = match std::thread::Builder::new()
