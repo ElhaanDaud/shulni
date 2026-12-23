@@ -4,6 +4,7 @@
 //! WebAssembly (no `WasmGC`), deterministic trap parity with `Backend Tier 1` ISO C11 (`G10`).
 
 use crate::c11::ContractMode;
+use crate::fault::SnFaultKind;
 use crate::frontend::{AssignOp, BinOp, Diagnostic, Effect, Expr, FixKind, Span, Stmt, UnOp};
 use crate::ir::{ContractIr, ContractKind, EnumIr, ExternIr, FnIr, IrTy, ModuleIr, StructIr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1380,12 +1381,54 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
-    fn emit_requires_checks(&mut self, contracts: &[ContractIr]) {
-        if self.mod_ctx.contract_mode != ContractMode::Trap {
+    fn emit_return_bypass_ensures(&mut self, val_ty: &IrTy) {
+        let _ = SnFaultKind::RequiresFailed;
+        if !matches!(self.ret_ty, IrTy::Unit) {
+            self.emit_coerce(val_ty, &self.ret_ty.clone());
+        }
+        if let Some(sret) = self.sret_local {
+            let src_tmp = self.alloc_local(ValType::I32);
+            self.emit_local_set(src_tmp);
+            let (sz, _) = self.mod_ctx.layout_of(&self.ret_ty);
+            self.emit_memcpy(sret, src_tmp, sz);
+            self.emit_epilogue_restore_sp();
+            self.code.push(0x0F); // return
             return;
         }
+        if matches!(self.ret_ty, IrTy::Unit) {
+            if !matches!(val_ty, IrTy::Unit) {
+                self.code.push(0x1A); // drop
+            }
+            self.emit_epilogue_restore_sp();
+            self.code.push(0x0F); // return
+        } else {
+            if self.sp_local.is_some() {
+                let vt = self.mod_ctx.val_type(&self.ret_ty).unwrap_or(ValType::I64);
+                let tmp = self.alloc_local(vt);
+                self.emit_local_set(tmp);
+                self.emit_epilogue_restore_sp();
+                self.emit_local_get(tmp);
+            }
+            self.code.push(0x0F); // return
+        }
+    }
+
+    fn emit_requires_checks(&mut self, contracts: &[ContractIr]) {
         for c in contracts {
-            if matches!(c.kind, ContractKind::Requires) {
+            if !matches!(c.kind, ContractKind::Requires) {
+                continue;
+            }
+            if let Some(ref fb) = c.fallback {
+                let ty = self.lower_expr(&c.expr);
+                self.emit_coerce(&ty, &IrTy::Bool);
+                self.code.push(0x45); // i32.eqz
+                self.code.push(0x04); // if void
+                self.code.push(0x40);
+                let expected = self.ret_ty.clone();
+                let fb_ty = self.lower_expr_expected(fb, Some(&expected));
+                self.emit_return_bypass_ensures(&fb_ty);
+                self.code.push(0x0B); // end
+            } else if self.mod_ctx.contract_mode == ContractMode::Trap {
                 let ty = self.lower_expr(&c.expr);
                 self.emit_coerce(&ty, &IrTy::Bool);
                 self.code.push(0x45); // i32.eqz

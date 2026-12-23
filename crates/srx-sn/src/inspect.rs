@@ -53,6 +53,9 @@ pub struct FileBudget {
     pub total_frame_bytes: usize,
     pub max_fn_frame_bytes: usize,
     pub max_fn_name: String,
+    pub no_trap_fns: usize,
+    pub requires_guard_fns: usize,
+    pub trap_sites_checked: usize,
 }
 
 /// Aggregated footprint and token budget across one or more `.sn` modules.
@@ -66,6 +69,9 @@ pub struct CorpusBudget {
     pub total_frame_bytes: usize,
     pub max_fn_frame_bytes: usize,
     pub max_fn_name: String,
+    pub no_trap_fns: usize,
+    pub requires_guard_fns: usize,
+    pub trap_sites_checked: usize,
     pub rp2350_sram_limit_bytes: usize,
     pub within_rp2350_sram: bool,
     pub advisory: bool,
@@ -139,8 +145,11 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"{}\",\"structs\":[",
-        json_escape(&module.module_path)
+        "{{\"schema_version\":1,\"abi_version\":1,\"file\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{},\"structs\":[",
+        json_escape(&module.module_path),
+        module.no_trap_fns,
+        module.requires_guard_fns,
+        module.trap_sites_checked
     );
     for (idx, s) in module.structs.iter().enumerate() {
         if idx > 0 {
@@ -185,11 +194,12 @@ pub fn render_graph_json(module: &ModuleIr) -> String {
         }
         let _ = write!(
             out,
-            "{{\"handle\":\"@fn:{}\",\"name\":\"{}\",\"is_pub\":{},\"is_crypto_leaf\":{},\"effects\":",
+            "{{\"handle\":\"@fn:{}\",\"name\":\"{}\",\"is_pub\":{},\"is_crypto_leaf\":{},\"is_no_trap\":{},\"effects\":",
             f.id,
             json_escape(&f.name),
             f.is_pub,
-            f.attrs.is_crypto_leaf
+            f.attrs.is_crypto_leaf,
+            f.attrs.is_no_trap
         );
         write_str_array(&mut out, &effect_names(f.declared_effects));
         let _ = write!(
@@ -242,6 +252,9 @@ pub fn compute_file_budget(module: &ModuleIr, src: &str) -> FileBudget {
         total_frame_bytes,
         max_fn_frame_bytes,
         max_fn_name,
+        no_trap_fns: module.no_trap_fns,
+        requires_guard_fns: module.requires_guard_fns,
+        trap_sites_checked: module.trap_sites_checked,
     }
 }
 
@@ -263,6 +276,9 @@ pub fn compute_corpus_budget_with_params(
     let mut total_frame_bytes = 0usize;
     let mut max_fn_frame_bytes = 0usize;
     let mut max_fn_name = String::new();
+    let mut no_trap_fns = 0usize;
+    let mut requires_guard_fns = 0usize;
+    let mut trap_sites_checked = 0usize;
     let mut core0_frame_bytes = 0usize;
     let mut core1_frame_bytes = 0usize;
 
@@ -281,6 +297,9 @@ pub fn compute_corpus_budget_with_params(
         total_estimated_tokens = total_estimated_tokens.saturating_add(fb.estimated_tokens);
         total_struct_bytes = total_struct_bytes.saturating_add(fb.struct_bytes);
         total_frame_bytes = total_frame_bytes.saturating_add(fb.total_frame_bytes);
+        no_trap_fns = no_trap_fns.saturating_add(fb.no_trap_fns);
+        requires_guard_fns = requires_guard_fns.saturating_add(fb.requires_guard_fns);
+        trap_sites_checked = trap_sites_checked.saturating_add(fb.trap_sites_checked);
         if fb.max_fn_frame_bytes >= max_fn_frame_bytes && !fb.max_fn_name.is_empty() {
             max_fn_frame_bytes = fb.max_fn_frame_bytes;
             max_fn_name = fb.max_fn_name.clone();
@@ -304,6 +323,9 @@ pub fn compute_corpus_budget_with_params(
         total_frame_bytes,
         max_fn_frame_bytes,
         max_fn_name,
+        no_trap_fns,
+        requires_guard_fns,
+        trap_sites_checked,
         rp2350_sram_limit_bytes: RP2350_STATIC_SRAM_BYTES,
         within_rp2350_sram: rp2350_estimated_sram_bytes <= RP2350_STATIC_SRAM_BYTES,
         advisory: true,
@@ -333,7 +355,7 @@ pub fn render_budget_json(
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"schema_version\":1,\"abi_version\":1,\"advisory\":{},\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"core0_frame_bytes\":{},\"core1_frame_bytes\":{},\"dual_isr_bytes\":{},\"spsc_ring_bytes\":{},\"static_data_bss_bytes\":{},\"crypto_arena_bytes\":{},\"rp2350_estimated_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{},\"files\":[",
+        "{{\"schema_version\":1,\"abi_version\":1,\"advisory\":{},\"file_count\":{},\"total_loc\":{},\"total_bytes\":{},\"total_estimated_tokens\":{},\"total_struct_bytes\":{},\"total_frame_bytes\":{},\"combined_sram_bytes\":{},\"core0_frame_bytes\":{},\"core1_frame_bytes\":{},\"dual_isr_bytes\":{},\"spsc_ring_bytes\":{},\"static_data_bss_bytes\":{},\"crypto_arena_bytes\":{},\"rp2350_estimated_sram_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{},\"rp2350_sram_limit_bytes\":{},\"within_rp2350_sram\":{},\"within_budget\":{},\"files\":[",
         budget.advisory,
         budget.files.len(),
         budget.total_loc,
@@ -351,6 +373,9 @@ pub fn render_budget_json(
         budget.rp2350_estimated_sram_bytes,
         budget.max_fn_frame_bytes,
         json_escape(&budget.max_fn_name),
+        budget.no_trap_fns,
+        budget.requires_guard_fns,
+        budget.trap_sites_checked,
         budget.rp2350_sram_limit_bytes,
         budget.within_rp2350_sram,
         within_budget
@@ -361,7 +386,7 @@ pub fn render_budget_json(
         }
         let _ = write!(
             out,
-            "{{\"file\":\"{}\",\"loc\":{},\"bytes\":{},\"estimated_tokens\":{},\"fn_count\":{},\"struct_bytes\":{},\"total_frame_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\"}}",
+            "{{\"file\":\"{}\",\"loc\":{},\"bytes\":{},\"estimated_tokens\":{},\"fn_count\":{},\"struct_bytes\":{},\"total_frame_bytes\":{},\"max_fn_frame_bytes\":{},\"max_fn_name\":\"{}\",\"no_trap_fns\":{},\"requires_guard_fns\":{},\"trap_sites_checked\":{}}}",
             json_escape(&f.file),
             f.loc,
             f.bytes,
@@ -370,7 +395,10 @@ pub fn render_budget_json(
             f.struct_bytes,
             f.total_frame_bytes,
             f.max_fn_frame_bytes,
-            json_escape(&f.max_fn_name)
+            json_escape(&f.max_fn_name),
+            f.no_trap_fns,
+            f.requires_guard_fns,
+            f.trap_sites_checked
         );
     }
     out.push_str("]}");

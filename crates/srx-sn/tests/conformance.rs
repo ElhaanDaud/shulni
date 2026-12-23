@@ -5291,9 +5291,12 @@ pub fn fact(n: U64) -> U64 ! {} {
         assert!(err.iter().any(|d| d.code == "C11_NO_CRYPTO"), "{err:?}");
     }
 
-    // Freestanding sn_memcpy emitted and <string.h> guarded inside __STDC_HOSTED__.
-    let clean = check_source("clean.sn", "pub fn id(x: U64) -> U64 ! {} { x }\n")
-        .map_err(|e| format!("{e:?}"))?;
+    // Freestanding sn_memcpy emitted when needed and <string.h> guarded inside __STDC_HOSTED__.
+    let clean = check_source(
+        "clean.sn",
+        "pub fn add_i64(a: I64, b: I64) -> I64 ! {} { a + b }\n",
+    )
+    .map_err(|e| format!("{e:?}"))?;
     let art = emit_c11(&clean, "clean").map_err(|e| format!("{e:?}"))?;
     assert!(art.c_source.contains("static void sn_memcpy("));
     assert!(
@@ -7859,6 +7862,631 @@ pub fn safe_step(x: U64) -> Result<U64, U32> ! {} requires x > 0 else Err(1) {
         fs::read_to_string(&target)
             .map_err(|e| e.to_string())?
             .contains("x + 2")
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_d_requires_else_bypasses_ensures_non_yielding_yielding_and_wasm() -> Result<(), String> {
+    use srx_sn::c11::{C11Options, ContractMode};
+
+    let src = "\
+extern fn tick_io(n: U64) -> U64 ! {Io}
+
+pub fn guard_pure(x: U64) -> U64 ! {} requires x > 0 else 7 ensures false {
+    x + 1
+}
+
+pub fn guard_yield(x: U64) -> U64 ! {Io} requires x > 0 else 9 ensures false {
+    let t: U64 = tick_io(x)
+    t + 1
+}
+";
+    let module = check_source("pd_guard.sn", src).map_err(|e| format!("{e:?}"))?;
+    let dir = temp_dir("phase-d-guard");
+    let tc = C11Toolchain::detect();
+
+    for (label, mode) in [("erase", ContractMode::Erase), ("trap", ContractMode::Trap)] {
+        let opts = C11Options {
+            contract_mode: mode,
+            ..C11Options::default()
+        };
+        let art = srx_sn::c11::emit_c11_with_options(&module, "pd_guard", opts)
+            .map_err(|e| format!("{label} c11 emit: {e:?}"))?;
+        let out_dir = dir.join(format!("c_{label}"));
+        let abi_dir = dir.join(format!("abi_{label}"));
+        write_artifacts(&art, &out_dir, &abi_dir, "pd_guard")?;
+
+        let driver = out_dir.join("driver.c");
+        fs::write(
+            &driver,
+            "#include <stdint.h>\n\
+             #include \"pd_guard.h\"\n\
+             uint64_t tick_io(uint64_t n) { return n * 2u; }\n\
+             uint64_t sn_tick_io(uint64_t n) { return n * 2u; }\n\
+             int main(void) {\n\
+                 if (sn_guard_pure(0u) != 7u) return 1;\n\
+                 if (sn_guard_yield(0u) != 9u) return 2;\n\
+                 return 0;\n\
+             }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let bin = out_dir.join(format!("driver{}", std::env::consts::EXE_SUFFIX));
+        let mut cmd = Command::new(&tc.bin);
+        cmd.current_dir(&out_dir);
+        if tc.is_msvc {
+            cmd.args([
+                "/nologo",
+                "/std:c11",
+                "/W4",
+                "/WX",
+                "/permissive-",
+                "/fp:strict",
+            ]);
+            cmd.arg(format!("/I{}", abi_dir.display()));
+            cmd.arg(out_dir.join("pd_guard.c"));
+            cmd.arg(&driver);
+            cmd.arg(format!("/Fe:{}", bin.display()));
+        } else {
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+            ]);
+            cmd.arg("-I").arg(&abi_dir);
+            cmd.arg(out_dir.join("pd_guard.c"));
+            cmd.arg(&driver);
+            cmd.arg("-o").arg(&bin);
+        }
+        let cc = cmd.output().map_err(|e| e.to_string())?;
+        assert!(
+            cc.status.success(),
+            "{label} compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&cc.stdout),
+            String::from_utf8_lossy(&cc.stderr)
+        );
+        let run = Command::new(&bin).output().map_err(|e| e.to_string())?;
+        assert!(
+            run.status.success(),
+            "{label} driver exited {:?}",
+            run.status.code()
+        );
+
+        let w_opts = srx_sn::wasm::WasmOptions {
+            contract_mode: mode,
+            ..srx_sn::wasm::WasmOptions::default()
+        };
+        let w_art = srx_sn::wasm::emit_wasm_with_options(&module, "pd_guard", w_opts)
+            .map_err(|e| format!("{label} wasm emit: {e:?}"))?;
+        let wasm_path = out_dir.join("pd_guard.wasm");
+        fs::write(&wasm_path, &w_art.wasm_bytes).map_err(|e| e.to_string())?;
+
+        if Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let js = format!(
+                "const fs = require('fs');\n\
+                 const bytes = fs.readFileSync('{}');\n\
+                 const env = {{ tick_io: (n) => n * 2n, sn_tick_io: (n) => n * 2n }};\n\
+                 const imports = {{ env, 'shulni:pd_guard/host': env }};\n\
+                 const mod = new WebAssembly.Module(bytes);\n\
+                 const needed = WebAssembly.Module.imports(mod);\n\
+                 const impObj = {{}};\n\
+                 for (const item of needed) {{\n\
+                     if (!impObj[item.module]) impObj[item.module] = {{}};\n\
+                     impObj[item.module][item.name] = (n) => n * 2n;\n\
+                 }}\n\
+                 const inst = new WebAssembly.Instance(mod, impObj);\n\
+                 if (inst.exports.guard_pure(0n) !== 7n) throw new Error('pure guard mismatch');\n\
+                 if (inst.exports.guard_yield(0n) !== 9n) throw new Error('yield guard mismatch');\n",
+                wasm_path.to_string_lossy().replace('\\', "/")
+            );
+            let nr = Command::new("node")
+                .args(["-e", &js])
+                .output()
+                .map_err(|e| e.to_string())?;
+            assert!(
+                nr.status.success(),
+                "{label} wasm failed: {}",
+                String::from_utf8_lossy(&nr.stderr)
+            );
+        }
+    }
+
+    // Verify ensures trap still fires on the passing-guard path under ContractMode::Trap.
+    let trap_art = srx_sn::c11::emit_c11_with_options(
+        &module,
+        "pd_guard",
+        C11Options {
+            contract_mode: ContractMode::Trap,
+            ..C11Options::default()
+        },
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert!(trap_art.c_source.contains("sn_trap();"));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_d_zero_trap_site_omits_headers_and_helpers_under_werror() -> Result<(), String> {
+    let src = "\
+@no_trap
+pub fn wrap_mix(a: U64, b: U64) -> U64 ! {} {
+    (a + b) * 3 - 1
+}
+";
+    let module = check_source("pd_notrap.sn", src).map_err(|e| format!("{e:?}"))?;
+    let art = emit_c11(&module, "pd_notrap").map_err(|e| format!("{e:?}"))?;
+    for forbidden in ["sn_trap", "sn_platform_trap", "<stdlib.h>", "<string.h>"] {
+        assert!(
+            !art.c_source.contains(forbidden),
+            "unexpected '{forbidden}' in pure @no_trap C11:\n{}",
+            art.c_source
+        );
+    }
+    let dir = temp_dir("phase-d-notrap");
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    write_artifacts(&art, &out_dir, &abi_dir, "pd_notrap")?;
+    let tc = C11Toolchain::detect();
+    let obj = out_dir.join("pd_notrap.o");
+    let mut cmd = Command::new(&tc.bin);
+    if tc.is_msvc {
+        cmd.args([
+            "/nologo",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+            "/c",
+        ]);
+        cmd.arg(format!("/I{}", abi_dir.display()));
+        cmd.arg(out_dir.join("pd_notrap.c"));
+        cmd.arg(format!("/Fo:{}", obj.display()));
+    } else {
+        cmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+        ]);
+        cmd.arg("-I").arg(&abi_dir);
+        cmd.arg(out_dir.join("pd_notrap.c"));
+        cmd.arg("-o").arg(&obj);
+    }
+    let cc = cmd.output().map_err(|e| e.to_string())?;
+    assert!(
+        cc.status.success(),
+        "compile failed:\n{}\n{}",
+        String::from_utf8_lossy(&cc.stdout),
+        String::from_utf8_lossy(&cc.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_d_platform_trap_sink_split_div_limit_and_map_trap_dir() -> Result<(), String> {
+    use srx_sn::c11::{C11Options, TrapSink, parse_source_map_v2_yaml};
+    use srx_sn::inspect::{compute_corpus_budget, render_budget_json, render_graph_json};
+
+    let src = "\
+@no_trap
+pub fn clean_id(x: U64) -> U64 ! {} requires x > 0 else 1 { x }
+pub fn div_i(a: I64, b: I64) -> I64 ! {} { a / b }
+pub fn rem_i(a: I64, b: I64) -> I64 ! {} { a % b }
+";
+    let dir = temp_dir("phase-d-platform");
+    let sn_path = dir.join("pd_plat.sn");
+    fs::write(&sn_path, src).map_err(|e| e.to_string())?;
+    let out_dir = dir.join("out");
+    let abi_dir = dir.join("abi");
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+
+    let emit_out = Command::new(bin)
+        .args([
+            "emit-c11",
+            "--trap-sink",
+            "platform",
+            "--emit-trap-shim",
+            "--out-dir",
+            &out_dir.display().to_string(),
+            "--abi-dir",
+            &abi_dir.display().to_string(),
+        ])
+        .arg(&sn_path)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        emit_out.status.success(),
+        "emit-c11 failed: {}",
+        String::from_utf8_lossy(&emit_out.stderr)
+    );
+
+    let shim_path = out_dir.join("sn_trap_runtime.c");
+    assert!(shim_path.exists(), "expected sn_trap_runtime.c");
+    let tc = C11Toolchain::detect();
+    let shim_obj = out_dir.join("sn_trap_runtime.o");
+    let mut shim_cmd = Command::new(&tc.bin);
+    if tc.is_msvc {
+        shim_cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"]);
+        shim_cmd.arg(&shim_path);
+        shim_cmd.arg(format!("/Fo:{}", shim_obj.display()));
+    } else {
+        shim_cmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+        ]);
+        shim_cmd.arg(&shim_path);
+        shim_cmd.arg("-o").arg(&shim_obj);
+    }
+    let sc = shim_cmd.output().map_err(|e| e.to_string())?;
+    assert!(
+        sc.status.success(),
+        "sn_trap_runtime.c compile failed: {}",
+        String::from_utf8_lossy(&sc.stderr)
+    );
+
+    // Parse emitted .map.yaml v2 and verify split DivByZero (4) vs DivOverflow (5) via setjmp/longjmp hook.
+    let map_path = out_dir.join("pd_plat.map.yaml");
+    let map_yaml = fs::read_to_string(&map_path).map_err(|e| e.to_string())?;
+    let parsed = parse_source_map_v2_yaml(&map_yaml)?;
+    assert_eq!(parsed.schema_version, 2);
+    assert_eq!(parsed.trap_sink, "platform");
+    assert!(parsed.trap_sites.len() >= 2);
+
+    let driver = out_dir.join("hook_driver.c");
+    fs::write(
+        &driver,
+        "#include <setjmp.h>\n\
+         #include <stdint.h>\n\
+         #include <stdio.h>\n\
+         #include \"pd_plat.h\"\n\
+         static jmp_buf g_jmp;\n\
+         static volatile uint32_t g_fw = 0u;\n\
+         static volatile uint32_t g_sid = 0u;\n\
+         void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id) {\n\
+             g_fw = fault_kind_word;\n\
+             g_sid = site_id;\n\
+             longjmp(g_jmp, 1);\n\
+         }\n\
+         int main(void) {\n\
+             int64_t imin = (-9223372036854775807LL - 1LL);\n\
+             if (setjmp(g_jmp) == 0) { (void)sn_div_i(10, 0); return 1; }\n\
+             uint32_t fw_dz = g_fw, sid_dz = g_sid;\n\
+             if ((fw_dz & 0xFFu) != 4u) return 2;\n\
+             if (setjmp(g_jmp) == 0) { (void)sn_div_i(imin, -1); return 3; }\n\
+             uint32_t fw_do = g_fw, sid_do = g_sid;\n\
+             if ((fw_do & 0xFFu) != 5u) return 4;\n\
+             if (setjmp(g_jmp) == 0) { (void)sn_rem_i(10, 0); return 5; }\n\
+             if ((g_fw & 0xFFu) != 4u) return 6;\n\
+             if (setjmp(g_jmp) == 0) { (void)sn_rem_i(imin, -1); return 7; }\n\
+             if ((g_fw & 0xFFu) != 5u) return 8;\n\
+             printf(\"%08X %08X %08X %08X\\n\", fw_dz, sid_dz, fw_do, sid_do);\n\
+             return 0;\n\
+         }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let hook_bin = out_dir.join(format!("hook_driver{}", std::env::consts::EXE_SUFFIX));
+    let mut hcmd = Command::new(&tc.bin);
+    if tc.is_msvc {
+        hcmd.args([
+            "/nologo",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+        ]);
+        hcmd.arg(format!("/I{}", abi_dir.display()));
+        hcmd.arg(out_dir.join("pd_plat.c"));
+        hcmd.arg(&driver);
+        hcmd.arg(format!("/Fe:{}", hook_bin.display()));
+    } else {
+        hcmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+        ]);
+        hcmd.arg("-I").arg(&abi_dir);
+        hcmd.arg(out_dir.join("pd_plat.c"));
+        hcmd.arg(&driver);
+        hcmd.arg("-o").arg(&hook_bin);
+    }
+    let hc = hcmd.output().map_err(|e| e.to_string())?;
+    assert!(
+        hc.status.success(),
+        "hook driver compile failed: {}",
+        String::from_utf8_lossy(&hc.stderr)
+    );
+    let hr = Command::new(&hook_bin)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        hr.status.success(),
+        "hook driver exited {:?}",
+        hr.status.code()
+    );
+    let words: Vec<&str> = std::str::from_utf8(&hr.stdout)
+        .map_err(|e| e.to_string())?
+        .split_whitespace()
+        .collect();
+    assert_eq!(words.len(), 4);
+
+    // Resolve both DivByZero and DivOverflow via map-trap --map-dir.
+    for (fw, sid, expected) in [
+        (words[0], words[1], "DivByZero"),
+        (words[2], words[3], "DivOverflow"),
+    ] {
+        let mo = Command::new(bin)
+            .args([
+                "map-trap",
+                "--map-dir",
+                &out_dir.display().to_string(),
+                "--fault",
+                &format!("0x{fw}"),
+                "--site",
+                &format!("0x{sid}"),
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            mo.status.success(),
+            "map-trap failed for {expected}: {}",
+            String::from_utf8_lossy(&mo.stderr)
+        );
+        let mt = String::from_utf8_lossy(&mo.stdout);
+        assert!(mt.contains(expected), "expected {expected}, got: {mt}");
+        assert!(mt.contains("div_i"), "expected fn name, got: {mt}");
+    }
+
+    // > 255 trap sites passes in Inline, fails with C11_TRAP_SITE_LIMIT in Platform.
+    let mut big_src = String::from("pub fn many_divs(x: U64) -> U64 ! {} {\n");
+    for i in 0..256u32 {
+        big_src.push_str(&format!("    let _v{i}: U64 = 100 / x\n"));
+    }
+    big_src.push_str("    x\n}\n");
+    let big_mod = check_source("big_traps.sn", &big_src).map_err(|e| format!("{e:?}"))?;
+    assert!(
+        srx_sn::c11::emit_c11_with_options(
+            &big_mod,
+            "big_traps",
+            C11Options {
+                trap_sink: TrapSink::Inline,
+                ..C11Options::default()
+            }
+        )
+        .is_ok()
+    );
+    let plat_err = match srx_sn::c11::emit_c11_with_options(
+        &big_mod,
+        "big_traps",
+        C11Options {
+            trap_sink: TrapSink::Platform,
+            ..C11Options::default()
+        },
+    ) {
+        Ok(_) => return Err("expected C11_TRAP_SITE_LIMIT for 256 trap sites".to_owned()),
+        Err(e) => e,
+    };
+    assert!(
+        plat_err.iter().any(|d| d.code == "C11_TRAP_SITE_LIMIT"),
+        "expected C11_TRAP_SITE_LIMIT, got {plat_err:?}"
+    );
+
+    // map-trap error cases: --map + --map-dir (exit 3), mixed profile (exit 1),
+    // duplicate mod_tag_24 (exit 1), and K-INV-12 secret leak (exit 1).
+    let both = Command::new(bin)
+        .args([
+            "map-trap",
+            "--map",
+            &map_path.display().to_string(),
+            "--map-dir",
+            &out_dir.display().to_string(),
+            "--fault",
+            &format!("0x{}", words[0]),
+            "--site",
+            &format!("0x{}", words[1]),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(both.status.code(), Some(3));
+
+    let mixed_dir = dir.join("mixed");
+    fs::create_dir_all(&mixed_dir).map_err(|e| e.to_string())?;
+    fs::write(mixed_dir.join("a.map.yaml"), &map_yaml).map_err(|e| e.to_string())?;
+    let rp_map = map_yaml.replace("profile: \"host\"", "profile: \"rp2350\"");
+    fs::write(mixed_dir.join("b.map.yaml"), rp_map).map_err(|e| e.to_string())?;
+    let mix_out = Command::new(bin)
+        .args([
+            "map-trap",
+            "--map-dir",
+            &mixed_dir.display().to_string(),
+            "--fault",
+            &format!("0x{}", words[0]),
+            "--site",
+            &format!("0x{}", words[1]),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(mix_out.status.code(), Some(1));
+
+    let dup_dir = dir.join("dup");
+    fs::create_dir_all(&dup_dir).map_err(|e| e.to_string())?;
+    fs::write(dup_dir.join("a.map.yaml"), &map_yaml).map_err(|e| e.to_string())?;
+    let colliding_map = map_yaml.replace("pd_plat.sn", "other_mod.sn");
+    fs::write(dup_dir.join("b.map.yaml"), colliding_map).map_err(|e| e.to_string())?;
+    let dup_out = Command::new(bin)
+        .args([
+            "map-trap",
+            "--map-dir",
+            &dup_dir.display().to_string(),
+            "--fault",
+            &format!("0x{}", words[0]),
+            "--site",
+            &format!("0x{}", words[1]),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(dup_out.status.code(), Some(1));
+
+    let leak_dir = dir.join("leak");
+    fs::create_dir_all(&leak_dir).map_err(|e| e.to_string())?;
+    let leak_yaml = map_yaml.replace("pd_plat.sn", "sk_live_secret.sn");
+    fs::write(leak_dir.join("a.map.yaml"), leak_yaml).map_err(|e| e.to_string())?;
+    let leak_out = Command::new(bin)
+        .args([
+            "map-trap",
+            "--map-dir",
+            &leak_dir.display().to_string(),
+            "--fault",
+            &format!("0x{}", words[0]),
+            "--site",
+            &format!("0x{}", words[1]),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(leak_out.status.code(), Some(1));
+
+    // Verify inspect JSON counters and per-fn is_no_trap.
+    let mod_ir = check_source("pd_plat.sn", src).map_err(|e| format!("{e:?}"))?;
+    let graph = render_graph_json(&mod_ir);
+    assert!(graph.contains("\"no_trap_fns\":1"), "graph: {graph}");
+    assert!(graph.contains("\"requires_guard_fns\":1"), "graph: {graph}");
+    assert!(graph.contains("\"trap_sites_checked\":"), "graph: {graph}");
+    assert!(graph.contains("\"is_no_trap\":true"), "graph: {graph}");
+    assert!(graph.contains("\"is_no_trap\":false"), "graph: {graph}");
+
+    let budget = compute_corpus_budget(&[(&mod_ir, src)]);
+    let (budget_json, _) = render_budget_json(&budget, None, None);
+    assert!(
+        budget_json.contains("\"no_trap_fns\":1"),
+        "budget: {budget_json}"
+    );
+    assert!(
+        budget_json.contains("\"requires_guard_fns\":1"),
+        "budget: {budget_json}"
+    );
+    assert!(
+        budget_json.contains("\"trap_sites_checked\":"),
+        "budget: {budget_json}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn phase_d_rp2350_trap_shim_host_mock_compile_and_exec() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let shim_c = manifest_dir.join("probes/rp2350/sn_trap_rp2350.c");
+    assert!(shim_c.exists(), "missing {}", shim_c.display());
+    let dir = temp_dir("phase-d-rp2350-shim");
+    let tc = C11Toolchain::detect();
+
+    // 1. Standalone freestanding-style object compile (without SN_TRAP_HOST_MOCK).
+    let standalone_obj = dir.join("sn_trap_rp2350.o");
+    let mut c1 = Command::new(&tc.bin);
+    if tc.is_msvc {
+        c1.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"]);
+        c1.arg(&shim_c);
+        c1.arg(format!("/Fo:{}", standalone_obj.display()));
+    } else {
+        c1.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+        ]);
+        c1.arg(&shim_c);
+        c1.arg("-o").arg(&standalone_obj);
+    }
+    let r1 = c1.output().map_err(|e| e.to_string())?;
+    assert!(
+        r1.status.success(),
+        "standalone shim compile failed:\n{}",
+        String::from_utf8_lossy(&r1.stderr)
+    );
+
+    // 2. Host-mock driver verifying first-fault-wins, watchdog_reason==0 discard, and read+clear.
+    let driver = dir.join("driver.c");
+    fs::write(
+        &driver,
+        "#include <stdint.h>\n\
+         void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);\n\
+         int sn_trap_read_and_clear_boot_record(uint32_t watchdog_reason, uint32_t *out_fw, uint32_t *out_sid);\n\
+         int main(void) {\n\
+             uint32_t fw = 0u, sid = 0u;\n\
+             sn_platform_trap(0x00112204u, 0x00AABB01u);\n\
+             sn_platform_trap(0x00999905u, 0x00CCCC02u);\n\
+             if (sn_trap_read_and_clear_boot_record(0u, &fw, &sid) != 0) return 1;\n\
+             if (sn_trap_read_and_clear_boot_record(1u, &fw, &sid) != 0) return 2;\n\
+             sn_platform_trap(0x00112204u, 0x00AABB01u);\n\
+             sn_platform_trap(0x00999905u, 0x00CCCC02u);\n\
+             if (sn_trap_read_and_clear_boot_record(1u, &fw, &sid) != 1) return 3;\n\
+             if (fw != 0x00112204u || sid != 0x00AABB01u) return 4;\n\
+             if (sn_trap_read_and_clear_boot_record(1u, &fw, &sid) != 0) return 5;\n\
+             return 0;\n\
+         }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let bin = dir.join(format!("shim_test{}", std::env::consts::EXE_SUFFIX));
+    let mut c2 = Command::new(&tc.bin);
+    if tc.is_msvc {
+        c2.args([
+            "/nologo",
+            "/std:c11",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/DSN_TRAP_HOST_MOCK=1",
+        ]);
+        c2.arg(&shim_c);
+        c2.arg(&driver);
+        c2.arg(format!("/Fe:{}", bin.display()));
+    } else {
+        c2.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-DSN_TRAP_HOST_MOCK=1",
+        ]);
+        c2.arg(&shim_c);
+        c2.arg(&driver);
+        c2.arg("-o").arg(&bin);
+    }
+    let r2 = c2.output().map_err(|e| e.to_string())?;
+    assert!(
+        r2.status.success(),
+        "host-mock compile failed:\n{}",
+        String::from_utf8_lossy(&r2.stderr)
+    );
+    let r3 = Command::new(&bin).output().map_err(|e| e.to_string())?;
+    assert!(
+        r3.status.success(),
+        "host-mock test exited {:?}",
+        r3.status.code()
     );
 
     let _ = fs::remove_dir_all(&dir);

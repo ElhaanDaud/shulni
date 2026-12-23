@@ -181,6 +181,29 @@ fn parse_contract_mode(raw: &str) -> Result<c11::ContractMode, (u8, String)> {
     }
 }
 
+fn parse_trap_sink(raw: &str) -> Result<c11::TrapSink, (u8, String)> {
+    match raw {
+        "inline" => Ok(c11::TrapSink::Inline),
+        "platform" => Ok(c11::TrapSink::Platform),
+        other => Err((
+            3,
+            format!("Unknown --trap-sink mode '{other}'. Expected 'inline' or 'platform'."),
+        )),
+    }
+}
+
+fn parse_strict_u32_hex(raw: &str) -> Result<u32, (u8, String)> {
+    let trimmed = raw.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .unwrap_or(trimmed);
+    if hex.is_empty() || hex.len() > 8 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err((3, format!("Invalid 32-bit hex value '{raw}'.")));
+    }
+    u32::from_str_radix(hex, 16).map_err(|e| (3, format!("Invalid hex value '{raw}': {e}")))
+}
+
 fn format_cas_error(err: cas::CasError, epoch: u64, json: bool) -> (u8, String) {
     match err {
         cas::CasError::ContractLocked(mut violations) => {
@@ -267,6 +290,8 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut abi_dir: Option<PathBuf> = None;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
+    let mut trap_sink_override: Option<c11::TrapSink> = None;
+    let mut emit_trap_shim = false;
     let mut debug_info = false;
     let mut paths = Vec::new();
     let mut i = 0usize;
@@ -304,6 +329,23 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--contracts=");
                 contract_mode = parse_contract_mode(val)?;
             }
+            "--trap-sink" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "emit-c11 --trap-sink requires 'inline' or 'platform'.".to_owned(),
+                    ));
+                };
+                trap_sink_override = Some(parse_trap_sink(val)?);
+            }
+            other if other.starts_with("--trap-sink=") => {
+                let val = other.trim_start_matches("--trap-sink=");
+                trap_sink_override = Some(parse_trap_sink(val)?);
+            }
+            "--emit-trap-shim" => {
+                emit_trap_shim = true;
+            }
             "--debug-info" => {
                 debug_info = true;
             }
@@ -320,11 +362,18 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let Some(abi_dir) = abi_dir else {
         return Err((3, "emit-c11 requires --abi-dir <dir>.".to_owned()));
     };
+    let trap_sink = trap_sink_override.unwrap_or(if config.target_profile.is_mcu() {
+        c11::TrapSink::Platform
+    } else {
+        c11::TrapSink::Inline
+    });
     let c11_opts = c11::C11Options {
         contract_mode,
         target_profile: config.target_profile,
         emit_line_directives: debug_info,
         emit_dwarf: debug_info,
+        trap_sink,
+        emit_trap_shim,
     };
     for path in paths {
         let src = fs::read_to_string(&path)
@@ -473,6 +522,8 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut locked = false;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
+    let mut trap_sink_override: Option<c11::TrapSink> = None;
+    let mut emit_trap_shim = false;
     let mut debug_info = false;
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -511,6 +562,23 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 let val = other.trim_start_matches("--contracts=");
                 contract_mode = parse_contract_mode(val)?;
             }
+            "--trap-sink" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --trap-sink requires 'inline' or 'platform'.".to_owned(),
+                    ));
+                };
+                trap_sink_override = Some(parse_trap_sink(val)?);
+            }
+            other if other.starts_with("--trap-sink=") => {
+                let val = other.trim_start_matches("--trap-sink=");
+                trap_sink_override = Some(parse_trap_sink(val)?);
+            }
+            "--emit-trap-shim" => {
+                emit_trap_shim = true;
+            }
             "--debug-info" => {
                 debug_info = true;
             }
@@ -538,12 +606,32 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
             .map_err(|e| (3, format!("Failed reading '{}': {e}", lock_path.display())))?;
         pkg::verify_lockfile(&lock_raw, &loaded.lock).map_err(|e| (1, e))?;
     }
+    c11::check_pkg_module_tag_collisions(&loaded.modules).map_err(|errs| {
+        for d in &errs {
+            eprintln!(
+                "{}:{}:{}: [{}] {}",
+                d.file,
+                d.span.line,
+                d.span.col,
+                d.code,
+                inspect::scrub_secret_text(&d.message)
+            );
+        }
+        (1, "Package module tag collision detected.".to_owned())
+    })?;
     let stem = loaded.manifest.name.replace('-', "_");
+    let trap_sink = trap_sink_override.unwrap_or(if config.target_profile.is_mcu() {
+        c11::TrapSink::Platform
+    } else {
+        c11::TrapSink::Inline
+    });
     let c11_opts = c11::C11Options {
         contract_mode,
         target_profile: config.target_profile,
         emit_line_directives: debug_info,
         emit_dwarf: debug_info,
+        trap_sink,
+        emit_trap_shim,
     };
     let artifacts = c11::emit_c11_with_options(&ir, &stem, c11_opts).map_err(|errs| {
         for d in &errs {
@@ -1159,6 +1247,9 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
 
 fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
     let mut map_path: Option<PathBuf> = None;
+    let mut map_dir: Option<PathBuf> = None;
+    let mut fault_arg: Option<String> = None;
+    let mut site_arg: Option<String> = None;
     let mut symbol: Option<String> = None;
     let mut line: Option<u32> = None;
     let mut func_index: Option<u32> = None;
@@ -1169,6 +1260,18 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
             "--map" => {
                 i += 1;
                 map_path = args.get(i).map(PathBuf::from);
+            }
+            "--map-dir" => {
+                i += 1;
+                map_dir = args.get(i).map(PathBuf::from);
+            }
+            "--fault" => {
+                i += 1;
+                fault_arg = args.get(i).cloned();
+            }
+            "--site" => {
+                i += 1;
+                site_arg = args.get(i).cloned();
             }
             "--symbol" => {
                 i += 1;
@@ -1216,8 +1319,130 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
         }
         i += 1;
     }
+    if map_path.is_some() && map_dir.is_some() {
+        return Err((
+            3,
+            "map-trap cannot combine --map with --map-dir.".to_owned(),
+        ));
+    }
+    if let Some(dir) = map_dir {
+        let Some(fault_raw) = fault_arg.as_deref() else {
+            return Err((3, "map-trap --map-dir requires --fault <hex>.".to_owned()));
+        };
+        let Some(site_raw) = site_arg.as_deref() else {
+            return Err((3, "map-trap --map-dir requires --site <hex>.".to_owned()));
+        };
+        let fault_word = parse_strict_u32_hex(fault_raw)?;
+        let site_word = parse_strict_u32_hex(site_raw)?;
+        let fault_code = (fault_word & 0xFF) as u8;
+        let Some(fault_kind) = srx_sn::fault::SnFaultKind::from_u8(fault_code) else {
+            return Err((1, format!("Unknown SnFaultKind code {fault_code}.")));
+        };
+        let mut map_files: Vec<PathBuf> = fs::read_dir(&dir)
+            .map_err(|e| {
+                (
+                    3,
+                    format!("Failed reading map dir '{}': {e}", dir.display()),
+                )
+            })?
+            .filter_map(|e| e.ok().map(|ent| ent.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|s| s.ends_with(".map.yaml"))
+            })
+            .collect();
+        map_files.sort();
+        let mut expected_profile: Option<String> = None;
+        let mut seen_mod_tags: std::collections::BTreeMap<u32, String> =
+            std::collections::BTreeMap::new();
+        let mut seen_fn_tags: std::collections::BTreeMap<(u32, u32), (String, String)> =
+            std::collections::BTreeMap::new();
+        let mut matched: Option<c11::TrapSiteEntry> = None;
+        for mp in map_files {
+            let yaml = fs::read_to_string(&mp)
+                .map_err(|e| (3, format!("Failed reading '{}': {e}", mp.display())))?;
+            c11::scrub_source_map_for_diagnostics(&yaml).map_err(|e| (1, e))?;
+            let parsed = c11::parse_source_map_v2_yaml(&yaml).map_err(|e| (1, e))?;
+            if let Some(ref exp) = expected_profile {
+                if exp != &parsed.profile {
+                    return Err((
+                        1,
+                        format!(
+                            "Mixed source-map profiles in '{}': expected '{exp}', found '{}'.",
+                            dir.display(),
+                            parsed.profile
+                        ),
+                    ));
+                }
+            } else {
+                expected_profile = Some(parsed.profile.clone());
+            }
+            for ts in parsed.trap_sites {
+                if let Some(prev_file) = seen_mod_tags.get(&ts.mod_tag_24) {
+                    if prev_file != &ts.file {
+                        return Err((
+                            1,
+                            format!(
+                                "Duplicate mod_tag_24 0x{:06X} across '{}' and '{}'.",
+                                ts.mod_tag_24, prev_file, ts.file
+                            ),
+                        ));
+                    }
+                } else {
+                    seen_mod_tags.insert(ts.mod_tag_24, ts.file.clone());
+                }
+                let fn_key = (ts.mod_tag_24, ts.fn_tag_24);
+                if let Some((pf, pfn)) = seen_fn_tags.get(&fn_key) {
+                    if pf != &ts.file || pfn != &ts.fn_name {
+                        return Err((
+                            1,
+                            format!(
+                                "Duplicate fn_tag_24 0x{:06X} for mod_tag_24 0x{:06X} across '{pf}::{pfn}' and '{}::{}'.",
+                                ts.fn_tag_24, ts.mod_tag_24, ts.file, ts.fn_name
+                            ),
+                        ));
+                    }
+                } else {
+                    seen_fn_tags.insert(fn_key, (ts.file.clone(), ts.fn_name.clone()));
+                }
+                if matched.is_none()
+                    && (ts.fault_kind_word >> 8) == (fault_word >> 8)
+                    && ts.site_id == site_word
+                    && (ts.fault_kind == 0 || ts.fault_kind == fault_code)
+                {
+                    matched = Some(ts);
+                }
+            }
+        }
+        let Some(hit) = matched else {
+            return Err((
+                1,
+                format!(
+                    "No trap site matched fault=0x{fault_word:08X} site=0x{site_word:08X} in '{}'.",
+                    dir.display()
+                ),
+            ));
+        };
+        let line_out = format!(
+            "{}:{}:{} fn={} fault={} site=0x{:08X} body_hash={}",
+            hit.file,
+            hit.line,
+            hit.col,
+            hit.fn_name,
+            fault_kind.as_str(),
+            hit.site_id,
+            hit.body_hash
+        );
+        println!("{}", c11::redact_secret_spans(&line_out));
+        return Ok(());
+    }
     let Some(map_path) = map_path else {
-        return Err((3, "map-trap requires --map <path.map.yaml>.".to_owned()));
+        return Err((
+            3,
+            "map-trap requires --map <path.map.yaml> or --map-dir <dir>.".to_owned(),
+        ));
     };
     let yaml = fs::read_to_string(&map_path)
         .map_err(|e| (3, format!("Failed reading '{}': {e}", map_path.display())))?;
