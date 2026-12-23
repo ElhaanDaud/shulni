@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/investors/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
 
@@ -162,6 +162,16 @@ fn page_shell(
     } else {
         "0 B JS &middot; 0 B WASM"
     };
+    let investors_href = match ctx.target {
+        SiteTarget::Website => html_escape(&ctx.resolver.href("/investors/")),
+        SiteTarget::GhPages => "https://sharbh.dev/investors/#labs".to_owned(),
+    };
+    let investors_link = match ctx.target {
+        SiteTarget::Website => format!("<a href=\"{investors_href}\">Investors</a>"),
+        SiteTarget::GhPages => {
+            format!("<a href=\"{investors_href}\" rel=\"noopener noreferrer\">Investors</a>")
+        }
+    };
     let og_image = match ctx.resolver.asset_versions.get("brand/social-banner.jpg") {
         Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
         None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
@@ -264,7 +274,7 @@ fn page_shell(
 <li><a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a></li>\
 <li><a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a></li>\
 <li><a href=\"https://app.shulni.dev/\" rel=\"noopener noreferrer\">Shulni App</a></li>\
-<li><a href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Investors</a></li>\
+<li>{investors_link}</li>\
 <li><a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a></li>\
 <li><a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a></li>\
 <li><a href=\"https://github.com/SharbhDev/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
@@ -563,6 +573,16 @@ pub fn emit_site(
         &showcase_html,
     );
 
+    // Dedicated Shulni Investor Brief (website only; omitted on gh-pages).
+    if target == SiteTarget::Website {
+        insert(
+            "/investors/",
+            "Investors — Shulni (.sn)",
+            "Informational thesis for Shulni (.sn), the 10% gated Act-2 systems language under SharbhDev.",
+            &render_investors_page(data, bundle, resolver),
+        );
+    }
+
     // 404
     let not_found = format!(
         "<h1>404 &mdash; Page Not Found</h1>\n<p>Return to <a href=\"{}\">Home</a>, <a href=\"{}\">Wave Gallery</a>, <a href=\"{}\">Reference</a>, or <a href=\"{}\">Docs Hub</a>.</p>\n",
@@ -822,31 +842,15 @@ fn render_home(
             .to_owned()
     };
     let pitch_section = if target == SiteTarget::Website {
-        "<section id=\"pitch\" class=\"pitch-embed\" aria-label=\"Sharbh Trinity Presentation Walkthrough\">\n\
-<div class=\"card\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY &middot; INFORMATIONAL THESIS</div><h2>Narrated Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.</p></div><a class=\"btn\" href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Open 10-Slide Deck</a></div>\n\
-<figure class=\"pitch-media\">\n\
-<video class=\"pitch-video\" controls preload=\"none\" crossorigin=\"anonymous\" poster=\"https://sharbh.dev/assets/pitch/media/9585270893b658d200f96589eef7e68da00bf9e1dea66c649ce8125b852230fe-poster.png\">\n\
-<source src=\"https://sharbh.dev/assets/pitch/media/887646df4b0c810798527423b490ee2f5bc9025e5e0f5f0c753756fa6e272a2b-sharbh-pitch.mp4\" type=\"video/mp4\">\n\
-<track kind=\"captions\" src=\"https://sharbh.dev/assets/pitch/media/14cfa280f164cdef16f067077a51ccfcdba7910a39f2dcb7705c64d4730454ba-captions.vtt\" srclang=\"en\" label=\"English\" default>\n\
-</video>\n\
-</figure>\n\
-<div class=\"pitch-media\">\n\
-<audio class=\"pitch-audio\" controls preload=\"none\">\n\
-<source src=\"https://sharbh.dev/assets/pitch/media/a99713adf463fcf1f144b6e6d61953cc2f0b44ddea22a9ba09101af28a3b8896-sharbh-pitch.m4a\" type=\"audio/mp4\">\n\
-<source src=\"https://sharbh.dev/assets/pitch/media/50e989f38ad5284e7b22a6a6a88e550b62300b4793bae90147dd9743de907081-sharbh-pitch.opus\" type=\"audio/ogg; codecs=opus\">\n\
-</audio>\n\
-</div>\n\
-<p class=\"pitch-links\">Signed release <code>pitch-v0.0.1-r3</code> (<code>8094f4563f2f</code>): \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
-<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
-<p class=\"pitch-links\">Verify without trust: <a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a> &middot; <a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a> &middot; <a href=\"https://sharbh.dev/docs/guides/proof/\" rel=\"noopener noreferrer\">Containment Proof</a> &middot; <a href=\"https://sharbh.dev/docs/guides/diligence/\" rel=\"noopener noreferrer\">90-Second Diligence</a></p>\n\
-</div>\n\
-</section>\n"
+        let brief_href = resolver.href("/investors/");
+        render_pitch_walkthrough_section(
+            "pitch",
+            "https://sharbh.dev/investors/#labs",
+            "Open 10-Slide Deck",
+            Some((&brief_href, "Shulni Investor Brief")),
+        )
     } else {
-        ""
+        String::new()
     };
 
     format!(
@@ -1004,6 +1008,122 @@ fn render_home(
         html_escape(&m.trinity_prangri),
         icon("arrow-right"),
         html_escape(&m.trinity_shulni),
+    )
+}
+
+fn render_pitch_walkthrough_section(
+    section_id: &str,
+    cta_href: &str,
+    cta_label: &str,
+    secondary_cta: Option<(&str, &str)>,
+) -> String {
+    let secondary_html = match secondary_cta {
+        Some((href, label)) => format!(
+            "<a class=\"btn\" href=\"{}\">{}</a>",
+            html_escape(href),
+            html_escape(label)
+        ),
+        None => String::new(),
+    };
+    format!(
+        "<section id=\"{section_id}\" class=\"pitch-embed\" aria-label=\"Sharbh Trinity Presentation Walkthrough\">\n\
+<div class=\"card\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY &middot; INFORMATIONAL THESIS</div><h2>Narrated Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
+<figure class=\"pitch-media\">\n\
+<video class=\"pitch-video\" controls preload=\"none\" crossorigin=\"anonymous\" poster=\"https://sharbh.dev/assets/pitch/media/9585270893b658d200f96589eef7e68da00bf9e1dea66c649ce8125b852230fe-poster.png\">\n\
+<source src=\"https://sharbh.dev/assets/pitch/media/887646df4b0c810798527423b490ee2f5bc9025e5e0f5f0c753756fa6e272a2b-sharbh-pitch.mp4\" type=\"video/mp4\">\n\
+<track kind=\"captions\" src=\"https://sharbh.dev/assets/pitch/media/14cfa280f164cdef16f067077a51ccfcdba7910a39f2dcb7705c64d4730454ba-captions.vtt\" srclang=\"en\" label=\"English\" default>\n\
+</video>\n\
+</figure>\n\
+<div class=\"pitch-media\">\n\
+<audio class=\"pitch-audio\" controls preload=\"none\">\n\
+<source src=\"https://sharbh.dev/assets/pitch/media/a99713adf463fcf1f144b6e6d61953cc2f0b44ddea22a9ba09101af28a3b8896-sharbh-pitch.m4a\" type=\"audio/mp4\">\n\
+<source src=\"https://sharbh.dev/assets/pitch/media/50e989f38ad5284e7b22a6a6a88e550b62300b4793bae90147dd9743de907081-sharbh-pitch.opus\" type=\"audio/ogg; codecs=opus\">\n\
+</audio>\n\
+</div>\n\
+<p class=\"pitch-links\">Signed release <code>pitch-v0.0.1-r3</code> (<code>8094f4563f2f</code>): \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/sharbh-pitch-0.0.1.pptx\" rel=\"noopener noreferrer\">PowerPoint (.pptx)</a> &middot; \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/sharbh-pitch-0.0.1.pdf\" rel=\"noopener noreferrer\">Tagged PDF (.pdf)</a> &middot; \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/SHA256SUMS\" rel=\"noopener noreferrer\">SHA256SUMS</a> &middot; \
+<a href=\"https://github.com/SharbhDev/sharbh/releases/download/pitch-v0.0.1-r3/SHA256SUMS.sig\" rel=\"noopener noreferrer\">SHA256SUMS.sig</a></p>\n\
+<p class=\"pitch-links\">Verify without trust: <a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a> &middot; <a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a> &middot; <a href=\"https://sharbh.dev/docs/guides/proof/\" rel=\"noopener noreferrer\">Containment Proof</a> &middot; <a href=\"https://sharbh.dev/docs/guides/diligence/\" rel=\"noopener noreferrer\">90-Second Diligence</a></p>\n\
+</div>\n\
+</section>\n",
+        html_escape(cta_href),
+        html_escape(cta_label),
+    )
+}
+
+fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+    let total_gates = data.gates.primary.len() + data.gates.pqc.len();
+    let g2_tasks = data.g2.tasks.len();
+    let modules = bundle.modules.len();
+    let toolchains = data.toolchains.len();
+    let walkthrough = render_pitch_walkthrough_section(
+        "walkthrough",
+        "https://sharbh.dev/investors/",
+        "Open Full Sharbh Deck",
+        None,
+    );
+    format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Investors</p>\n\
+<div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Informational Thesis Only:</strong></span> \
+This page is not an offer or solicitation to sell securities. At <code>v{}</code>, Sharbh and Shulni are pre-revenue and pre-incorporation under SharbhDev. \
+Entity formation targets Pilot #1 LOI. Qualified legal counsel must review public investor text prior to any future offering.</div>\n\
+<section class=\"hero-center\">\n\
+<div class=\"hero-pills\"><span class=\"eyebrow\">SHARBH TRINITY &middot; ACT-2 LABS (10% GATED R&amp;D)</span><span class=\"status-pill status-pill--info\">v{} &middot; Apache-2.0</span></div>\n\
+<h1 class=\"gradient-text\">Shulni (.sn) Investor Brief</h1>\n\
+<p class=\"lead\">An explicit, memory-safe systems language built for strict ISO C11 and WASI 0.3 emission, gated behind public stop-loss rules with zero dependency edges into the primary Sharbh ADE.</p>\n\
+<div class=\"hero-pills\">\
+<span class=\"badge-pill\">v{}</span>\
+<span class=\"badge-pill\">{total_gates} Gates</span>\
+<span class=\"badge-pill\">{g2_tasks} G2 LLM Tasks</span>\
+<span class=\"badge-pill\">{modules} Verified .sn Waves</span>\
+<span class=\"badge-pill\">{toolchains} C11 Toolchains</span>\
+<span class=\"badge-pill\">Apache-2.0</span>\
+</div>\n\
+<div class=\"btn-row\">\
+<a class=\"btn btn-primary\" href=\"https://sharbh.dev/investors/#labs\" rel=\"noopener noreferrer\">Full 10-Slide Sharbh Deck {}</a>\
+<a class=\"btn\" href=\"{}\">{} Explore Verified Waves</a>\
+<a class=\"btn\" href=\"{}\">Inspect Gate Ledger</a>\
+</div>\n\
+</section>\n\
+{walkthrough}\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trinity Priority Split &amp; Stop-Loss Rules</h2></div></div>\n\
+<div class=\"grid grid-3\">\
+<div class=\"card\"><div class=\"eyebrow\">90% ACT-1 CORE</div><h3>Sharbh (sr / srx)</h3><p class=\"muted\">Primary pure-Rust Agentic Development Environment and local-first enterprise control plane. Ships independently with zero Track B build or runtime dependency.</p></div>\
+<div class=\"card card--active\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Shulni (sn / .sn)</h3><p class=\"muted\">Secondary language R&amp;D targeting deterministic ISO C11 output, bounded SRAM ceilings, and token-compact stdlib indexing for local models.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">STOP-LOSS GATES</div><h3>Public ADR-0009 Rules</h3><p class=\"muted\">All Shulni milestones pass public measurable gates with zero Cargo edges into Sharbh Track A. If a gate stalls, Act-1 Sharbh continues unblocked.</p></div>\
+</div>\n\
+</section>\n\
+<section>\n\
+<div class=\"card\">\n\
+<div class=\"eyebrow\">PRIMARY DILIGENCE</div>\n\
+<h2>Inspect Code, Proofs, and Strategic Docs</h2>\n\
+<ul>\
+<li><a href=\"{}\">Verified .sn Wave Gallery</a> &mdash; build-time compiled source, sidecars, and emitted ISO C11.</li>\
+<li><a href=\"{}\">Gates &amp; G2 Benchmarks</a> &mdash; canonical ledger across {total_gates} gates and {g2_tasks} LLM benchmark tasks.</li>\
+<li><a href=\"{}\">Grammar, Stdlib &amp; Toolchains</a> &mdash; compact EBNF, stdlib index, and {toolchains} C11 compiler targets.</li>\
+<li><a href=\"https://sharbh.dev/docs/guides/business/\" rel=\"noopener noreferrer\">Business Model (Target Model &mdash; Pre-Revenue Hypothesis)</a></li>\
+<li><a href=\"https://sharbh.dev/docs/guides/venture/\" rel=\"noopener noreferrer\">Venture Readiness &amp; 90/10 Split</a></li>\
+<li><a href=\"https://sharbh.dev/docs/guides/diligence/\" rel=\"noopener noreferrer\">90-Second Diligence Guide</a></li>\
+</ul>\n\
+<p class=\"muted\">Direct contact: <a href=\"mailto:investors@sharbh.dev\">investors@sharbh.dev</a> (informational inquiries only).</p>\n\
+</div>\n\
+</section>\n",
+        html_escape(&resolver.href("/")),
+        icon("shield-alert"),
+        html_escape(&data.version),
+        html_escape(&data.version),
+        html_escape(&data.version),
+        icon("arrow-right"),
+        html_escape(&resolver.href("/waves/")),
+        icon("code"),
+        html_escape(&resolver.href("/gates/")),
+        html_escape(&resolver.href("/waves/")),
+        html_escape(&resolver.href("/gates/")),
+        html_escape(&resolver.href("/reference/")),
     )
 }
 

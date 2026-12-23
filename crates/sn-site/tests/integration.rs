@@ -48,6 +48,22 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(manifest.max_page_gzip_bytes <= 153_600);
     assert!(out.join("_headers").is_file());
     assert!(out.join("_redirects").is_file());
+    assert!(out.join("investors/index.html").is_file());
+    let headers = fs::read_to_string(out.join("_headers")).map_err(|e| e.to_string())?;
+    assert!(headers.contains("\n/investors/*\n"));
+    let investors_html =
+        fs::read_to_string(out.join("investors/index.html")).map_err(|e| e.to_string())?;
+    for needle in [
+        "<video",
+        "crossorigin=\"anonymous\"",
+        "investors@sharbh.dev",
+        "pitch-v0.0.1-r3",
+    ] {
+        assert!(
+            investors_html.contains(needle),
+            "investors/index.html missing {needle}"
+        );
+    }
     assert!(out.join("spec/stdlib-index.yaml").is_file());
     assert!(out.join("spec/grammar.lark").is_file());
 
@@ -184,6 +200,7 @@ fn gh_pages_target_rewrites_base_path_and_keeps_canonical_origin() -> Result<(),
     assert_eq!(manifest.broken_link_count, 0);
     assert!(out.join(".nojekyll").is_file());
     assert!(!out.join("_headers").exists());
+    assert!(!out.join("investors/index.html").exists());
 
     let home = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
     assert!(home.contains("href=\"/shulni/waves/\""));

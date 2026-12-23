@@ -227,7 +227,8 @@ pub fn verify_site_with_arcade(
             )));
         }
 
-        let allow_sharbh_pitch_media = target == SiteTarget::Website && rel_out == "index.html";
+        let allow_sharbh_pitch_media = target == SiteTarget::Website
+            && (rel_out == "index.html" || rel_out == "investors/index.html");
         check_external_assets(path, &html, allow_sharbh_pitch_media)?;
         check_img_dimensions(path, &html)?;
         check_ids_and_labels(path, &html)?;
