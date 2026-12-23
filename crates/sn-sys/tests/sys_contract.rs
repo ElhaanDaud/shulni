@@ -2,9 +2,9 @@
 
 use sn_base::{
     Aad, COMPOSITE_PREFIX, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
-    CryptoSuite, DomainTag, LeaseError, PQC_ENVELOPE_HEADER_BYTES, Secret, TargetProfile,
-    XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_LABEL, XWING_PK_X_BYTES,
-    XWING_SS_M_BYTES, XWING_SS_X_BYTES,
+    CryptoSuite, DomainTag, LeaseError, OID_MLDSA65_ED25519_SHA512, PQC_ENVELOPE_HEADER_BYTES,
+    PqcEngine, Secret, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES,
+    XWING_LABEL, XWING_PK_X_BYTES, XWING_SS_M_BYTES, XWING_SS_X_BYTES,
 };
 use sn_sys::{
     APT_WINDOW_SIZE, AdaptiveProportionTest, BlockFfiPools, BlockPoolKind,
@@ -18,14 +18,14 @@ use sn_sys::{
     SHA512_DIGEST_BYTES, SQPOLL_ENABLED, STARTUP_HEALTH_SAMPLES, Sha3_256, Shake128, Shake256,
     SiliconStepping, SpscRing, X25519_BASEPOINT, XWING_CT_BYTES, XWING_PK_BYTES,
     chacha20_poly1305_open, chacha20_poly1305_seal, compsig_keypair_from_seed64,
-    compsig_prehash_m_prime, compsig_sign_deterministic, compsig_verify, ed25519_public_key,
-    ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20, hkdf_sha256_expand,
-    hkdf_sha256_extract, hmac_sha256, mldsa65_keygen_deterministic, mldsa65_sign_deterministic,
-    mldsa65_verify, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
-    mlkem768_keygen_deterministic, mlkem768_validate_ek, poly1305_mac, sha3_256_digest,
-    sha3_512_digest, sha256_digest, sha512_digest, shake128_xof, shake256_xof, x25519,
-    x25519_basepoint, x25519_checked, xchacha20_poly1305_open, xchacha20_poly1305_seal,
-    xwing_combine,
+    compsig_prehash_m_prime, compsig_sign_deterministic, compsig_verify, compsig_verify_with_oid,
+    ed25519_public_key, ed25519_sign, ed25519_verify, ed25519_verify_compsig_leg, hchacha20,
+    hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, mldsa65_keygen_deterministic,
+    mldsa65_sign_deterministic, mldsa65_verify, mlkem768_decapsulate,
+    mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, mlkem768_validate_ek,
+    poly1305_mac, sha3_256_digest, sha3_512_digest, sha256_digest, sha512_digest, shake128_xof,
+    shake256_xof, x25519, x25519_basepoint, x25519_checked, xchacha20_poly1305_open,
+    xchacha20_poly1305_seal, xwing_combine,
 };
 
 #[test]
@@ -1478,4 +1478,245 @@ fn full_compsig_mldsa65_ed25519_and_vault_end_to_end() -> Result<(), CryptoError
         Err(CryptoError::InvalidHandle)
     );
     Ok(())
+}
+
+fn exercise_pqc_engine<E: PqcEngine>(
+    engine: &mut E,
+    xwing_pk: &[u8],
+    xwing_sk: &Secret<sn_base::KemDecapKey>,
+    aead_key: &Secret<sn_base::AeadKey>,
+    seed32: &Secret<sn_base::Seed32>,
+    sign_vk_export: impl FnOnce(
+        &E,
+        &Secret<sn_base::SignKey>,
+    ) -> Result<[u8; COMPSIG_VK_BYTES], CryptoError>,
+) -> Result<(), CryptoError> {
+    // 1. keygen policy guards and metadata.
+    assert_eq!(
+        engine
+            .keygen(CryptoSuite::SlhDsaVerifyOnly, TargetProfile::McuRp2350)
+            .err(),
+        Some(CryptoError::McuSuiteForbidden)
+    );
+    assert_eq!(
+        engine
+            .keygen(CryptoSuite::XWing, TargetProfile::McuRp2350)
+            .err(),
+        Some(CryptoError::DowngradeRejected)
+    );
+    let (handle, sk) =
+        engine.keygen(CryptoSuite::MlDsa65Ed25519Sha512, TargetProfile::McuRp2350)?;
+    assert_eq!(handle.meta.suite, CryptoSuite::MlDsa65Ed25519Sha512);
+    assert_eq!(handle.meta.epoch, 1);
+    assert_ne!(handle.meta.digest_prefix, [0u8; 8]);
+    let vk = sign_vk_export(engine, &sk)?;
+
+    // 2. sign / verify (plus buffer/length/tamper guards and OID check).
+    let domain = DomainTag::new("srx.pqc.engine")?;
+    let msg = b"nine-verb-pqc-engine-payload";
+    let mut short_sig = [0u8; COMPSIG_SIG_BYTES - 1];
+    assert_eq!(
+        engine.sign(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &sk,
+            domain,
+            msg,
+            &mut short_sig
+        ),
+        Err(CryptoError::BufferTooSmall)
+    );
+    let mut sig = [0u8; COMPSIG_SIG_BYTES];
+    let sig_len = engine.sign(
+        CryptoSuite::MlDsa65Ed25519Sha512,
+        &sk,
+        domain,
+        msg,
+        &mut sig,
+    )?;
+    assert_eq!(sig_len, COMPSIG_SIG_BYTES);
+    engine.verify(
+        CryptoSuite::MlDsa65Ed25519Sha512,
+        &vk,
+        domain,
+        msg,
+        &sig[..sig_len],
+    )?;
+    assert_eq!(
+        engine.verify(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk[..COMPSIG_VK_BYTES - 1],
+            domain,
+            msg,
+            &sig,
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        engine.verify(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk,
+            domain,
+            msg,
+            &sig[..COMPSIG_SIG_BYTES - 1],
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut tampered_sig = sig;
+    tampered_sig[COMPSIG_SIG_BYTES - 1] ^= 0x01;
+    assert_eq!(
+        engine.verify(
+            CryptoSuite::MlDsa65Ed25519Sha512,
+            &vk,
+            domain,
+            msg,
+            &tampered_sig,
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+    compsig_verify_with_oid(
+        OID_MLDSA65_ED25519_SHA512,
+        &vk,
+        msg,
+        domain.as_str().as_bytes(),
+        &sig,
+    )?;
+    for bad_oid in ["1.3.101.112", "2.16.840.1.101.3.4.3.18", ""] {
+        assert_eq!(
+            compsig_verify_with_oid(bad_oid, &vk, msg, domain.as_str().as_bytes(), &sig),
+            Err(CryptoError::DowngradeRejected)
+        );
+    }
+
+    // 3. kem_encap / kem_decap / ct_eq (plus implicit rejection and suite/length guards).
+    let mut short_ct = [0u8; XWING_CT_BYTES - 1];
+    assert_eq!(
+        engine
+            .kem_encap(CryptoSuite::XWing, xwing_pk, &mut short_ct)
+            .err(),
+        Some(CryptoError::BufferTooSmall)
+    );
+    let mut ct = [0u8; XWING_CT_BYTES];
+    assert_eq!(
+        engine
+            .kem_encap(CryptoSuite::X25519MlKem768, xwing_pk, &mut ct)
+            .err(),
+        Some(CryptoError::DowngradeRejected)
+    );
+    assert_eq!(
+        engine
+            .kem_encap(CryptoSuite::XWing, &xwing_pk[..XWING_PK_BYTES - 1], &mut ct)
+            .err(),
+        Some(CryptoError::VerificationFailed)
+    );
+    let (ct_len, ss_enc) = engine.kem_encap(CryptoSuite::XWing, xwing_pk, &mut ct)?;
+    assert_eq!(ct_len, XWING_CT_BYTES);
+    assert_eq!(
+        engine
+            .kem_decap(CryptoSuite::XWing, xwing_sk, &ct[..XWING_CT_BYTES - 1])
+            .err(),
+        Some(CryptoError::VerificationFailed)
+    );
+    let ss_dec = engine.kem_decap(CryptoSuite::XWing, xwing_sk, &ct)?;
+    assert!(engine.ct_eq(&ss_enc, &ss_dec)?);
+    let mut bad_ct = ct;
+    bad_ct[0] ^= 0x01;
+    let ss_rej = engine.kem_decap(CryptoSuite::XWing, xwing_sk, &bad_ct)?;
+    assert!(!engine.ct_eq(&ss_enc, &ss_rej)?);
+
+    // 4. seal / open (plus MCU suite ban and tamper check).
+    let aad = Aad::new(b"pqc-engine-aad");
+    let plain_in = b"sealed-via-pqc-engine-trait";
+    let mut sealed = [0u8; 128];
+    assert_eq!(
+        engine.seal(
+            CryptoSuite::Aes256GcmSivHostOnly,
+            aead_key,
+            aad,
+            plain_in,
+            &mut sealed
+        ),
+        Err(CryptoError::McuSuiteForbidden)
+    );
+    let sealed_len = engine.seal(
+        CryptoSuite::XChaCha20Poly1305,
+        aead_key,
+        aad,
+        plain_in,
+        &mut sealed,
+    )?;
+    let mut plain_out = [0u8; 128];
+    let plain_len = engine.open(
+        CryptoSuite::XChaCha20Poly1305,
+        aead_key,
+        aad,
+        &sealed[..sealed_len],
+        &mut plain_out,
+    )?;
+    assert_eq!(&plain_out[..plain_len], plain_in);
+    let mut bad_sealed = sealed;
+    bad_sealed[sealed_len - 1] ^= 0x01;
+    assert_eq!(
+        engine.open(
+            CryptoSuite::XChaCha20Poly1305,
+            aead_key,
+            aad,
+            &bad_sealed[..sealed_len],
+            &mut plain_out,
+        ),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // 5. wrap / unwrap (72 B round-trip and wrong-AAD rejection).
+    let mut wrapped = [0u8; 72];
+    let wrap_len = engine.wrap(
+        CryptoSuite::XChaCha20Poly1305,
+        aead_key,
+        aad,
+        seed32,
+        &mut wrapped,
+    )?;
+    assert_eq!(wrap_len, 72);
+    let _unwrapped = engine.unwrap(
+        CryptoSuite::XChaCha20Poly1305,
+        aead_key,
+        aad,
+        &wrapped[..wrap_len],
+    )?;
+    assert_eq!(
+        engine
+            .unwrap(
+                CryptoSuite::XChaCha20Poly1305,
+                aead_key,
+                Aad::new(b"wrong-aad"),
+                &wrapped[..wrap_len],
+            )
+            .err(),
+        Some(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}
+
+#[test]
+fn pqc_engine_trait_nine_verbs_and_ct_eq_on_mcu_static_vault() -> Result<(), CryptoError> {
+    let mut vault = McuStaticVault::<16>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let mut samples = [0u8; STARTUP_HEALTH_SAMPLES];
+    for (i, b) in samples.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(37).wrapping_add(17);
+    }
+    vault.entropy_mut().feed_raw_slice(&samples)?;
+
+    let (xwing_pk, xwing_sk) = vault.generate_xwing_keypair()?;
+    let exported_pk = vault.export_xwing_pk(&xwing_sk)?;
+    assert_eq!(exported_pk, xwing_pk);
+    let aead_key = vault.generate_aead_key()?;
+    let seed32 = vault.generate_seed32()?;
+
+    exercise_pqc_engine(
+        &mut vault,
+        &exported_pk,
+        &xwing_sk,
+        &aead_key,
+        &seed32,
+        McuStaticVault::export_compsig_vk,
+    )
 }

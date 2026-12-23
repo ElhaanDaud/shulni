@@ -39,7 +39,8 @@ pub use mldsa65::{
     COMPSIG_SK_BYTES, COMPSIG_VK_BYTES, MLDSA65_MAX_CTX_BYTES, MLDSA65_RND_BYTES,
     MLDSA65_SEED_BYTES, MLDSA65_SIG_BYTES, MLDSA65_SK_BYTES, MLDSA65_VK_BYTES,
     compsig_keypair_from_seed32, compsig_keypair_from_seed64, compsig_sign_deterministic,
-    compsig_verify, mldsa65_keygen_deterministic, mldsa65_sign_deterministic, mldsa65_verify,
+    compsig_verify, compsig_verify_with_oid, mldsa65_keygen_deterministic,
+    mldsa65_sign_deterministic, mldsa65_verify,
 };
 pub use mlkem768::{
     MLKEM768_CT_BYTES, MLKEM768_DK_BYTES, MLKEM768_EK_BYTES, MLKEM768_ENCAP_SEED_BYTES,

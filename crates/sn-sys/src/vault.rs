@@ -7,10 +7,10 @@ use core::hint::black_box;
 
 use sn_base::{
     Aad, AeadKey, COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_RAND_BYTES, CryptoError, CryptoSuite,
-    DomainTag, KemDecapKey, PQC_ENVELOPE_HEADER_BYTES, PqcEnvelopeHeader, Secret, Seed32,
-    SharedSecret, SignKey, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES,
-    XWING_CT_X_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, ct_eq_bytes, validate_sign_suite,
-    validate_suite_for_profile,
+    DomainTag, KemDecapKey, KeyHandle, KeyMeta, PQC_ENVELOPE_HEADER_BYTES, PqcEngine,
+    PqcEnvelopeHeader, Secret, Seed32, SharedSecret, SignKey, TargetProfile, XCHACHA20_NONCE_BYTES,
+    XCHACHA20_TAG_BYTES, XWING_CT_X_BYTES, XWING_PK_X_BYTES, XWING_SS_M_BYTES, ct_eq_bytes,
+    validate_sign_suite, validate_suite_for_profile,
 };
 
 use crate::aead::{xchacha20_poly1305_open_parts, xchacha20_poly1305_seal_parts};
@@ -28,7 +28,7 @@ use crate::mlkem768::{
     XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, xwing_decapsulate,
     xwing_encapsulate_deterministic, xwing_keygen_deterministic,
 };
-use crate::sha3::xwing_combine;
+use crate::sha3::{sha3_256_digest, xwing_combine};
 use crate::x25519::{X25519_KEY_BYTES, x25519_basepoint, x25519_checked};
 
 const SLOT_SECRET_BYTES: usize = 32;
@@ -704,5 +704,189 @@ impl<const SLOTS: usize> McuStaticVault<SLOTS> {
     /// Revokes and zeroizes a `SignKey` handle, advancing the slot generation.
     pub fn revoke_sign_key(&mut self, handle: Secret<SignKey>) -> Result<(), CryptoError> {
         self.revoke_slot(handle.index(), handle.generation(), SlotKind::SignKey)
+    }
+
+    /// Exports the non-secret hybrid `COMPSIG` verification key for a vault signing handle.
+    pub fn export_compsig_vk(
+        &self,
+        sk: &Secret<SignKey>,
+    ) -> Result<[u8; COMPSIG_VK_BYTES], CryptoError> {
+        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::CompsigSeed)?;
+        let (vk, mut full_sk) = compsig_keypair_from_seed32(&seed);
+        zeroize_bytes(&mut seed);
+        zeroize_bytes(&mut full_sk);
+        Ok(vk)
+    }
+
+    /// Exports the non-secret hybrid `X-Wing` public key for a vault KEM handle.
+    pub fn export_xwing_pk(
+        &self,
+        sk: &Secret<KemDecapKey>,
+    ) -> Result<[u8; XWING_PK_BYTES], CryptoError> {
+        let mut seed = *self.get_slot_bytes(sk.index(), sk.generation(), SlotKind::XWingSeed)?;
+        let pk = xwing_keygen_deterministic(&seed);
+        zeroize_bytes(&mut seed);
+        Ok(pk)
+    }
+}
+
+impl<const SLOTS: usize> PqcEngine for McuStaticVault<SLOTS> {
+    fn keygen(
+        &mut self,
+        suite: CryptoSuite,
+        profile: TargetProfile,
+    ) -> Result<(KeyHandle, Secret<SignKey>), CryptoError> {
+        validate_sign_suite(suite, profile)?;
+        validate_sign_suite(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::MlDsa65Ed25519Sha512) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        let (vk, sk) = self.generate_compsig_keypair()?;
+        let digest = sha3_256_digest(&vk);
+        let digest_prefix = [
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ];
+        let key_id = u64::from_le_bytes([
+            digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14],
+            digest[15],
+        ]);
+        let epoch = sk.generation();
+        let raw = (u64::from(epoch) << 32) | u64::from(sk.index());
+        Ok((
+            KeyHandle {
+                raw,
+                meta: KeyMeta {
+                    suite,
+                    key_id,
+                    epoch,
+                    digest_prefix,
+                },
+            },
+            sk,
+        ))
+    }
+
+    fn kem_encap(
+        &mut self,
+        suite: CryptoSuite,
+        peer_pk: &[u8],
+        ct_out: &mut [u8],
+    ) -> Result<(usize, Secret<SharedSecret>), CryptoError> {
+        validate_suite_for_profile(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::XWing) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        let pk_arr: &[u8; XWING_PK_BYTES] = peer_pk
+            .try_into()
+            .map_err(|_| CryptoError::VerificationFailed)?;
+        if ct_out.len() < XWING_CT_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let (ct, ss) = self.xwing_encapsulate(pk_arr)?;
+        ct_out[..XWING_CT_BYTES].copy_from_slice(&ct);
+        Ok((XWING_CT_BYTES, ss))
+    }
+
+    fn kem_decap(
+        &mut self,
+        suite: CryptoSuite,
+        sk: &Secret<KemDecapKey>,
+        ct: &[u8],
+    ) -> Result<Secret<SharedSecret>, CryptoError> {
+        validate_suite_for_profile(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::XWing) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        let ct_arr: &[u8; XWING_CT_BYTES] =
+            ct.try_into().map_err(|_| CryptoError::VerificationFailed)?;
+        self.xwing_decapsulate(sk, ct_arr)
+    }
+
+    fn sign(
+        &mut self,
+        suite: CryptoSuite,
+        sk: &Secret<SignKey>,
+        domain: DomainTag<'_>,
+        msg: &[u8],
+        sig_out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        self.check_compsig_suite(suite)?;
+        if sig_out.len() < COMPSIG_SIG_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let sig = self.sign_compsig(suite, sk, domain, msg)?;
+        sig_out[..COMPSIG_SIG_BYTES].copy_from_slice(&sig);
+        Ok(COMPSIG_SIG_BYTES)
+    }
+
+    fn verify(
+        &self,
+        suite: CryptoSuite,
+        vk: &[u8],
+        domain: DomainTag<'_>,
+        msg: &[u8],
+        sig: &[u8],
+    ) -> Result<(), CryptoError> {
+        validate_suite_for_profile(suite, self.profile)?;
+        if !matches!(suite, CryptoSuite::MlDsa65Ed25519Sha512) {
+            return Err(CryptoError::DowngradeRejected);
+        }
+        let vk_arr: &[u8; COMPSIG_VK_BYTES] =
+            vk.try_into().map_err(|_| CryptoError::VerificationFailed)?;
+        let sig_arr: &[u8; COMPSIG_SIG_BYTES] = sig
+            .try_into()
+            .map_err(|_| CryptoError::VerificationFailed)?;
+        self.verify_compsig(suite, vk_arr, domain, msg, sig_arr)
+    }
+
+    fn seal(
+        &mut self,
+        suite: CryptoSuite,
+        key: &Secret<AeadKey>,
+        aad: Aad<'_>,
+        plaintext: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        McuStaticVault::seal(self, suite, key, aad, plaintext, out)
+    }
+
+    fn open(
+        &self,
+        suite: CryptoSuite,
+        key: &Secret<AeadKey>,
+        aad: Aad<'_>,
+        ciphertext: &[u8],
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        McuStaticVault::open(self, suite, key, aad, ciphertext, out)
+    }
+
+    fn wrap(
+        &mut self,
+        suite: CryptoSuite,
+        kek: &Secret<AeadKey>,
+        aad: Aad<'_>,
+        target: &Secret<Seed32>,
+        out: &mut [u8],
+    ) -> Result<usize, CryptoError> {
+        McuStaticVault::wrap_seed(self, suite, kek, aad, target, out)
+    }
+
+    fn unwrap(
+        &mut self,
+        suite: CryptoSuite,
+        kek: &Secret<AeadKey>,
+        aad: Aad<'_>,
+        wrapped: &[u8],
+    ) -> Result<Secret<Seed32>, CryptoError> {
+        McuStaticVault::unwrap_seed(self, suite, kek, aad, wrapped)
+    }
+
+    fn ct_eq(
+        &self,
+        a: &Secret<SharedSecret>,
+        b: &Secret<SharedSecret>,
+    ) -> Result<bool, CryptoError> {
+        McuStaticVault::ct_eq_shared(self, a, b)
     }
 }

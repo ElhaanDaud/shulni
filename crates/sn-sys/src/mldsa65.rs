@@ -5,7 +5,7 @@ use core::hint::black_box;
 
 use sn_base::{
     COMPSIG_M_PRIME_FIXED_BYTES, COMPSIG_MLDSA65_ED25519_LABEL, COMPSIG_RAND_BYTES, CryptoError,
-    ct_eq_bytes,
+    ct_eq_bytes, validate_compsig_oid,
 };
 
 use crate::digest::compsig_prehash_m_prime;
@@ -1205,4 +1205,16 @@ pub fn compsig_verify(
     } else {
         Err(CryptoError::VerificationFailed)
     }
+}
+
+/// Verifies a full hybrid `COMPSIG` signature only when `oid` equals `OID_MLDSA65_ED25519_SHA512`.
+pub fn compsig_verify_with_oid(
+    oid: &str,
+    vk: &[u8; COMPSIG_VK_BYTES],
+    msg: &[u8],
+    ctx: &[u8],
+    sig: &[u8; COMPSIG_SIG_BYTES],
+) -> Result<(), CryptoError> {
+    validate_compsig_oid(oid)?;
+    compsig_verify(vk, msg, ctx, sig)
 }
