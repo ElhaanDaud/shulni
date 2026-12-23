@@ -3,7 +3,13 @@ use std::process::ExitCode;
 fn print_usage() {
     println!("Usage: cargo xtask <command> [args]");
     println!(
-        "  docs check              Validate headers, links, ASD-STE100 rules, Mermaid, arXiv, and crate versions"
+        "  docs check [--strict]   Validate headers, links, ASD-STE100 rules, Mermaid, dossiers, and versions"
+    );
+    println!(
+        "  changelog check         Validate CHANGELOG.d/ fragments and CHANGELOG.md alignment"
+    );
+    println!(
+        "  changelog fold          Merge CHANGELOG.d/ fragments into CHANGELOG.md under [Unreleased]"
     );
     println!(
         "  plan sync               Regenerate plan/README.md dashboard, Mermaid DAG, and Kanban table"
@@ -37,8 +43,16 @@ fn run() -> Result<(), String> {
     let root = sn_xtask::detect_repo_root()?;
     match cmd {
         "docs" => match args.get(1).map(String::as_str) {
-            Some("check") => sn_xtask::docs::check(&root),
+            Some("check") => {
+                let strict = args.iter().skip(2).any(|a| a == "--strict");
+                sn_xtask::docs::check_with_options(&root, strict)
+            }
             other => Err(format!("Unknown docs subcommand: {other:?}")),
+        },
+        "changelog" => match args.get(1).map(String::as_str) {
+            Some("check") => sn_xtask::changelog::check(&root),
+            Some("fold") => sn_xtask::changelog::fold(&root),
+            other => Err(format!("Unknown changelog subcommand: {other:?}")),
         },
         "plan" => match args.get(1).map(String::as_str) {
             Some("sync") => sn_xtask::plan::sync(&root),

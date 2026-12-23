@@ -1,0 +1,59 @@
+name: Soak
+
+on:
+  schedule:
+    - cron: '0 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Soak execution mode'
+        required: true
+        default: 'smoke'
+        type: choice
+        options:
+          - smoke
+          - soak
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    name: Release soak (${{ github.event_name == 'schedule' && 'soak' || inputs.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run release soak loop on sn-base, sn-sys, and srx-sn
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODE="${{ github.event_name == 'schedule' && 'soak' || inputs.mode }}"
+          ITERS=3
+          if [[ "${MODE}" == "soak" ]]; then
+            ITERS=20
+          fi
+          cargo test --release --workspace --no-run
+          START_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for i in $(seq 1 "${ITERS}"); do
+            echo "Soak iteration ${i}/${ITERS} (${MODE})"
+            cargo test --release -p sn-base -p sn-sys --lib
+          done
+          cargo test --release -p srx-sn
+          END_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          printf '{"mode":"%s","iterations":%d,"started_at":"%s","finished_at":"%s","status":"pass"}\n' \
+            "${MODE}" "${ITERS}" "${START_TS}" "${END_TS}" > soak-report.json
+
+      - name: Upload soak report artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-report
+          path: soak-report.json
+          retention-days: 14
+          if-no-files-found: warn

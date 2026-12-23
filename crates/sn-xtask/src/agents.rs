@@ -84,7 +84,9 @@ pub fn build_projected_files(repo_root: &Path) -> Result<BTreeMap<String, String
         ),
     );
 
+    let mut door_slugs = BTreeSet::new();
     for d in &doors {
+        door_slugs.insert(d.slug.as_str());
         let cmd_md = format!(
             "---\ndescription: {}\n---\n\n{}\n",
             d.description,
@@ -107,6 +109,35 @@ pub fn build_projected_files(repo_root: &Path) -> Result<BTreeMap<String, String
             d.body.trim()
         );
         out.insert(format!(".agents/skills/{}/SKILL.md", d.slug), skill_md);
+    }
+
+    // Mirror hand-authored skills (those without a matching door slug) to `.claude/skills/`.
+    let skills_root = repo_root.join(".agents/skills");
+    if skills_root.is_dir() {
+        let mut entries = fs::read_dir(&skills_root)
+            .map_err(|e| format!("Failed reading .agents/skills/: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Failed iterating .agents/skills/: {e}"))?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if door_slugs.contains(name.as_str()) {
+                continue;
+            }
+            let skill_file = path.join("SKILL.md");
+            if !skill_file.is_file() {
+                continue;
+            }
+            let raw = fs::read_to_string(&skill_file)
+                .map_err(|e| format!("Failed reading '.agents/skills/{name}/SKILL.md': {e}"))?;
+            out.insert(format!(".claude/skills/{name}/SKILL.md"), raw);
+        }
     }
 
     let hook_cmd = "cargo xtask hook pre-tool";
@@ -186,6 +217,7 @@ fn find_orphan_doors(repo_root: &Path, expected: &BTreeSet<&str>) -> Result<Vec<
     let mut orphans = Vec::new();
     for (dir, ext) in [
         (".claude/commands", "md"),
+        (".claude/skills", "md"),
         (".cursor/commands", "md"),
         (".opencode/commands", "md"),
         (".gemini/commands", "toml"),

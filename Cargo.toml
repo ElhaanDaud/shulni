@@ -10,6 +10,7 @@ exclude = [
     "crates/sn-xtask",
     "crates/sn-arcade",
     "crates/sn-arcade-sys",
+    "fuzz",
 ]
 
 [workspace.package]

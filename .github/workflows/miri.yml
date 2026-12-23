@@ -1,0 +1,41 @@
+name: Miri Memory Safety
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/sn-base/**'
+      - 'crates/sn-sys/**'
+      - 'crates/srx-sn/**'
+      - '.github/workflows/miri.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  miri:
+    name: miri (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install nightly Rust toolchain with Miri
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+
+      - name: Run Miri Stacked Borrows (blocking) and Tree Borrows (advisory)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in sn-base sn-sys srx-sn; do
+            echo "::group::Miri Stacked Borrows: ${pkg}"
+            MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p "${pkg}" --lib
+            echo "::endgroup::"
+            echo "::group::Miri Tree Borrows (advisory): ${pkg}"
+            MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" cargo +nightly miri test -p "${pkg}" --lib || echo "::warning::Tree Borrows advisory check reported issues for ${pkg}"
+            echo "::endgroup::"
+          done

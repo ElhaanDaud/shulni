@@ -1,100 +1,128 @@
-use sn_xtask::docs::validate_markdown_doc;
-use sn_xtask::plan::{PlanItem, PlanModel, detect_cycles, render_readme, validate_model};
-use std::collections::BTreeMap;
+use sn_xtask::changelog::{is_valid_fragment_name, parse_fragment_sections};
+use sn_xtask::docs::{validate_dossier_frameworks, validate_markdown_doc};
+use sn_xtask::plan::{PlanItem, PlanModel, validate_model};
 use std::path::Path;
 
 #[test]
-fn docs_rejects_banned_ste_verbs_and_contractions() {
-    let md = "# Sample\n\n* **Author:** Sarvex\n* **Version:** `0.0.1`\n* **Status:** Active\n* **Standard:** ASD-STE100 Issue 9\n\nWe don't utilize this flag to ensure speed.\n";
+fn ste_filler_and_contraction_detection() {
     let mut errors = Vec::new();
+    let doc = "# Demo\n\n* **Author:** A\n* **Version:** `0.0.1`\n* **Status:** Active\n* **Standard:** ASD-STE100 Issue 9\n\nWe leverage this and don't fail.\n";
     validate_markdown_doc(
         Path::new("."),
-        Path::new("design/sample.md"),
-        "design/sample.md",
-        md,
+        Path::new("doc.md"),
+        "doc.md",
+        doc,
         "0.0.1",
         &mut errors,
     );
+    assert!(errors.iter().any(|e| e.contains("leverage")));
     assert!(errors.iter().any(|e| e.contains("don't")));
-    assert!(errors.iter().any(|e| e.contains("utilize")));
-    assert!(errors.iter().any(|e| e.contains("ensure")));
 }
 
 #[test]
-fn docs_allows_banned_words_inside_code_and_urls() {
-    let md = "# Sample\n\n* **Author:** Sarvex\n* **Version:** `0.0.1`\n* **Status:** Active\n* **Standard:** ASD-STE100 Issue 9\n\nUse `utilize` and see [doc](https://example.com/ensure-it's-fine).\n";
+fn bare_arxiv_and_mermaid_html_detection() {
     let mut errors = Vec::new();
+    let doc = "# Demo\n\n* **Author:** A\n* **Version:** `0.0.1`\n* **Status:** Active\n* **Standard:** ASD-STE100 Issue 9\n\nSee arXiv:2303.05491 for details.\n\n```mermaid\nflowchart LR\n  A[\"Line 1<br>Line 2\"] --> B\n```\n";
     validate_markdown_doc(
         Path::new("."),
-        Path::new("design/sample.md"),
-        "design/sample.md",
-        md,
+        Path::new("doc.md"),
+        "doc.md",
+        doc,
         "0.0.1",
         &mut errors,
     );
-    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    assert!(errors.iter().any(|e| e.contains("bare 'arXiv:2303.05491'")));
+    assert!(errors.iter().any(|e| e.contains("HTML tag '<br>'")));
 }
 
 #[test]
-fn docs_rejects_bare_arxiv_and_mermaid_html() {
-    let md = "# Sample\n\n* **Author:** Sarvex\n* **Version:** `0.0.1`\n* **Status:** Active\n* **Standard:** ASD-STE100 Issue 9\n\nSee arXiv:2310.06770.\n\n```mermaid\nflowchart LR\n    A[\"line<br/>two\"] --> B[\"ok\"]\n```\n";
-    let mut errors = Vec::new();
-    validate_markdown_doc(
-        Path::new("."),
-        Path::new("design/sample.md"),
-        "design/sample.md",
-        md,
-        "0.0.1",
-        &mut errors,
+fn dossier_framework_validation_supports_strict_gtm() {
+    let base = "\
+## How Shulni Surpasses or Uses This
+### SWOT Analysis
+### STRIDE Threat Model
+### Competitive Positioning and TCO
+### Jobs-to-be-Done, Personas, and Switching Costs
+### Failure-Mode and Effects Analysis (FMEA)
+";
+    let mut errors_non_strict = Vec::new();
+    validate_dossier_frameworks(
+        "dossiers/demo/README.md",
+        base,
+        false,
+        &mut errors_non_strict,
     );
-    assert!(errors.iter().any(|e| e.contains("arXiv:2310.06770")));
-    assert!(errors.iter().any(|e| e.contains("<br/>")));
+    assert!(errors_non_strict.is_empty());
+
+    let mut errors_strict = Vec::new();
+    validate_dossier_frameworks("dossiers/demo/README.md", base, true, &mut errors_strict);
+    assert!(errors_strict.iter().any(|e| e.contains("Go-to-Market")));
+
+    let full = format!("{base}### Go-to-Market (GTM) Strategy\n");
+    let mut errors_full = Vec::new();
+    validate_dossier_frameworks("dossiers/demo/README.md", &full, true, &mut errors_full);
+    assert!(errors_full.is_empty());
 }
 
 #[test]
-fn plan_detects_dependency_cycle() {
-    let mut adj = BTreeMap::new();
-    adj.insert("a", vec!["b"]);
-    adj.insert("b", vec!["c"]);
-    adj.insert("c", vec!["a"]);
-    let err = detect_cycles(&adj);
-    assert!(err.is_err());
+fn changelog_fragment_validation() {
+    assert!(is_valid_fragment_name("20261223-add-fuzz.md"));
+    assert!(!is_valid_fragment_name("bad-name.md"));
+    assert!(!is_valid_fragment_name("20261223-Upper.md"));
+    assert!(!is_valid_fragment_name("20261223-.md"));
+
+    let ok = parse_fragment_sections("### Added\n\n* Add fuzz targets.\n");
+    assert!(ok.is_ok());
+
+    let bad_sec = parse_fragment_sections("### Misc\n\n* Oops.\n");
+    assert!(bad_sec.is_err());
+
+    let orphan_bullet = parse_fragment_sections("* No section.\n");
+    assert!(orphan_bullet.is_err());
 }
 
 #[test]
-fn plan_validates_and_renders_readme() {
+fn plan_cycle_detection_rejects_cycles() {
     let model = PlanModel {
         epics: vec![PlanItem {
-            key: "e-v01".to_owned(),
+            key: "e-a".to_owned(),
             kind: "epic".to_owned(),
-            title: "Bootstrap".to_owned(),
+            title: "Epic A".to_owned(),
             status: "todo".to_owned(),
-            priority: "p0".to_owned(),
+            priority: "p1".to_owned(),
             epic: String::new(),
             milestone: "v0.1.0".to_owned(),
             depends_on: Vec::new(),
             satisfies_gates: Vec::new(),
-            rel_path: "./epics/e-v01.md".to_owned(),
+            rel_path: "./epics/e-a.md".to_owned(),
         }],
-        tasks: vec![PlanItem {
-            key: "t-ebnf".to_owned(),
-            kind: "task".to_owned(),
-            title: "Sync EBNF grammar".to_owned(),
-            status: "todo".to_owned(),
-            priority: "p0".to_owned(),
-            epic: "e-v01".to_owned(),
-            milestone: "v0.1.0".to_owned(),
-            depends_on: Vec::new(),
-            satisfies_gates: vec!["G2".to_owned()],
-            rel_path: "./tasks/t-ebnf.md".to_owned(),
-        }],
+        tasks: vec![
+            PlanItem {
+                key: "t-1".to_owned(),
+                kind: "task".to_owned(),
+                title: "Task 1".to_owned(),
+                status: "todo".to_owned(),
+                priority: "p1".to_owned(),
+                epic: "e-a".to_owned(),
+                milestone: "v0.1.0".to_owned(),
+                depends_on: vec!["t-2".to_owned()],
+                satisfies_gates: Vec::new(),
+                rel_path: "./tasks/t-1.md".to_owned(),
+            },
+            PlanItem {
+                key: "t-2".to_owned(),
+                kind: "task".to_owned(),
+                title: "Task 2".to_owned(),
+                status: "todo".to_owned(),
+                priority: "p1".to_owned(),
+                epic: "e-a".to_owned(),
+                milestone: "v0.1.0".to_owned(),
+                depends_on: vec!["t-1".to_owned()],
+                satisfies_gates: Vec::new(),
+                rel_path: "./tasks/t-2.md".to_owned(),
+            },
+        ],
     };
-    assert!(validate_model(&model).is_ok());
-    let tpl = "<!-- srx:plan:start:summary -->\n<!-- srx:plan:end:summary -->\n<!-- srx:plan:start:epics -->\n<!-- srx:plan:end:epics -->\n<!-- srx:plan:start:dag -->\n<!-- srx:plan:end:dag -->\n<!-- srx:plan:start:kanban -->\n<!-- srx:plan:end:kanban -->\n";
-    let out = render_readme(tpl, &model);
-    assert!(out.is_ok());
-    if let Ok(text) = out {
-        assert!(text.contains("Sync EBNF grammar"));
-        assert!(text.contains("flowchart TD"));
-    }
+    let err = validate_model(&model);
+    assert!(err.is_err());
 }

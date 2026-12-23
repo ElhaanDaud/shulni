@@ -1,0 +1,48 @@
+name: docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  canon-and-xtask:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check sn-xtask formatting, clippy, and tests
+        run: |
+          cargo fmt --manifest-path crates/sn-xtask/Cargo.toml -- --check
+          cargo clippy --manifest-path crates/sn-xtask/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path crates/sn-xtask/Cargo.toml
+
+      - name: Run documentation, plan, agents, gates, and changelog checks
+        run: |
+          cargo xtask docs check
+          cargo xtask plan check
+          cargo xtask agents check
+          cargo xtask gates check
+          cargo xtask changelog check
+
+      - name: Verify zero tracked JavaScript files and zero shell scripts under scripts/
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git ls-files '*.js')"
+          test -z "$(find scripts -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.ps1' \) 2>/dev/null || true)"

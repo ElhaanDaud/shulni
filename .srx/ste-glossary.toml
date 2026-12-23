@@ -1,0 +1,61 @@
+# Shulni ASD-STE100 Issue 9 project glossary (zero copyrighted ASD dictionary text).
+# Users may pass a local licensed ASD-STE100 dictionary path at runtime.
+
+schema_version = 1
+standard = "ASD-STE100 Issue 9"
+ip_notice = "Contains only Shulni Technical Names and Technical Verbs. Do not commit ASD copyrighted dictionary files."
+
+[technical_names]
+terms = [
+  "Shulni",
+  "Prangri",
+  "Sharbh",
+  "Shulini",
+  "Pratyangira",
+  "Trinity",
+  "ModuleSeam",
+  "FoundationBridge",
+  "StranglerSeam",
+  "FrameArena",
+  "PaneEpochArena",
+  "CallerArena",
+  "SlabPool",
+  "BufLease",
+  "CryptoArena",
+  "HostOsSlab",
+  "McuStaticVault",
+  "Secret",
+  "SecretLease",
+  "CoreReactor",
+  "BlockFfi",
+  "BlockFfiPools",
+  "SpscRing",
+  "edit-CAS",
+  "SN-INV-01",
+  "Backend Tier 1",
+  "Backend Tier 2",
+  "Backend Tier 3",
+  "Stage 1",
+  "Stage 2a",
+  "Stage 2b",
+  "WASI 0.3",
+  "SRX_ABI_VERSION",
+  "ML-KEM-1024",
+  "ML-DSA-87",
+  "LLGuidance",
+  "llms.txt",
+]
+
+[technical_verbs]
+terms = [
+  "lower",
+  "emit",
+  "scrub",
+  "pin",
+  "fold",
+  "render",
+  "sync",
+  "quarantine",
+  "zeroize",
+  "lease",
+]

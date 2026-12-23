@@ -22,6 +22,7 @@ pub fn pre_commit(repo_root: &Path) -> Result<(), String> {
     crate::plan::check(repo_root)?;
     crate::agents::check(repo_root)?;
     crate::gates::check(repo_root)?;
+    crate::changelog::check(repo_root)?;
 
     let status = Command::new("cargo")
         .current_dir(repo_root)

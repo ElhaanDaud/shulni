@@ -14,6 +14,28 @@ const DOC_DIRS: &[&str] = &[
     "dossiers",
     "research",
     "plan",
+    "learn",
+    "scripts",
+    "CHANGELOG.d",
+    "fuzz",
+];
+
+const DOSSIER_BASE_FRAMEWORKS: &[&str] = &[
+    "### SWOT Analysis",
+    "### STRIDE Threat Model",
+    "### Competitive Positioning and TCO",
+    "### Jobs-to-be-Done, Personas, and Switching Costs",
+    "### Failure-Mode and Effects Analysis (FMEA)",
+];
+
+const DOSSIER_GTM_FRAMEWORK: &str = "### Go-to-Market (GTM) Strategy";
+
+const REQUIRED_ROOT_CONFIGS: &[&str] = &[
+    "rust-toolchain.toml",
+    "rustfmt.toml",
+    "about.toml",
+    ".srx/allowed_signers",
+    ".srx/ste-glossary.toml",
 ];
 
 const ROOT_DOCS: &[&str] = &["README.md", "AGENTS.md", "CONTRIBUTING.md", "DEFERRED.md"];
@@ -48,10 +70,17 @@ const BANNED_CONTRACTIONS: &[&str] = &[
 ];
 
 pub fn check(repo_root: &Path) -> Result<(), String> {
+    check_with_options(repo_root, false)
+}
+
+pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> {
     let version = read_version(repo_root)?;
     let mut errors = Vec::new();
 
     check_crate_versions(repo_root, &version, &mut errors)?;
+    check_root_configs(repo_root, &mut errors);
+    check_no_shell_scripts(repo_root, &mut errors)?;
+    check_research_artifacts(repo_root, &mut errors);
 
     let mut files = Vec::new();
     for rel in ROOT_DOCS {
@@ -83,6 +112,23 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
         validate_markdown_doc(repo_root, path, &rel, &content, &version, &mut errors);
+        if rel.starts_with("dossiers/")
+            && rel != "dossiers/README.md"
+            && rel.ends_with("/README.md")
+        {
+            validate_dossier_frameworks(&rel, &content, strict, &mut errors);
+        }
+    }
+
+    if repo_root.join("fuzz/Cargo.toml").is_file() {
+        let fuzz_cargo = fs::read_to_string(repo_root.join("fuzz/Cargo.toml"))
+            .map_err(|e| format!("Failed reading fuzz/Cargo.toml: {e}"))?;
+        let expected = format!("version = \"{version}\"");
+        if !fuzz_cargo.lines().any(|l| l.trim() == expected) {
+            errors.push(format!(
+                "fuzz/Cargo.toml: crate version must match {expected}."
+            ));
+        }
     }
 
     if repo_root.join("DEFERRED.md").is_file() {
@@ -117,7 +163,8 @@ pub fn validate_markdown_doc(
 ) {
     let is_plan_item = rel.starts_with("plan/epics/") || rel.starts_with("plan/tasks/");
     let is_agents_readme = rel == ".agents/README.md";
-    if !is_plan_item && !is_agents_readme {
+    let is_changelog_fragment = rel.starts_with("CHANGELOG.d/") && rel != "CHANGELOG.d/README.md";
+    if !is_plan_item && !is_agents_readme && !is_changelog_fragment {
         let head = strip_front_matter(content);
         let header_window: String = head.lines().take(24).collect::<Vec<_>>().join("\n");
         let expected_ver = format!("`{version}`");
@@ -398,4 +445,70 @@ fn check_crate_versions(
         }
     }
     Ok(())
+}
+
+fn check_root_configs(repo_root: &Path, errors: &mut Vec<String>) {
+    for rel in REQUIRED_ROOT_CONFIGS {
+        let p = repo_root.join(rel);
+        match fs::metadata(&p) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+            _ => errors.push(format!("Missing or empty required config file '{rel}'.")),
+        }
+    }
+}
+
+fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
+    for dir_name in ["scripts", "benches"] {
+        let dir = repo_root.join(dir_name);
+        if !dir.is_dir() {
+            continue;
+        }
+        for ext in ["sh", "bash", "ps1"] {
+            for p in collect_files_with_ext(&dir, ext)? {
+                let rel = p
+                    .strip_prefix(repo_root)
+                    .map(to_posix)
+                    .unwrap_or_else(|_| to_posix(&p));
+                errors.push(format!(
+                    "{rel}: shell and PowerShell scripts are forbidden under {dir_name}/."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_research_artifacts(repo_root: &Path, errors: &mut Vec<String>) {
+    for rel in ["research/references.bib", "research/receipts.jsonl"] {
+        let p = repo_root.join(rel);
+        if p.exists() {
+            match fs::metadata(&p) {
+                Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+                _ => errors.push(format!("'{rel}' exists but is empty.")),
+            }
+        }
+    }
+}
+
+pub fn validate_dossier_frameworks(
+    rel: &str,
+    content: &str,
+    strict: bool,
+    errors: &mut Vec<String>,
+) {
+    if !content.contains("## How Shulni Surpasses or Uses This") {
+        errors.push(format!(
+            "{rel}: missing required '## How Shulni Surpasses or Uses This' section."
+        ));
+    }
+    for heading in DOSSIER_BASE_FRAMEWORKS {
+        if !content.contains(heading) {
+            errors.push(format!("{rel}: missing required framework '{heading}'."));
+        }
+    }
+    if strict && !content.contains(DOSSIER_GTM_FRAMEWORK) {
+        errors.push(format!(
+            "{rel}: missing required framework '{DOSSIER_GTM_FRAMEWORK}' (--strict)."
+        ));
+    }
 }
