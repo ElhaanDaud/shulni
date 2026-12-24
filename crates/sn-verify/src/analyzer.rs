@@ -922,10 +922,21 @@ impl<'a> Analyzer<'a> {
                     } else {
                         self.var_tys.insert(var.clone(), IrTy::U64);
                         body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
-                        if let Some(LinearForm::Alias(ls)) = lo_form {
+                        // The bounds are evaluated once; a bound that the body mutates
+                        // no longer relates to `var` after the first iteration.
+                        let is_mutated = |p: &str| {
+                            mutated
+                                .iter()
+                                .any(|m| p == m || p.starts_with(&format!("{m}.")))
+                        };
+                        if let Some(LinearForm::Alias(ls)) = lo_form
+                            && !is_mutated(&ls)
+                        {
                             body_env.add_diff(&ls, var, 0);
                         }
-                        if let Some(LinearForm::Alias(hs)) = hi_form {
+                        if let Some(LinearForm::Alias(hs)) = hi_form
+                            && !is_mutated(&hs)
+                        {
                             body_env.add_diff(var, &hs, -1);
                         }
                         let _ = self.eval_stmts(body, body_env, false);

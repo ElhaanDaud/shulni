@@ -1375,3 +1375,55 @@ pub fn good_guarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} requires x <= 
     }
     Ok(())
 }
+
+#[test]
+fn v1_drops_for_range_relation_for_mutated_bound() -> Result<(), String> {
+    let src = "\
+pub fn start_mutated(k: U64) -> U64 ! {} {
+    let a: [U64; 4] = [1; 4]
+    let s: U64 = 0
+    let acc: U64 = 0
+    for i in s..4 {
+        acc = acc + a[s]
+        s += 10
+    }
+    acc
+}
+
+pub fn end_mutated(k: U64) -> U64 ! {} {
+    let a: [U64; 4] = [1; 4]
+    let e: U64 = 4
+    let acc: U64 = 0
+    for i in 0..e {
+        e = 0
+        acc = acc + a[i]
+    }
+    acc
+}
+
+pub fn start_unchanged(k: U64) -> U64 ! {} requires k < 4 {
+    let a: [U64; 4] = [1; 4]
+    let s: U64 = k
+    let acc: U64 = 0
+    for i in s..4 {
+        acc = acc + a[s]
+    }
+    acc
+}
+";
+    let report = verify_source("for_bound.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let rep = report
+        .find_fn("start_mutated")
+        .ok_or("missing start_mutated")?;
+    assert_ne!(
+        rep.verdict,
+        VerifyVerdict::Proved,
+        "unsound proof from a for-range bound that the body mutates: {rep:#?}"
+    );
+    for name in ["end_mutated", "start_unchanged"] {
+        let rep = report.find_fn(name).ok_or(format!("missing {name}"))?;
+        assert_eq!(rep.verdict, VerifyVerdict::Proved, "got {rep:#?}");
+    }
+    Ok(())
+}
