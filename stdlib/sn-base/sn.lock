@@ -6,7 +6,7 @@ manifest_sha256 = "42f3dd15b94ba95071d995f7095443a6427f72ae88e031e38b39fcbab883c
 [[module]]
 name = "crypto"
 path = "src/crypto.sn"
-sha256 = "caa0997aaa7b7949ab987ac3e3de3b17a2e22d0d62bb6d575d0f2be4ff0b82a6"
+sha256 = "85df88d2f27beb85237b5fc3aa6a465f9cca050b960dd6fed595d6e12951cc47"
 imports = []
 
 [[module]]
@@ -42,5 +42,5 @@ imports = []
 [[module]]
 name = "sn_base"
 path = "src/lib.sn"
-sha256 = "1e1074d5a76737105a25a97f1d4138ce3fee696361efe0cc54bb58ab83f32cd4"
+sha256 = "6dd4fe777a69ed5f8069e24a402d6175bf2c4f665b7beceaa5f703cdeaac8e68"
 imports = ["crypto", "inline_buf", "inline_str", "lease", "math", "slice"]

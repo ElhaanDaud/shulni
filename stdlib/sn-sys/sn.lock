@@ -18,7 +18,7 @@ imports = ["sn_base::lease"]
 [[module]]
 name = "sn_base::crypto"
 path = "sn_base/src/crypto.sn"
-sha256 = "caa0997aaa7b7949ab987ac3e3de3b17a2e22d0d62bb6d575d0f2be4ff0b82a6"
+sha256 = "85df88d2f27beb85237b5fc3aa6a465f9cca050b960dd6fed595d6e12951cc47"
 imports = []
 
 [[module]]

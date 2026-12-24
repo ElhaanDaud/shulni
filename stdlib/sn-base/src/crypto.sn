@@ -16,6 +16,10 @@ pub struct PqcEnvelopeHeader {
     ct_len: U32,
 }
 
+pub struct PqcVersionFloor {
+    min_version: U16,
+}
+
 pub enum CryptoSuite {
     X25519MlKem768,
     XWing,
@@ -55,6 +59,24 @@ pub const X25519MLKEM768_SERVER_SHARE_BYTES: U32 = 1120
 pub const MCU_CRYPTO_ARENA_MAX_BYTES: U32 = 24576
 
 pub const PQC_ENVELOPE_VERSION_V1: U16 = 1
+
+pub const PQC_ENVELOPE_VERSION_V2: U16 = 2
+
+pub const CAP_FLAG_PQC_ENVELOPE_V2_BIT: U32 = 17
+
+pub const CAP_FLAG_PQC_ENVELOPE_V2: U64 = 131072
+
+pub const X25519MLKEM768_SS_BYTES: U32 = 64
+
+pub const COMPSIG_VK_BYTES: U32 = 1984
+
+pub const COMPSIG_SIG_BYTES: U32 = 3405
+
+pub const SLHDSA_SHAKE_192S_PK_BYTES: U32 = 48
+
+pub const SLHDSA_SHAKE_192S_SIG_BYTES: U32 = 16224
+
+pub const SLHDSA_MAX_CTX_BYTES: U32 = 255
 
 pub const PQC_ENVELOPE_HEADER_BYTES: U32 = 24
 
@@ -132,4 +154,61 @@ pub fn envelope_header_validate(hdr: &PqcEnvelopeHeader, profile: TargetProfile)
     let suite = suite_from_wire_id(hdr.suite_id)?
     let _ok = validate_suite_for_profile(suite, profile)?
     Ok(suite)
+}
+
+@no_trap
+pub fn version_floor_new_v1() -> PqcVersionFloor ! {} {
+    PqcVersionFloor { min_version: PQC_ENVELOPE_VERSION_V1 }
+}
+
+@no_trap
+pub fn version_floor_from_persisted(min_version: U16) -> Result<PqcVersionFloor, CryptoError> ! {} requires min_version == PQC_ENVELOPE_VERSION_V1 || min_version == PQC_ENVELOPE_VERSION_V2 else Err(CryptoError::InvalidEnvelopeVersion) {
+    Ok(PqcVersionFloor { min_version: min_version })
+}
+
+@no_trap
+pub fn version_floor_min(floor: &PqcVersionFloor) -> U16 ! {} {
+    floor.min_version
+}
+
+@no_trap
+pub fn version_floor_latch_v2(floor: &mut PqcVersionFloor) -> U16 ! {} {
+    floor.min_version = PQC_ENVELOPE_VERSION_V2
+    floor.min_version
+}
+
+@no_trap
+pub fn version_floor_observe_caps(floor: &mut PqcVersionFloor, cap_flags: U64) -> U16 ! {} {
+    if cap_flags & CAP_FLAG_PQC_ENVELOPE_V2 != 0 {
+        floor.min_version = PQC_ENVELOPE_VERSION_V2
+    }
+    floor.min_version
+}
+
+@no_trap
+pub fn version_floor_check(floor: &PqcVersionFloor, version: U16) -> Result<U16, CryptoError> ! {} requires version == PQC_ENVELOPE_VERSION_V1 || version == PQC_ENVELOPE_VERSION_V2 else Err(CryptoError::InvalidEnvelopeVersion) requires version >= floor.min_version else Err(CryptoError::DowngradeRejected) {
+    Ok(version)
+}
+
+@no_trap
+pub fn envelope_header_new_v2(suite: CryptoSuite, key_id: U64, aad_len: U32, ct_len: U32) -> PqcEnvelopeHeader ! {} {
+    PqcEnvelopeHeader { magic: [83, 82, 88, 80], version: PQC_ENVELOPE_VERSION_V2, suite_id: suite_wire_id(suite), key_id: key_id, aad_len: aad_len, ct_len: ct_len }
+}
+
+@no_trap
+pub fn envelope_header_validate_with_floor(hdr: &PqcEnvelopeHeader, profile: TargetProfile, floor: &PqcVersionFloor) -> Result<CryptoSuite, CryptoError> ! {} requires hdr.magic[0] == 83 && hdr.magic[1] == 82 && hdr.magic[2] == 88 && hdr.magic[3] == 80 else Err(CryptoError::InvalidEnvelopeVersion) {
+    let _ver = version_floor_check(floor, hdr.version)?
+    let suite = suite_from_wire_id(hdr.suite_id)?
+    let _ok = validate_suite_for_profile(suite, profile)?
+    Ok(suite)
+}
+
+@no_trap
+pub fn validate_slhdsa_192s_wire(pk_len: U32, sig_len: U32, ctx_len: U32) -> Result<U32, CryptoError> ! {} requires pk_len == SLHDSA_SHAKE_192S_PK_BYTES && sig_len == SLHDSA_SHAKE_192S_SIG_BYTES else Err(CryptoError::VerificationFailed) requires ctx_len <= SLHDSA_MAX_CTX_BYTES else Err(CryptoError::InvalidDomainTag) {
+    Ok(0)
+}
+
+@no_trap
+pub fn validate_compsig_wire(vk_len: U32, sig_len: U32, ctx_len: U32) -> Result<U32, CryptoError> ! {} requires vk_len == COMPSIG_VK_BYTES && sig_len == COMPSIG_SIG_BYTES else Err(CryptoError::VerificationFailed) requires ctx_len <= SLHDSA_MAX_CTX_BYTES else Err(CryptoError::InvalidDomainTag) {
+    Ok(0)
 }

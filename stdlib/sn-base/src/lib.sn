@@ -1,17 +1,37 @@
+pub use crypto::CAP_FLAG_PQC_ENVELOPE_V2
+pub use crypto::CAP_FLAG_PQC_ENVELOPE_V2_BIT
+pub use crypto::COMPSIG_SIG_BYTES
+pub use crypto::COMPSIG_VK_BYTES
 pub use crypto::CryptoError
 pub use crypto::CryptoSuite
+pub use crypto::PQC_ENVELOPE_VERSION_V2
 pub use crypto::PqcEnvelopeHeader
 pub use crypto::PqcSuiteMeta
+pub use crypto::PqcVersionFloor
+pub use crypto::SLHDSA_MAX_CTX_BYTES
+pub use crypto::SLHDSA_SHAKE_192S_PK_BYTES
+pub use crypto::SLHDSA_SHAKE_192S_SIG_BYTES
 pub use crypto::SRX_PQC_ABI_VERSION
 pub use crypto::TargetProfile
+pub use crypto::X25519MLKEM768_SS_BYTES
 pub use crypto::envelope_header_new
+pub use crypto::envelope_header_new_v2
 pub use crypto::envelope_header_validate
+pub use crypto::envelope_header_validate_with_floor
 pub use crypto::suite_from_wire_id
 pub use crypto::suite_metadata
 pub use crypto::suite_wire_id
+pub use crypto::validate_compsig_wire
 pub use crypto::validate_sign_suite
+pub use crypto::validate_slhdsa_192s_wire
 pub use crypto::validate_suite_for_profile
 pub use crypto::validate_x25519_mlkem768_shares
+pub use crypto::version_floor_check
+pub use crypto::version_floor_from_persisted
+pub use crypto::version_floor_latch_v2
+pub use crypto::version_floor_min
+pub use crypto::version_floor_new_v1
+pub use crypto::version_floor_observe_caps
 pub use inline_buf::CapacityError
 pub use inline_buf::InlineBuf
 pub use inline_buf::inline_buf_as_slice
@@ -118,6 +138,20 @@ fn is_err_crypto_u32(r: Result<U32, CryptoError>) -> Bool {
 }
 
 fn is_err_crypto_suite(r: Result<CryptoSuite, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_crypto_u16(r: Result<U16, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_crypto_floor(r: Result<PqcVersionFloor, CryptoError>) -> Bool {
     match r {
         Ok(_v) => false,
         Err(_e) => true,
@@ -332,6 +366,67 @@ pub fn sn_base_self_test() -> U32 ! {} {
     inline_str_clear(&mut istr)
     if inline_str_len(&istr) != 0 {
         return 51
+    }
+    let floor = version_floor_new_v1()
+    if version_floor_min(&floor) != 1 {
+        return 52
+    }
+    if is_err_crypto_u16(version_floor_check(&floor, 1)) || is_err_crypto_u16(version_floor_check(&floor, 2)) {
+        return 53
+    }
+    if !is_err_crypto_floor(version_floor_from_persisted(3)) {
+        return 54
+    }
+    if version_floor_observe_caps(&mut floor, 0) != 1 {
+        return 55
+    }
+    if version_floor_observe_caps(&mut floor, CAP_FLAG_PQC_ENVELOPE_V2) != 2 {
+        return 56
+    }
+    if !is_err_crypto_u16(version_floor_check(&floor, 1)) || is_err_crypto_u16(version_floor_check(&floor, 2)) {
+        return 57
+    }
+    let r_v2_floor = version_floor_from_persisted(2)
+    if is_err_crypto_floor(r_v2_floor) {
+        return 58
+    }
+    let v2_floor = match r_v2_floor {
+        Ok(f) => f,
+        Err(_e) => version_floor_new_v1(),
+    }
+    if !is_err_crypto_u16(version_floor_check(&v2_floor, 1)) {
+        return 59
+    }
+    let hdr_v2 = envelope_header_new_v2(CryptoSuite::XChaCha20Poly1305, 101, 16, 64)
+    if is_err_crypto_suite(envelope_header_validate_with_floor(&hdr_v2, TargetProfile::McuRp2350, &floor)) {
+        return 60
+    }
+    if !is_err_crypto_suite(envelope_header_validate_with_floor(&hdr, TargetProfile::Host, &floor)) {
+        return 61
+    }
+    if is_err_crypto_u32(validate_slhdsa_192s_wire(48, 16224, 12)) {
+        return 62
+    }
+    if !is_err_crypto_u32(validate_slhdsa_192s_wire(47, 16224, 12)) {
+        return 63
+    }
+    if !is_err_crypto_u32(validate_slhdsa_192s_wire(48, 16223, 12)) {
+        return 64
+    }
+    if !is_err_crypto_u32(validate_slhdsa_192s_wire(48, 16224, 256)) {
+        return 65
+    }
+    if is_err_crypto_u32(validate_compsig_wire(1984, 3405, 16)) {
+        return 66
+    }
+    if !is_err_crypto_u32(validate_compsig_wire(1983, 3405, 16)) {
+        return 67
+    }
+    if !is_err_crypto_u32(validate_compsig_wire(1984, 3404, 16)) {
+        return 68
+    }
+    if !is_err_crypto_u32(validate_compsig_wire(1984, 3405, 256)) {
+        return 69
     }
     0
 }

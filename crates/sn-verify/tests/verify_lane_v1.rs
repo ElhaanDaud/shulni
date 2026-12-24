@@ -147,6 +147,25 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                     fn_rep.name
                 );
             }
+            for name in [
+                "version_floor_from_persisted",
+                "version_floor_check",
+                "validate_slhdsa_192s_wire",
+                "validate_compsig_wire",
+            ] {
+                let fn_rep = report
+                    .find_fn(name)
+                    .ok_or_else(|| format!("missing {name} in stdlib/sn-base"))?;
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected {name} proved in stdlib/sn-base, got {fn_rep:#?}"
+                );
+                assert!(
+                    fn_rep.is_no_trap && fn_rep.refuted == 0 && fn_rep.unknown == 0,
+                    "expected {name} @no_trap with zero refuted/unknown in stdlib/sn-base, got {fn_rep:#?}"
+                );
+            }
         }
         if rel.contains("sn-sys") {
             for name in [
