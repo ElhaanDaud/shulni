@@ -26,11 +26,11 @@ flowchart LR
 
 | Surface / Role | Contrast Floor | Dark Anchor (`shulni-dark`) | Light Anchor (`shulni-light`) |
 | :--- | :---: | :--- | :--- |
-| Body text on canvas | `>= 4.5:1` | `#F1EDF3` on `#1A101E` | `#211528` on `#F8EDFB` |
-| Primary accent | `>= 4.5:1` | `#F44F38` | `#A0004D` |
-| Semantic info | `>= 4.5:1` | `#9589F9` | `#562CA8` |
-| Verification pass seal | `>= 4.5:1` (paired) | `#4ADE80` | `#059669` |
-| Borders and focus rings | `>= 3.0:1` | High-contrast muted violet | Deep plum edge |
+| Body text on canvas | `>= 4.5:1` | `#ECFDF5` on `#08241A` | `#062016` on `#ECFDF5` |
+| Primary accent | `>= 4.5:1` | `#10B981` | `#065F46` |
+| Semantic info | `>= 4.5:1` | `#5EEAD4` | `#0D645E` |
+| Verification pass seal | `>= 4.5:1` (paired) | `#4ADE80` | `#14532D` |
+| Borders and focus rings | `>= 3.0:1` | High-contrast muted emerald | Deep pine edge |
 
 ## 3. Color Vision Deficiency (CVD) and Hardware Quantization
 
@@ -41,5 +41,5 @@ flowchart LR
 ## 4. Asset Hygiene and Licensing
 
 * Keep `brand/assets/mark.svg` and diagram SVGs inline-script-free and integer-dimensioned (`width` and `height`).
-* Use system font stacks by default (`system-ui`, `ui-monospace`); permit optional `Go Mono` (`BSD-3-Clause`) or `Sharbh Nerd Font` (`MIT`).
+* Use system font stacks by default (`system-ui`, `ui-monospace`); permit optional `Go Mono` (`BSD-3-Clause`) or `Sharbh Nerd Font` (`Apache-2.0`).
 * Never bundle `OFL-1.1` fonts inside Shulni releases or `sn-site`.

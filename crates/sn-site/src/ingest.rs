@@ -542,6 +542,13 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             "brand/ICONOGRAPHY.md",
         ),
         (
+            "brand/voice",
+            "Verbal Identity Kit",
+            "Brand",
+            "Locked taglines, phonetics, character-bounded bios, and Apache-2.0 copy guardrails.",
+            "brand/VOICE.md",
+        ),
+        (
             "dossiers/index",
             "Peer Language Dossier Catalog (15)",
             "Landscape",
