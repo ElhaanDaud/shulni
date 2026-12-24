@@ -2,7 +2,7 @@
 //! definitions, formatting, completion, and `fix-plan` code actions.
 
 use crate::json::Json;
-use crate::workspace;
+use crate::workspace::{self, WorkspaceScope};
 use srx_sn::frontend::{self, Diagnostic, Effect, FixKind, Module, Span, Ty};
 use srx_sn::guide;
 use srx_sn::inspect::{self, RepairItem};
@@ -142,10 +142,22 @@ pub fn analyze_document(
     text: String,
     profile: TargetProfile,
 ) -> DocumentState {
+    analyze_document_with_depot(uri, version, text, profile, None)
+}
+
+/// Parses and validates `text` using `srx-sn` under `profile` and optional air-gapped `depot_dir`.
+pub fn analyze_document_with_depot(
+    uri: &str,
+    version: i64,
+    text: String,
+    profile: TargetProfile,
+    depot_dir: Option<&Path>,
+) -> DocumentState {
     let path = uri_to_path(uri);
     let doc_path = Path::new(&path);
     let config = CompileConfig {
         target_profile: profile,
+        depot_dir: depot_dir.map(Path::to_path_buf),
         ..CompileConfig::default()
     };
     let ast = frontend::parse_module(&path, &text).ok();
@@ -166,6 +178,9 @@ pub fn analyze_document(
                 let filtered: Vec<Diagnostic> = errs
                     .into_iter()
                     .filter(|d| {
+                        if d.code.starts_with("DEPOT_") {
+                            return true;
+                        }
                         let d_path = Path::new(&d.file);
                         workspace::normalize_path(d_path) == norm_doc
                             || d.file == path
@@ -1255,11 +1270,10 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
 
 const MAX_WORKSPACE_SYMBOLS: usize = 256;
 
-fn find_decl_in_workspace(
+fn find_decl_in_scope(
     doc: &DocumentState,
     word: &str,
-    open_docs: &BTreeMap<String, DocumentState>,
-    workspace_root: Option<&Path>,
+    scope: WorkspaceScope<'_>,
 ) -> Option<(PathBuf, String, Span)> {
     if let Some(ast) = &doc.ast {
         if let Some(span) = find_local_decl_span(ast, word) {
@@ -1269,7 +1283,7 @@ fn find_decl_in_workspace(
                 span,
             ));
         }
-        let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+        let sources = workspace::collect_workspace_sources_with_depot(Some(doc), scope);
         // Priority 1: follow explicit `use pkg::mod::item` or `use mod::item` imports.
         for u in &ast.uses {
             let local = u
@@ -1324,12 +1338,29 @@ pub fn definition_in_workspace_json(
     line0: usize,
     col0: usize,
 ) -> Json {
+    definition_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+        },
+        line0,
+        col0,
+    )
+}
+
+/// Renders LSP `Location | null` for go-to-definition across `scope` (including offline depot).
+pub fn definition_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
     let Some(word) = word_at_position(&doc.text, line0, col0) else {
         return Json::Null;
     };
-    let Some((target_path, target_text, span)) =
-        find_decl_in_workspace(doc, &word, open_docs, workspace_root)
-    else {
+    let Some((target_path, target_text, span)) = find_decl_in_scope(doc, &word, scope) else {
         return Json::Null;
     };
     let (sl, sc, el, ec) = span_to_lsp_range(&target_text, span);
@@ -1350,8 +1381,20 @@ pub fn workspace_symbols_json(
     workspace_root: Option<&Path>,
     query: &str,
 ) -> Json {
+    workspace_symbols_in_scope_json(
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+        },
+        query,
+    )
+}
+
+/// Renders LSP `SymbolInformation[]` matching `query` across `scope` (including offline depot).
+pub fn workspace_symbols_in_scope_json(scope: WorkspaceScope<'_>, query: &str) -> Json {
     let needle = query.to_ascii_lowercase();
-    let sources = workspace::collect_workspace_sources(None, open_docs, workspace_root);
+    let sources = workspace::collect_workspace_sources_with_depot(None, scope);
     type WorkspaceSymHit = (String, String, i64, (u32, u32, u32, u32));
     let mut hits: Vec<WorkspaceSymHit> = Vec::new();
     for (path, text) in &sources {
@@ -1486,18 +1529,39 @@ pub fn references_json(
     col0: usize,
     include_declaration: bool,
 ) -> Json {
+    references_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+        },
+        line0,
+        col0,
+        include_declaration,
+    )
+}
+
+/// Renders LSP `Location[]` for all identifier references across `scope` (including offline depot).
+pub fn references_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+    include_declaration: bool,
+) -> Json {
     let Some(word) = word_at_position(&doc.text, line0, col0) else {
         return Json::Array(Vec::new());
     };
     let decl_loc = if include_declaration {
         None
     } else {
-        find_decl_in_workspace(doc, &word, open_docs, workspace_root).map(|(p, t, sp)| {
+        find_decl_in_scope(doc, &word, scope).map(|(p, t, sp)| {
             let (sl, sc, _, _) = span_to_lsp_range(&t, sp);
             (p, sl, sc)
         })
     };
-    let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+    let sources = workspace::collect_workspace_sources_with_depot(Some(doc), scope);
     let mut locs = Vec::new();
     for (path, text) in &sources {
         let uri = workspace::path_to_file_uri(path);
@@ -1608,8 +1672,7 @@ struct CalleeSignature {
 fn find_callee_signature(
     doc: &DocumentState,
     callee: &str,
-    open_docs: &BTreeMap<String, DocumentState>,
-    workspace_root: Option<&Path>,
+    scope: WorkspaceScope<'_>,
 ) -> Option<CalleeSignature> {
     let from_ast = |ast: &Module| -> Option<CalleeSignature> {
         if let Some(f) = ast.functions.iter().find(|f| f.name == callee) {
@@ -1692,7 +1755,7 @@ fn find_callee_signature(
     {
         return Some(sig);
     }
-    let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+    let sources = workspace::collect_workspace_sources_with_depot(Some(doc), scope);
     for (path, text) in &sources {
         if let Ok(ast) = frontend::parse_module(&path.display().to_string(), text)
             && let Some(sig) = from_ast(&ast)
@@ -1711,10 +1774,29 @@ pub fn signature_help_json(
     line0: usize,
     col0: usize,
 ) -> Json {
+    signature_help_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+        },
+        line0,
+        col0,
+    )
+}
+
+/// Renders LSP `SignatureHelp | null` across `scope` (including offline depot).
+pub fn signature_help_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+) -> Json {
     let Some((callee, raw_param_idx)) = enclosing_call(&doc.text, line0, col0) else {
         return Json::Null;
     };
-    let Some(sig) = find_callee_signature(doc, &callee, open_docs, workspace_root) else {
+    let Some(sig) = find_callee_signature(doc, &callee, scope) else {
         return Json::Null;
     };
     let active_param = if sig.param_labels.is_empty() {
@@ -1968,6 +2050,27 @@ pub fn rename_json(
     col0: usize,
     new_name: &str,
 ) -> Result<Json, String> {
+    rename_in_scope_json(
+        doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+        },
+        line0,
+        col0,
+        new_name,
+    )
+}
+
+/// Builds a multi-file LSP `WorkspaceEdit`, refusing to mutate immutable offline depot files.
+pub fn rename_in_scope_json(
+    doc: &DocumentState,
+    scope: WorkspaceScope<'_>,
+    line0: usize,
+    col0: usize,
+    new_name: &str,
+) -> Result<Json, String> {
     if !is_valid_rename_ident(new_name) {
         return Err(format!("invalid Shulni identifier: {new_name}"));
     }
@@ -1977,9 +2080,20 @@ pub fn rename_json(
     if !is_valid_rename_ident(&word) {
         return Err("symbol at cursor cannot be renamed".to_owned());
     }
-    let sources = workspace::collect_workspace_sources(Some(doc), open_docs, workspace_root);
+    if let Some(depot) = scope.depot_dir
+        && let Some((decl_path, _, _)) = find_decl_in_scope(doc, &word, scope)
+        && workspace::is_path_inside_dir(&decl_path, depot)
+    {
+        return Err("cannot rename symbol defined in immutable offline depot".to_owned());
+    }
+    let sources = workspace::collect_workspace_sources_with_depot(Some(doc), scope);
     let mut changes: BTreeMap<String, Json> = BTreeMap::new();
     for (path, text) in &sources {
+        if let Some(depot) = scope.depot_dir
+            && workspace::is_path_inside_dir(path, depot)
+        {
+            continue;
+        }
         let edits: Vec<Json> = find_ident_occurrences(text, &word)
             .into_iter()
             .map(|(sl, sc, el, ec)| {

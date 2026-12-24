@@ -3,16 +3,18 @@
 use crate::analysis::{self, DocumentState};
 use crate::json::{self, Json};
 use crate::transport;
+use crate::workspace::WorkspaceScope;
 use srx_sn::ir::TargetProfile;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// In-memory and stdio-capable Shulni LSP server.
 #[derive(Debug)]
 pub struct LspServer {
     docs: BTreeMap<String, DocumentState>,
     workspace_root: Option<PathBuf>,
+    depot_dir: Option<PathBuf>,
     profile: TargetProfile,
     initialized: bool,
     shutdown_requested: bool,
@@ -28,13 +30,32 @@ impl Default for LspServer {
 impl LspServer {
     /// Creates a new LSP server configured with `profile`.
     pub fn new(profile: TargetProfile) -> Self {
+        Self::with_depot(profile, None)
+    }
+
+    /// Creates a new LSP server configured with `profile` and an optional offline `depot_dir`.
+    pub fn with_depot(profile: TargetProfile, depot_dir: Option<PathBuf>) -> Self {
         Self {
             docs: BTreeMap::new(),
             workspace_root: None,
+            depot_dir,
             profile,
             initialized: false,
             shutdown_requested: false,
             exit_code: None,
+        }
+    }
+
+    /// Returns the active offline depot directory, if configured.
+    pub fn depot_dir(&self) -> Option<&Path> {
+        self.depot_dir.as_deref()
+    }
+
+    fn workspace_scope(&self) -> WorkspaceScope<'_> {
+        WorkspaceScope {
+            open_docs: &self.docs,
+            workspace_root: self.workspace_root.as_deref(),
+            depot_dir: self.depot_dir.as_deref(),
         }
     }
 
@@ -96,6 +117,14 @@ impl LspServer {
                         }
                         _ => TargetProfile::HostOsSlab,
                     };
+                }
+                if let Some(depot_str) = params
+                    .and_then(|p| p.get("initializationOptions"))
+                    .and_then(|o| o.get("depotDir").or_else(|| o.get("depot")))
+                    .and_then(Json::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.depot_dir = Some(PathBuf::from(depot_str));
                 }
                 if let Some(root_uri) = params.and_then(|p| p.get("rootUri")).and_then(Json::as_str)
                 {
@@ -201,7 +230,13 @@ impl LspServer {
                     return Vec::new();
                 };
                 let version = td.get("version").and_then(Json::as_i64).unwrap_or(1);
-                let state = analysis::analyze_document(uri, version, text.to_owned(), self.profile);
+                let state = analysis::analyze_document_with_depot(
+                    uri,
+                    version,
+                    text.to_owned(),
+                    self.profile,
+                    self.depot_dir.as_deref(),
+                );
                 let notif =
                     publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
                 self.docs.insert(uri.to_owned(), state);
@@ -238,7 +273,13 @@ impl LspServer {
                     let range = parse_range(ch.get("range"));
                     current_text = analysis::apply_text_change(&current_text, range, new_text);
                 }
-                let state = analysis::analyze_document(uri, version, current_text, self.profile);
+                let state = analysis::analyze_document_with_depot(
+                    uri,
+                    version,
+                    current_text,
+                    self.profile,
+                    self.depot_dir.as_deref(),
+                );
                 let notif =
                     publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
                 self.docs.insert(uri.to_owned(), state);
@@ -261,7 +302,13 @@ impl LspServer {
                     return Vec::new();
                 };
                 let version = self.docs.get(uri).map(|d| d.version).unwrap_or(1);
-                let state = analysis::analyze_document(uri, version, text, self.profile);
+                let state = analysis::analyze_document_with_depot(
+                    uri,
+                    version,
+                    text,
+                    self.profile,
+                    self.depot_dir.as_deref(),
+                );
                 let notif =
                     publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
                 self.docs.insert(uri.to_owned(), state);
@@ -298,19 +345,12 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/definition" => {
+                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
                     (Some(u), Some((line, col))) => self
                         .docs
                         .get(u)
-                        .map(|d| {
-                            analysis::definition_in_workspace_json(
-                                d,
-                                &self.docs,
-                                self.workspace_root.as_deref(),
-                                line,
-                                col,
-                            )
-                        })
+                        .map(|d| analysis::definition_in_scope_json(d, scope, line, col))
                         .unwrap_or(Json::Null),
                     _ => Json::Null,
                 };
@@ -321,11 +361,7 @@ impl LspServer {
                     .and_then(|p| p.get("query"))
                     .and_then(Json::as_str)
                     .unwrap_or("");
-                let res = analysis::workspace_symbols_json(
-                    &self.docs,
-                    self.workspace_root.as_deref(),
-                    query,
-                );
+                let res = analysis::workspace_symbols_in_scope_json(self.workspace_scope(), query);
                 reply_ok(id, res)
             }
             "textDocument/references" => {
@@ -334,19 +370,13 @@ impl LspServer {
                     .and_then(|c| c.get("includeDeclaration"))
                     .and_then(Json::as_bool)
                     .unwrap_or(true);
+                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
                     (Some(u), Some((line, col))) => self
                         .docs
                         .get(u)
                         .map(|d| {
-                            analysis::references_json(
-                                d,
-                                &self.docs,
-                                self.workspace_root.as_deref(),
-                                line,
-                                col,
-                                include_decl,
-                            )
+                            analysis::references_in_scope_json(d, scope, line, col, include_decl)
                         })
                         .unwrap_or_else(|| Json::Array(Vec::new())),
                     _ => Json::Array(Vec::new()),
@@ -354,19 +384,12 @@ impl LspServer {
                 reply_ok(id, res)
             }
             "textDocument/signatureHelp" => {
+                let scope = self.workspace_scope();
                 let res = match (extract_uri(params), extract_pos(params)) {
                     (Some(u), Some((line, col))) => self
                         .docs
                         .get(u)
-                        .map(|d| {
-                            analysis::signature_help_json(
-                                d,
-                                &self.docs,
-                                self.workspace_root.as_deref(),
-                                line,
-                                col,
-                            )
-                        })
+                        .map(|d| analysis::signature_help_in_scope_json(d, scope, line, col))
                         .unwrap_or(Json::Null),
                     _ => Json::Null,
                 };
@@ -464,14 +487,8 @@ impl LspServer {
                                 })
                                 .unwrap_or_default();
                         };
-                        match analysis::rename_json(
-                            doc,
-                            &self.docs,
-                            self.workspace_root.as_deref(),
-                            line,
-                            col,
-                            name,
-                        ) {
+                        let scope = self.workspace_scope();
+                        match analysis::rename_in_scope_json(doc, scope, line, col, name) {
                             Ok(edit) => reply_ok(id, edit),
                             Err(msg) => id
                                 .map(|req_id| vec![error_response(req_id, -32602, &msg)])

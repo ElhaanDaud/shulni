@@ -3,15 +3,17 @@
 use sn_lsp::LspServer;
 use srx_sn::ir::TargetProfile;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn print_usage() {
-    println!("Usage: sn-lsp [--profile <host|rp2350>] [--version] [--help]");
+    println!("Usage: sn-lsp [--profile <host|rp2350>] [--depot <dir>] [--version] [--help]");
 }
 
 fn run() -> Result<u8, String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut profile = TargetProfile::HostOsSlab;
+    let mut depot_dir: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -40,6 +42,20 @@ fn run() -> Result<u8, String> {
                     }
                 };
             }
+            "--depot" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("--depot requires a directory path.".to_owned());
+                };
+                depot_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with("--depot=") => {
+                let val = other.trim_start_matches("--depot=");
+                if val.is_empty() {
+                    return Err("--depot= requires a non-empty directory path.".to_owned());
+                }
+                depot_dir = Some(PathBuf::from(val));
+            }
             other => {
                 return Err(format!("Unknown argument '{other}'."));
             }
@@ -49,7 +65,7 @@ fn run() -> Result<u8, String> {
 
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut server = LspServer::new(profile);
+    let mut server = LspServer::with_depot(profile, depot_dir);
     server.run_stdio(&mut stdin.lock(), &mut stdout.lock())
 }
 

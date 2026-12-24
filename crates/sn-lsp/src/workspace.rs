@@ -1,6 +1,7 @@
 //! Workspace-wide `sn.toml` discovery, path-dependency traversal, and source merging.
 
 use crate::analysis::DocumentState;
+use srx_sn::depot::{self, DepotIndex};
 use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -8,6 +9,19 @@ use std::path::{Path, PathBuf};
 
 const MAX_ANCESTOR_DEPTH: usize = 8;
 const MAX_SCAN_DEPTH: usize = 3;
+
+/// Shared read-only view of open buffers, workspace root, and optional air-gapped depot.
+#[derive(Clone, Copy, Debug)]
+pub struct WorkspaceScope<'a> {
+    pub open_docs: &'a BTreeMap<String, DocumentState>,
+    pub workspace_root: Option<&'a Path>,
+    pub depot_dir: Option<&'a Path>,
+}
+
+/// Returns `true` when normalized `path` lies strictly inside normalized `dir`.
+pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
+    normalize_path(path).starts_with(normalize_path(dir))
+}
 
 /// Normalizes a filesystem path into a stable lookup key.
 pub fn normalize_path(path: &Path) -> PathBuf {
@@ -46,14 +60,25 @@ pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
 
 /// Recursively collects `.sn` files belonging to `manifest_path` and its local path dependencies.
 pub fn collect_package_files(manifest_path: &Path) -> Vec<PathBuf> {
+    collect_package_files_with_depot(manifest_path, None)
+}
+
+/// Recursively collects `.sn` files, resolving dependencies strictly from `depot_dir` when set.
+pub fn collect_package_files_with_depot(
+    manifest_path: &Path,
+    depot_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let loaded_depot = depot_dir.map(|dir| (dir, depot::load_depot_index(dir).ok()));
+    let depot_ref = loaded_depot.as_ref().map(|(dir, idx)| (*dir, idx.as_ref()));
     let mut visited_manifests = BTreeSet::new();
     let mut files = BTreeSet::new();
-    collect_pkg_recursive(manifest_path, &mut visited_manifests, &mut files);
+    collect_pkg_recursive(manifest_path, depot_ref, &mut visited_manifests, &mut files);
     files.into_iter().collect()
 }
 
 fn collect_pkg_recursive(
     manifest_path: &Path,
+    depot: Option<(&Path, Option<&DepotIndex>)>,
     visited_manifests: &mut BTreeSet<PathBuf>,
     files: &mut BTreeSet<PathBuf>,
 ) {
@@ -76,10 +101,20 @@ fn collect_pkg_recursive(
     let Ok(manifest) = pkg::parse_manifest(&manifest_text) else {
         return;
     };
-    for dep in manifest.dependencies.values() {
-        let dep_manifest = root_dir.join(&dep.path).join("sn.toml");
+    for (dep_name, dep) in &manifest.dependencies {
+        let dep_manifest = if let Some((depot_dir, maybe_index)) = depot {
+            let Some(index) = maybe_index else {
+                continue;
+            };
+            let Some(entry) = index.packages.get(dep_name) else {
+                continue;
+            };
+            depot_dir.join(&entry.dir_name).join("sn.toml")
+        } else {
+            root_dir.join(&dep.path).join("sn.toml")
+        };
         if dep_manifest.is_file() {
-            collect_pkg_recursive(&dep_manifest, visited_manifests, files);
+            collect_pkg_recursive(&dep_manifest, depot, visited_manifests, files);
         }
     }
 }
@@ -148,18 +183,33 @@ pub fn collect_workspace_sources(
     open_docs: &BTreeMap<String, DocumentState>,
     workspace_root: Option<&Path>,
 ) -> BTreeMap<PathBuf, String> {
+    collect_workspace_sources_with_depot(
+        active_doc,
+        WorkspaceScope {
+            open_docs,
+            workspace_root,
+            depot_dir: None,
+        },
+    )
+}
+
+/// Merges disk `.sn` sources using `scope`, resolving deps strictly from `scope.depot_dir` when set.
+pub fn collect_workspace_sources_with_depot(
+    active_doc: Option<&DocumentState>,
+    scope: WorkspaceScope<'_>,
+) -> BTreeMap<PathBuf, String> {
     let mut manifests = BTreeSet::new();
     if let Some(doc) = active_doc
         && let Some(m) = find_package_manifest(Path::new(&doc.path))
     {
         manifests.insert(m);
     }
-    for doc in open_docs.values() {
+    for doc in scope.open_docs.values() {
         if let Some(m) = find_package_manifest(Path::new(&doc.path)) {
             manifests.insert(m);
         }
     }
-    if let Some(root) = workspace_root {
+    if let Some(root) = scope.workspace_root {
         for m in discover_workspace_manifests(root) {
             manifests.insert(m);
         }
@@ -167,14 +217,14 @@ pub fn collect_workspace_sources(
 
     let mut sources = BTreeMap::new();
     for manifest in manifests {
-        for path in collect_package_files(&manifest) {
+        for path in collect_package_files_with_depot(&manifest, scope.depot_dir) {
             if let Ok(text) = fs::read_to_string(&path) {
                 sources.insert(path, text);
             }
         }
     }
     // Open buffers override disk contents so dirty edits stay immediately visible.
-    for doc in open_docs.values() {
+    for doc in scope.open_docs.values() {
         sources.insert(normalize_path(Path::new(&doc.path)), doc.text.clone());
     }
     if let Some(doc) = active_doc {

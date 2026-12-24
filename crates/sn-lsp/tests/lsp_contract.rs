@@ -1438,3 +1438,326 @@ pub fn broken(a: U64, b: U64) -> U64 ! {} requires a > 0 {
     }
     Ok(())
 }
+
+#[test]
+fn lsp_airgapped_depot_definition_symbols_references_sighelp_tamper_and_cli() -> Result<(), String>
+{
+    use std::fs;
+    use std::process::{Command, Stdio};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("sn-lsp-depot-{}-{nanos}", std::process::id()));
+    let depot = root.join("depot");
+    let dep_dir = depot.join("dep-math");
+    let app_dir = root.join("app");
+    fs::create_dir_all(dep_dir.join("src")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(app_dir.join("src")).map_err(|e| e.to_string())?;
+
+    let dep_manifest =
+        "[package]\nname = \"dep_math\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+    let dep_src = "pub fn twice(x: U64) -> U64 ! {} {\n    x * 2\n}\n";
+    fs::write(dep_dir.join("sn.toml"), dep_manifest).map_err(|e| e.to_string())?;
+    fs::write(dep_dir.join("src/lib.sn"), dep_src).map_err(|e| e.to_string())?;
+    let loaded_dep = srx_sn::pkg::load_package(&dep_dir.join("sn.toml"))
+        .map_err(|e| format!("load dep failed: {e:?}"))?;
+    fs::write(
+        dep_dir.join("sn.lock"),
+        srx_sn::pkg::render_lockfile(&loaded_dep.lock),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let write_depot_yaml = |mcu_ready: bool| -> Result<(), String> {
+        let sha = srx_sn::depot::compute_materialized_bundle_sha256(
+            &dep_dir,
+            "dep_math",
+            "0.1.0",
+            "src/lib.sn",
+            mcu_ready,
+        )?;
+        let yaml = format!(
+            "schema_version: 1\nroot_name: \"dep_math\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep_math\"\n    version: \"0.1.0\"\n    dir_name: \"dep-math\"\n    sha256: \"{sha}\"\n    mcu_ready: {mcu_ready}\n"
+        );
+        fs::write(depot.join("sn.depot.yaml"), yaml).map_err(|e| e.to_string())
+    };
+    write_depot_yaml(true)?;
+
+    let app_manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\ndep_math = { path = \"../does-not-exist\" }\n";
+    let app_src = "use dep_math::twice\n\npub fn run(v: U64) -> U64 ! {} {\n    twice(v)\n}\n";
+    let app_file = app_dir.join("src/lib.sn");
+    fs::write(app_dir.join("sn.toml"), app_manifest).map_err(|e| e.to_string())?;
+    fs::write(&app_file, app_src).map_err(|e| e.to_string())?;
+
+    let app_uri = sn_lsp::workspace::path_to_file_uri(&app_file);
+    let dep_uri = sn_lsp::workspace::path_to_file_uri(&dep_dir.join("src/lib.sn"));
+    let app_root_uri = sn_lsp::workspace::path_to_file_uri(&app_dir);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(&app_root_uri)),
+                (
+                    "initializationOptions",
+                    Json::obj([("depotDir", Json::s(depot.display().to_string()))]),
+                ),
+            ]),
+        ),
+    ]));
+    let _ = server.handle_message(&init_req);
+    assert_eq!(server.depot_dir(), Some(depot.as_path()));
+
+    let open_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&app_uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(app_src)),
+                ]),
+            )]),
+        ),
+    ]));
+    let open_diag = json::parse_json(&server.handle_message(&open_req)[0])?;
+    let diags = open_diag
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing diagnostics")?;
+    assert!(diags.is_empty(), "expected zero diagnostics, got {diags:?}");
+
+    // 1. definition jumps strictly into the offline depot.
+    let def_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/definition")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&app_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(3)), ("character", Json::Number(6))]),
+                ),
+            ]),
+        ),
+    ]));
+    let def_resp = json::parse_json(&server.handle_message(&def_req)[0])?;
+    assert_eq!(
+        def_resp
+            .get("result")
+            .and_then(|r| r.get("uri"))
+            .and_then(Json::as_str),
+        Some(dep_uri.as_str())
+    );
+
+    // 2. workspace/symbol finds `twice` inside the offline depot.
+    let ws_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(3)),
+        ("method", Json::s("workspace/symbol")),
+        ("params", Json::obj([("query", Json::s("twice"))])),
+    ]));
+    let ws_resp = json::parse_json(&server.handle_message(&ws_req)[0])?;
+    let syms = ws_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing workspace symbols")?;
+    assert!(syms.iter().any(|s| {
+        s.get("name").and_then(Json::as_str) == Some("twice")
+            && s.get("location")
+                .and_then(|l| l.get("uri"))
+                .and_then(Json::as_str)
+                == Some(dep_uri.as_str())
+    }));
+
+    // 3. signatureHelp resolves callee signature from offline depot.
+    let sig_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(4)),
+        ("method", Json::s("textDocument/signatureHelp")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&app_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(3)), ("character", Json::Number(10))]),
+                ),
+            ]),
+        ),
+    ]));
+    let sig_resp = json::parse_json(&server.handle_message(&sig_req)[0])?;
+    let sig_label = sig_resp
+        .get("result")
+        .and_then(|r| r.get("signatures"))
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("label"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(
+        sig_label.contains("fn twice(x: U64) -> U64"),
+        "unexpected signatureHelp label: {sig_label}"
+    );
+
+    // 4. references includes both depot declaration and consumer call/use.
+    let ref_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(5)),
+        ("method", Json::s("textDocument/references")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&app_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(3)), ("character", Json::Number(6))]),
+                ),
+                (
+                    "context",
+                    Json::obj([("includeDeclaration", Json::Bool(true))]),
+                ),
+            ]),
+        ),
+    ]));
+    let ref_resp = json::parse_json(&server.handle_message(&ref_req)[0])?;
+    let ref_locs = ref_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .ok_or("missing references array")?;
+    assert!(
+        ref_locs
+            .iter()
+            .any(|l| { l.get("uri").and_then(Json::as_str) == Some(dep_uri.as_str()) })
+    );
+    assert!(
+        ref_locs
+            .iter()
+            .any(|l| { l.get("uri").and_then(Json::as_str) == Some(app_uri.as_str()) })
+    );
+
+    // 5. rename refuses to mutate symbol defined in immutable offline depot.
+    let ren_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(6)),
+        ("method", Json::s("textDocument/rename")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(&app_uri))])),
+                (
+                    "position",
+                    Json::obj([("line", Json::Number(3)), ("character", Json::Number(6))]),
+                ),
+                ("newName", Json::s("double_val")),
+            ]),
+        ),
+    ]));
+    let ren_resp = json::parse_json(&server.handle_message(&ren_req)[0])?;
+    let ren_err = ren_resp
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    assert!(
+        ren_err.contains("immutable offline depot"),
+        "expected immutable depot rename rejection, got: {ren_resp:?}"
+    );
+
+    // 6. 1-byte tamper in depot surfaces DEPOT_TAMPER on active file.
+    fs::write(
+        dep_dir.join("src/lib.sn"),
+        "pub fn twice(x: U64) -> U64 ! {} {\n    x * 3\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let tamper_diag = json::parse_json(&server.handle_message(&open_req)[0])?;
+    let tamper_arr = tamper_diag
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing tamper diagnostics")?;
+    assert!(
+        tamper_arr
+            .iter()
+            .any(|d| { d.get("code").and_then(Json::as_str) == Some("DEPOT_TAMPER") }),
+        "expected DEPOT_TAMPER, got: {tamper_arr:?}"
+    );
+
+    // 7. mcu_ready=false surfaces DEPOT_NOT_MCU_READY under rp2350 profile.
+    fs::write(dep_dir.join("src/lib.sn"), dep_src).map_err(|e| e.to_string())?;
+    write_depot_yaml(false)?;
+    let mut mcu_server = LspServer::with_depot(TargetProfile::McuStaticVault, Some(depot.clone()));
+    let mcu_diag = json::parse_json(&mcu_server.handle_message(&open_req)[0])?;
+    let mcu_arr = mcu_diag
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing mcu diagnostics")?;
+    assert!(
+        mcu_arr
+            .iter()
+            .any(|d| { d.get("code").and_then(Json::as_str) == Some("DEPOT_NOT_MCU_READY") }),
+        "expected DEPOT_NOT_MCU_READY, got: {mcu_arr:?}"
+    );
+
+    // 8. stdio binary accepts --depot <dir> and returns cross-depot definition URI.
+    write_depot_yaml(true)?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sn-lsp"))
+        .args(["--depot", &depot.display().to_string()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn sn-lsp: {e}"))?;
+    let mut input = Vec::new();
+    let stdio_init = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("rootUri", Json::s(&app_root_uri))])),
+    ]));
+    let stdio_shutdown = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(3)),
+        ("method", Json::s("shutdown")),
+    ]));
+    let stdio_exit = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("exit")),
+    ]));
+    for msg in [
+        &stdio_init,
+        &open_req,
+        &def_req,
+        &stdio_shutdown,
+        &stdio_exit,
+    ] {
+        input.extend_from_slice(format!("Content-Length: {}\r\n\r\n{msg}", msg.len()).as_bytes());
+    }
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write as _;
+        stdin.write_all(&input).map_err(|e| e.to_string())?;
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    assert_eq!(output.status.code(), Some(0));
+    let out_text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        out_text.contains(&dep_uri),
+        "expected dep URI {dep_uri} in sn-lsp --depot stdout: {out_text}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
