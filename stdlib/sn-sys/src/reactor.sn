@@ -175,6 +175,35 @@ fn is_lease_err_state(r: Result<LeaseState, LeaseError>) -> Bool {
     }
 }
 
+@no_trap
+fn reactor_bind_slot(r: &mut CoreReactor16, idx: U32, fd_id: U32, lease: Handle<U64>) -> Result<U32, ReactorError> ! {} requires idx < 16 else Err(ReactorError::InvalidSlot) {
+    r.fd_ids[idx] = fd_id
+    r.cancel_deadlines_ns[idx] = 0
+    r.lease_raws[idx] = lease
+    Ok(0)
+}
+
+@no_trap
+fn reactor_set_deadline(r: &mut CoreReactor16, idx: U32, deadline: U64) -> Result<U32, ReactorError> ! {} requires idx < 16 else Err(ReactorError::InvalidSlot) {
+    r.cancel_deadlines_ns[idx] = deadline
+    Ok(0)
+}
+
+@no_trap
+fn reactor_clear_slot(r: &mut CoreReactor16, idx: U32) -> Result<U32, ReactorError> ! {} requires idx < 16 else Err(ReactorError::InvalidSlot) {
+    r.fd_ids[idx] = 0
+    r.cancel_deadlines_ns[idx] = 0
+    r.lease_raws[idx] = Handle::new(0, 0)
+    Ok(0)
+}
+
+@no_trap
+fn out_fds_set(out_fds: &mut [U32; 16], idx: U32, fd: U32) -> U32 ! {} requires idx < 16 else 0 {
+    out_fds[idx] = fd
+    1
+}
+
+@no_trap
 pub fn reactor_submit_io(r: &mut CoreReactor16, fd_id: U32) -> Result<Handle<U64>, ReactorError> ! {} {
     let res = slab_acquire(&mut r.pool)
     if is_lease_err_handle(res) {
@@ -192,12 +221,11 @@ pub fn reactor_submit_io(r: &mut CoreReactor16, fd_id: U32) -> Result<Handle<U64
         Err(_e) => Handle::new(0, 0),
     }
     let idx = lease.index()
-    r.fd_ids[idx] = fd_id
-    r.cancel_deadlines_ns[idx] = 0
-    r.lease_raws[idx] = lease
+    let _b = reactor_bind_slot(r, idx, fd_id, lease)?
     Ok(lease)
 }
 
+@no_trap
 pub fn reactor_cancel_io(r: &mut CoreReactor16, lease: Handle<U64>, now_ns: U64, drain_timeout_ns: U64) -> Result<U32, ReactorError> ! {} {
     let res = slab_begin_drain(&mut r.pool, lease)
     if is_lease_err_u32(res) {
@@ -217,10 +245,10 @@ pub fn reactor_cancel_io(r: &mut CoreReactor16, lease: Handle<U64>, now_ns: U64,
     } else {
         now_ns + drain_timeout_ns
     }
-    r.cancel_deadlines_ns[idx] = deadline
-    Ok(0)
+    reactor_set_deadline(r, idx, deadline)
 }
 
+@no_trap
 pub fn reactor_complete_io(r: &mut CoreReactor16, lease: Handle<U64>) -> Result<U32, ReactorError> ! {} {
     let st_res = slab_state_of(&r.pool, lease)
     if is_lease_err_state(st_res) {
@@ -258,12 +286,10 @@ pub fn reactor_complete_io(r: &mut CoreReactor16, lease: Handle<U64>) -> Result<
         return Err(map_lease_err(err))
     }
     let idx = lease.index()
-    r.fd_ids[idx] = 0
-    r.cancel_deadlines_ns[idx] = 0
-    r.lease_raws[idx] = Handle::new(0, 0)
-    Ok(0)
+    reactor_clear_slot(r, idx)
 }
 
+@no_trap
 pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &mut [U32; 16]) -> U32 ! {} {
     let escalated = 0
     for idx in 0..16 {
@@ -285,9 +311,7 @@ pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &
                     r.cancel_deadlines_ns[idx] = 0
                     r.lease_raws[idx] = Handle::new(0, 0)
                     r.stuck_fd_escalations += 1
-                    if escalated < 16 {
-                        out_fds[escalated] = fd
-                    }
+                    let _w = out_fds_set(out_fds, escalated, fd)
                     escalated += 1
                 }
             }

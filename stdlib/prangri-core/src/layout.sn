@@ -47,15 +47,41 @@ pub fn signal_graph_new() -> SignalGraph16 ! {} {
     SignalGraph16 { node_count: 0, parents: [255; 16], values: [0; 16], versions: [0; 16] }
 }
 
-pub fn signal_add_node(g: &mut SignalGraph16, init_val: U64) -> Result<U32, LayoutError> ! {} requires g.node_count < 16 else Err(LayoutError::CapacityExceeded) {
-    let idx = g.node_count
+@no_trap
+fn signal_init_slot(g: &mut SignalGraph16, idx: U32, init_val: U64) -> Result<U32, LayoutError> ! {} requires idx < 16 else Err(LayoutError::CapacityExceeded) {
     g.parents[idx] = 255
     g.values[idx] = init_val
     g.versions[idx] = 1
+    Ok(idx)
+}
+
+@no_trap
+fn signal_parent_of(g: &SignalGraph16, idx: U32) -> U32 ! {} requires idx < 16 else 255 {
+    g.parents[idx]
+}
+
+@no_trap
+fn signal_write_parent(g: &mut SignalGraph16, child: U32, parent: U32) -> Result<U32, LayoutError> ! {} requires child < 16 else Err(LayoutError::InvalidNode) {
+    g.parents[child] = parent
+    Ok(0)
+}
+
+@no_trap
+fn signal_bump_node(g: &mut SignalGraph16, node: U32, next_val: U64) -> Result<U32, LayoutError> ! {} requires node < 16 else Err(LayoutError::InvalidNode) {
+    g.values[node] = next_val
+    g.versions[node] += 1
+    Ok(g.versions[node])
+}
+
+@no_trap
+pub fn signal_add_node(g: &mut SignalGraph16, init_val: U64) -> Result<U32, LayoutError> ! {} requires g.node_count < 16 else Err(LayoutError::CapacityExceeded) {
+    let idx = g.node_count
+    let _init = signal_init_slot(g, idx, init_val)?
     g.node_count += 1
     Ok(idx)
 }
 
+@no_trap
 pub fn signal_set_parent(g: &mut SignalGraph16, child: U32, parent: U32) -> Result<U32, LayoutError> ! {} requires child < g.node_count && parent < g.node_count else Err(LayoutError::InvalidNode) requires child != parent else Err(LayoutError::CycleDetected) {
     let cur = parent
     let hops: U32 = 0
@@ -63,22 +89,19 @@ pub fn signal_set_parent(g: &mut SignalGraph16, child: U32, parent: U32) -> Resu
         if cur == child {
             return Err(LayoutError::CycleDetected)
         }
-        cur = g.parents[cur]
+        cur = signal_parent_of(g, cur)
         hops += 1
     }
-    g.parents[child] = parent
-    Ok(0)
+    signal_write_parent(g, child, parent)
 }
 
+@no_trap
 pub fn signal_update_value(g: &mut SignalGraph16, node: U32, next_val: U64) -> Result<U32, LayoutError> ! {} requires node < g.node_count else Err(LayoutError::InvalidNode) {
-    g.values[node] = next_val
-    g.versions[node] += 1
-    let i: U32 = 0
-    while i < g.node_count {
-        if g.parents[i] == node {
+    let next_ver = signal_bump_node(g, node, next_val)?
+    for i in 0..16 {
+        if i < g.node_count && g.parents[i] == node {
             g.versions[i] += 1
         }
-        i += 1
     }
-    Ok(g.versions[node])
+    Ok(next_ver)
 }

@@ -6,25 +6,25 @@ manifest_sha256 = "874ee2b18f3f5c86e22b9b5819273911f92ac69229087ba04d82dbfd6aa25
 [[module]]
 name = "core"
 path = "src/core.sn"
-sha256 = "17100cbe3a4a5ca589594569a991410ae88fcad2cc171e9a29d86d319322f1fc"
+sha256 = "70557cc192b81526bc420514d17a41d12734eead11c4330c8406c7e0b05f9af0"
 imports = []
 
 [[module]]
 name = "diff"
 path = "src/diff.sn"
-sha256 = "e1cc373612e3aa380fc0a9292b3f95ac468dc3e07af7302344a94421d134c524"
+sha256 = "964412459c74eda419a79b485e2fd70b83eb3dfa3fbd9dfc2c375a82f6cfaa27"
 imports = []
 
 [[module]]
 name = "layout"
 path = "src/layout.sn"
-sha256 = "40ff6620f14107e29797ce078b3b88776b136af94942cc9ea9a80419783b8305"
+sha256 = "1917fa4405d08bf93794bcaaa3aeda486411de1d3372754986d47bffeef693b3"
 imports = []
 
 [[module]]
 name = "platform"
 path = "src/platform.sn"
-sha256 = "bd391928abb7f3d611165fcb31bfd830cd6a62d20f6a58c7d054951158d5c3b4"
+sha256 = "25527e3ca3521659a3b1325e295cd4880ef77e14b56175a340bf49473f644548"
 imports = []
 
 [[module]]

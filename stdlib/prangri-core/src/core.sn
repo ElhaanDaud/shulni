@@ -50,6 +50,8 @@ pub const MIN_STREAM_INTERVAL_MS: U64 = 67
 
 pub const MAX_OLED_SHIFT_PX: U32 = 6
 
+const OLED_SHIFT_MOD: U32 = 7
+
 pub const STALE_OFFLINE_SECS: U64 = 60
 
 @no_trap
@@ -68,18 +70,34 @@ pub fn overlay_stack_new() -> OverlayStack16 ! {} {
     OverlayStack16 { ids: [0; 16], layers: [0; 16], count: 0, safety_modal_count: 0 }
 }
 
+@no_trap
+fn overlay_write_at(s: &mut OverlayStack16, idx: U32, id: U64, rank: U32) -> Result<U32, CoreError> ! {} requires idx < MAX_OVERLAYS else Err(CoreError::StackFull) {
+    s.ids[idx] = id
+    s.layers[idx] = rank
+    Ok(idx)
+}
+
+@no_trap
+fn overlay_pop_at(s: &mut OverlayStack16, idx: U32) -> Result<U64, CoreError> ! {} requires idx < MAX_OVERLAYS else Err(CoreError::StackFull) {
+    let id = s.ids[idx]
+    if s.layers[idx] == 4 && s.safety_modal_count > 0 {
+        s.safety_modal_count -= 1
+    }
+    s.ids[idx] = 0
+    s.layers[idx] = 0
+    Ok(id)
+}
+
+@no_trap
 pub fn overlay_push(s: &mut OverlayStack16, id: U64, layer: OverlayLayer) -> Result<U32, CoreError> ! {} requires s.count < MAX_OVERLAYS else Err(CoreError::StackFull) {
-    let i: U32 = 0
-    while i < s.count {
-        if s.ids[i] == id {
+    for i in 0..16 {
+        if i < s.count && s.ids[i] == id {
             return Err(CoreError::DuplicateId)
         }
-        i += 1
     }
     let idx = s.count
     let rank = layer_rank(layer)
-    s.ids[idx] = id
-    s.layers[idx] = rank
+    let _w = overlay_write_at(s, idx, id, rank)?
     s.count += 1
     if rank == 4 {
         s.safety_modal_count += 1
@@ -92,14 +110,10 @@ pub fn overlay_webview_occluded(s: &OverlayStack16) -> Bool ! {} {
     s.safety_modal_count > 0
 }
 
-pub fn overlay_pop_top(s: &mut OverlayStack16) -> Result<U64, CoreError> ! {} requires s.count > 0 else Err(CoreError::StackFull) {
+@no_trap
+pub fn overlay_pop_top(s: &mut OverlayStack16) -> Result<U64, CoreError> ! {} requires s.count > 0 && s.count <= MAX_OVERLAYS else Err(CoreError::StackFull) {
     let idx = s.count - 1
-    let id = s.ids[idx]
-    if s.layers[idx] == 4 && s.safety_modal_count > 0 {
-        s.safety_modal_count -= 1
-    }
-    s.ids[idx] = 0
-    s.layers[idx] = 0
+    let id = overlay_pop_at(s, idx)?
     s.count = idx
     Ok(id)
 }
@@ -129,8 +143,9 @@ pub fn a11y_should_flush_stream(c: &mut A11yCoalescer, now_ms: U64) -> Bool ! {}
     false
 }
 
+@no_trap
 pub fn tv_oled_shift_mag(tick: U32) -> U32 ! {} {
-    tick % (MAX_OLED_SHIFT_PX + 1)
+    tick % OLED_SHIFT_MOD
 }
 
 @no_trap

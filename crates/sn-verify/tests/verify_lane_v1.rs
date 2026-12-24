@@ -210,9 +210,10 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
         }
         if rel.contains("sn-sys") {
             for name in [
-                "reactor_submit_io",
-                "reactor_cancel_io",
-                "reactor_complete_io",
+                "reactor_bind_slot",
+                "reactor_set_deadline",
+                "reactor_clear_slot",
+                "out_fds_set",
                 "reactor_sweep_stuck_drains",
             ] {
                 let fn_rep = report
@@ -229,6 +230,10 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 );
             }
             for name in [
+                "reactor_submit_io",
+                "reactor_cancel_io",
+                "reactor_complete_io",
+                "reactor_sweep_stuck_drains",
                 "vault_keygen_handle",
                 "vault_authorize_sign",
                 "vault_revoke_slot",
@@ -237,6 +242,10 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 let fn_rep = report
                     .find_fn(name)
                     .ok_or_else(|| format!("missing {name} in stdlib/sn-sys"))?;
+                assert!(
+                    fn_rep.is_no_trap,
+                    "expected {name} annotated @no_trap in stdlib/sn-sys, got {fn_rep:#?}"
+                );
                 assert_eq!(
                     fn_rep.verdict,
                     VerifyVerdict::Proved,
@@ -248,11 +257,45 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 );
             }
         }
+        if rel.contains("prangri-core") {
+            let unproved: Vec<_> = report
+                .functions
+                .iter()
+                .filter(|f| f.verdict != VerifyVerdict::Proved)
+                .collect();
+            assert!(
+                unproved.is_empty(),
+                "expected 100% proved functions in stdlib/prangri-core, got {unproved:#?}"
+            );
+            for name in [
+                "overlay_push",
+                "overlay_pop_top",
+                "tv_oled_shift_mag",
+                "diff_evaluate",
+                "signal_add_node",
+                "signal_set_parent",
+                "signal_update_value",
+                "recovery_record_reset",
+            ] {
+                let fn_rep = report
+                    .find_fn(name)
+                    .ok_or_else(|| format!("missing {name} in stdlib/prangri-core"))?;
+                assert!(
+                    fn_rep.is_no_trap,
+                    "expected {name} annotated @no_trap in stdlib/prangri-core, got {fn_rep:#?}"
+                );
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected {name} proved in stdlib/prangri-core, got {fn_rep:#?}"
+                );
+            }
+        }
         if rel.contains("sharbh-core") {
             for name in [
-                "reactor_submit_io",
-                "reactor_cancel_io",
-                "reactor_complete_io",
+                "reactor_bind_slot",
+                "reactor_set_deadline",
+                "reactor_clear_slot",
                 "daemon_set_kind",
             ] {
                 let fn_rep = report
@@ -269,6 +312,9 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 );
             }
             for name in [
+                "reactor_submit_io",
+                "reactor_cancel_io",
+                "reactor_complete_io",
                 "daemon_open_session",
                 "daemon_drain_session",
                 "daemon_finish_drain",
