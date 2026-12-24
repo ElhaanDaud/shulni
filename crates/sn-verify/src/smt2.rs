@@ -1109,7 +1109,10 @@ impl<'a> SmtEmitter<'a> {
                         b_ctx.asserts.push(c.clone());
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);
-                    if let Some(c) = c_smt {
+                    // A `break` leaves the loop with the condition still true.
+                    if let Some(c) = c_smt
+                        && !stmts_contain_break(body)
+                    {
                         ctx.asserts.push(format!("(not {c})"));
                     }
                 }
@@ -1440,6 +1443,55 @@ pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport
             .saturating_add(fn_res.skipped_unsupported);
     }
     report
+}
+
+/// Returns `true` when `stmts` contain a `break`, also one of a nested loop.
+fn stmts_contain_break(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Break(_) => true,
+        Stmt::Continue(_) => false,
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => expr_contains_break(value),
+        Stmt::IndexAssign { index, value, .. } => {
+            expr_contains_break(index) || expr_contains_break(value)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_break),
+        Stmt::ForRange { body, .. } | Stmt::While { body, .. } => stmts_contain_break(body),
+        Stmt::Expr(e) => expr_contains_break(e),
+    })
+}
+
+fn expr_contains_break(expr: &Expr) -> bool {
+    match expr {
+        Expr::Bin { lhs, rhs, .. } => expr_contains_break(lhs) || expr_contains_break(rhs),
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => expr_contains_break(inner),
+        Expr::Index { target, index, .. } => {
+            expr_contains_break(target) || expr_contains_break(index)
+        }
+        Expr::Call { args, .. } | Expr::ArrayLit(args, _) => args.iter().any(expr_contains_break),
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_contains_break(receiver) || args.iter().any(expr_contains_break)
+        }
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_break(e)),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_contains_break(scrutinee) || arms.iter().any(|a| expr_contains_break(&a.expr)),
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_contains_break(cond)
+                || stmts_contain_break(then_body)
+                || stmts_contain_break(else_body)
+        }
+        Expr::Loop { body, .. } => stmts_contain_break(body),
+        _ => false,
+    }
 }
 
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for one `.sn` source buffer.

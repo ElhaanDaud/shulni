@@ -113,6 +113,8 @@ struct Analyzer<'a> {
     ok_handle_idx_seen: bool,
     ok_param_handle_idx: Option<BTreeMap<usize, Interval>>,
     ok_ret_param_diffs: Option<BTreeMap<(usize, Option<String>), i128>>,
+    /// Join of the states at each `break` of every enclosing loop, innermost last.
+    loop_breaks: Vec<RelEnv>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -147,6 +149,7 @@ impl<'a> Analyzer<'a> {
             ok_handle_idx_seen: false,
             ok_param_handle_idx: None,
             ok_ret_param_diffs: None,
+            loop_breaks: Vec::new(),
         }
     }
 
@@ -731,6 +734,13 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// Evaluates one loop body and returns the join of the states at its `break`s.
+    fn eval_loop_body(&mut self, body: &[Stmt], env: RelEnv) -> RelEnv {
+        self.loop_breaks.push(RelEnv::unreachable());
+        let _ = self.eval_stmts(body, env, false);
+        self.loop_breaks.pop().unwrap_or_else(RelEnv::unreachable)
+    }
+
     fn eval_stmts(
         &mut self,
         stmts: &[Stmt],
@@ -896,7 +906,14 @@ impl<'a> Analyzer<'a> {
                     always_exits = true;
                     break;
                 }
-                Stmt::Break(_) | Stmt::Continue(_) => {
+                Stmt::Break(_) => {
+                    if let Some(exit) = self.loop_breaks.last_mut() {
+                        *exit = exit.join(&env);
+                    }
+                    always_exits = true;
+                    break;
+                }
+                Stmt::Continue(_) => {
                     always_exits = true;
                     break;
                 }
@@ -928,7 +945,7 @@ impl<'a> Analyzer<'a> {
                         if let Some(LinearForm::Alias(hs)) = hi_form {
                             body_env.add_diff(var, &hs, -1);
                         }
-                        let _ = self.eval_stmts(body, body_env, false);
+                        let _ = self.eval_loop_body(body, body_env);
                     }
                 }
                 Stmt::While { cond, body, .. } => {
@@ -985,8 +1002,9 @@ impl<'a> Analyzer<'a> {
                     let _ = self.eval_expr(&mut env, cond);
                     let mut body_env = env.clone();
                     body_env.refine_cond(cond, true, &self.consts);
-                    let _ = self.eval_stmts(body, body_env, false);
+                    let break_env = self.eval_loop_body(body, body_env);
                     env.refine_cond(cond, false, &self.consts);
+                    env = env.join(&break_env);
                 }
                 Stmt::Expr(expr) => {
                     if let Expr::If {
@@ -1022,7 +1040,7 @@ impl<'a> Analyzer<'a> {
                         for m in &mutated {
                             self.rebind_mutated_prefix(&mut env, m);
                         }
-                        let _ = self.eval_stmts(body, env.clone(), false);
+                        let _ = self.eval_loop_body(body, env.clone());
                     } else {
                         let _ = self.eval_expr(&mut env, expr);
                         if check_tail_return && is_last && self.func.ret_ty != IrTy::Unit {
@@ -1260,7 +1278,7 @@ impl<'a> Analyzer<'a> {
                 for m in &mutated {
                     self.rebind_mutated_prefix(env, m);
                 }
-                let _ = self.eval_stmts(body, env.clone(), false);
+                let _ = self.eval_loop_body(body, env.clone());
                 (Interval::top(), None)
             }
             Expr::Borrow { target, .. } | Expr::Field { target, .. } => {

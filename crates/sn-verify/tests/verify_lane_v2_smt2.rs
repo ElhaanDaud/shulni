@@ -405,3 +405,49 @@ pub fn u8_neg_div(x: U8) -> I64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn while_with_break_does_not_assume_false_condition_at_exit() -> Result<(), String> {
+    let src = "\
+pub fn with_break(n: U64) -> U64 ! {} ensures result == 100 {
+    let i: U64 = 0
+    while i != 100 {
+        if i == n {
+            break
+        }
+        i += 1
+    }
+    i
+}
+
+pub fn without_break(n: U64) -> U64 ! {} ensures result == 100 {
+    let i: U64 = 0
+    while i != 100 {
+        i += 1
+    }
+    i
+}
+";
+    let report = emit_source_smt2("while_break.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    let script_of = |name: &str| {
+        report
+            .obligations
+            .iter()
+            .find(|o| o.fn_name == name && o.kind == ObligationKind::Ensures)
+            .map(|o| o.script.clone())
+            .ok_or_else(|| format!("missing {name}"))
+    };
+    let with_break = script_of("with_break")?;
+    assert_valid_smt2(&with_break);
+    assert!(
+        !with_break.contains("(assert (not (distinct "),
+        "loop exit after `break` must not assume `i == 100`:\n{with_break}"
+    );
+    let without_break = script_of("without_break")?;
+    assert!(
+        without_break.contains("(assert (not (distinct "),
+        "loop exit without `break` keeps the false condition:\n{without_break}"
+    );
+    Ok(())
+}

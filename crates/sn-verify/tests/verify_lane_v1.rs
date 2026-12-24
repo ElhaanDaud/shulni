@@ -1375,3 +1375,57 @@ pub fn good_guarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} requires x <= 
     }
     Ok(())
 }
+
+#[test]
+fn v1_while_exit_joins_break_states() -> Result<(), String> {
+    let src = "\
+pub fn bad_index_after_break(n: U64) -> U64 ! {} {
+    let a: [U64; 1] = [1; 1]
+    let i: U64 = 0
+    while i != 100 {
+        if i == n {
+            break
+        }
+        i += 1
+    }
+    a[i - 100]
+}
+
+pub fn bad_ensures_after_break(n: U64) -> U64 ! {} ensures result == 100 {
+    let i: U64 = 0
+    while i != 100 {
+        if i == n {
+            break
+        }
+        i += 1
+    }
+    i
+}
+
+pub fn good_index_without_break(n: U64) -> U64 ! {} {
+    let a: [U64; 1] = [1; 1]
+    let i: U64 = 0
+    while i != 100 {
+        i += 1
+    }
+    a[i - 100]
+}
+";
+    let report = verify_source("while_break.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["bad_index_after_break", "bad_ensures_after_break"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "a `break` exit must reach the post-loop state in '{name}': {rep:#?}"
+        );
+    }
+    let good = report
+        .find_fn("good_index_without_break")
+        .ok_or("missing good_index_without_break")?;
+    assert_eq!(good.verdict, VerifyVerdict::Proved, "got {good:#?}");
+    Ok(())
+}
