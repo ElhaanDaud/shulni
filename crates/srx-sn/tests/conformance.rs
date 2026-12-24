@@ -9130,6 +9130,8 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(rules >= 35, "expected rich GBNF grammar, got {rules} rules");
     assert!(gbnf.contains("root ::= \"```sn\\n\""));
     assert!(gbnf.contains("let-name ::="));
+    assert!(gbnf.contains("stmt-sep ::="));
+    assert!(gbnf.contains("fn-attrs ::="));
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let out = Command::new(bin)

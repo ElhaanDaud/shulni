@@ -286,10 +286,13 @@ root ::= "```sn\n" ws item+ ws "```" "\n"?
 
 ws ::= [ \t\r\n]*
 ws1 ::= [ \t\r\n]+
+hws ::= [ \t]*
+hws1 ::= [ \t]+
+stmt-sep ::= hws (";" ws | "\n" ws)
 
 item ::= (use-def | const-def | struct-def | enum-def | interface-def | impl-def | extern-fn-def | fn-def) ws
-fn-attr ::= "@" ("crypto_leaf" | "no_trap") ws
-extern-attr ::= "@" ("allow_secret" | "trusted_extern" | "no_trap") ws
+fn-attrs ::= ("@crypto_leaf" ws ("@no_trap" ws)? | "@no_trap" ws ("@crypto_leaf" ws)?)?
+extern-attrs ::= ("@allow_secret" ws)? ("@trusted_extern" ws)? ("@no_trap" ws)?
 vis ::= "pub" ws1
 
 use-def ::= vis? "use" ws1 mod-path (ws1 "as" ws1 ident)? ws ";"?
@@ -314,8 +317,8 @@ interface-def ::= vis? "interface" ws1 ident ws "{" ws (interface-method ws)* ws
 interface-method ::= "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
 impl-def ::= "impl" ws1 path-ident ws1 "for" ws1 type-expr ws "{" ws (fn-def ws)* ws "}"
 
-extern-fn-def ::= extern-attr* "extern" ws1 "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
-fn-def ::= fn-attr* vis? "fn" ws1 ident ws type-params? ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? ws effect-clause (ws contract)* ws block
+extern-fn-def ::= extern-attrs "extern" ws1 "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
+fn-def ::= fn-attrs vis? "fn" ws1 ident ws type-params? ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? ws effect-clause (ws contract)* ws block
 
 param-list ::= param (ws "," ws param)* (ws ",")?
 param ::= ident ws ":" ws type-expr
@@ -361,19 +364,19 @@ type-expr ::= "&" ws ("mut" ws1)? type-expr | "[" ws type-expr ws ";" ws (int | 
 type-arg ::= type-expr | int
 type-list ::= type-arg (ws "," ws type-arg)* (ws ",")?
 
-block ::= "{" ws (stmt ws)* ws "}"
+block ::= "{" ws (stmt (stmt-sep stmt)* (hws ";")?)? ws "}"
 stmt ::= let-stmt | index-assign-stmt | assign-stmt | while-stmt | for-stmt | return-stmt | break-stmt | continue-stmt | expr-stmt
-let-stmt ::= "let" ws1 let-name (ws ":" ws type-expr)? ws "=" ws expr ws ";"?
-let-name ::= "m" ("u" [A-Za-su-z0-9_] [A-Za-z0-9_]* | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
-index-assign-stmt ::= ident ("." ident)* ws "[" ws expr ws "]" ws assign-op ws expr ws ";"?
-assign-stmt ::= ident ("." ident)* ws assign-op ws expr ws ";"?
+let-stmt ::= "let" hws1 let-name (hws ":" hws type-expr)? hws "=" ws expr
+let-name ::= "m" ("u" ("t" [A-Za-z0-9_]+ | [A-Za-su-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
+index-assign-stmt ::= ident ("." ident)* hws "[" ws expr ws "]" hws assign-op ws expr
+assign-stmt ::= ident ("." ident)* hws assign-op ws expr
 assign-op ::= "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "="
 while-stmt ::= "while" ws1 expr ws block
 for-stmt ::= "for" ws1 ident ws1 "in" ws1 expr ws ".." ws expr ws block
-return-stmt ::= "return" (ws1 expr)? ws ";"?
-break-stmt ::= "break" ws ";"?
-continue-stmt ::= "continue" ws ";"?
-expr-stmt ::= expr ws ";"?
+return-stmt ::= "return" (hws1 expr)?
+break-stmt ::= "break"
+continue-stmt ::= "continue"
+expr-stmt ::= expr
 
 expr ::= logic-or
 logic-or ::= logic-and (ws "||" ws logic-and)*

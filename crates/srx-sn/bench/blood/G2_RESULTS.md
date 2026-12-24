@@ -159,7 +159,21 @@ This run measures `raw_rust` via Ollama (`rustc` graded) to complete all `5` `ev
 * **`pqc_opacity` (`T-21` to `T-25`):** `14B` GBNF `shulni_with_guide_pull` hit `73.33%` `pass@1` and `100.00%` `pass@repair` (`15 / 15`), vs `raw_rust` `13.33%` and `blood_with_guide` `20.00%`.
 * **Run 5 top diagnostics:** `14B` GBNF: `18` `[SYN_EXPECTED]`, `10` `[IR_BAD_METHOD]`, `9` `[IR_UNKNOWN_TYPE]`, `5` `[GEN_UNRESOLVED_TYPE]`. `7B` GBNF: `55` `[SYN_ATTR]`, `20` `[SYN_EXPECTED]`, `14` `[IR_BAD_METHOD]`, `13` `[IR_UNKNOWN_TYPE]`. `raw_rust` `14B`: `12` `[E0432]`, `9` `[E0433]`, `6` `[E0658]`, `6` `[E0599]`. `raw_rust` `7B`: `9` `[E0432]`, `8` `[E0425]`, `3` `[E0599]`, `3` `[E0384]`.
 
-## 10. Follow-Up Actions
+## 10. Run 6: Tightened GBNF v2 (`stmt-sep` and Single-Use `fn-attrs`)
 
-* Refine `let` mutation rules in `LLAMA_GBNF` to close the remaining `18` `[SYN_EXPECTED]` errors on `14B` and prevent duplicate `@no_trap` attributes on `7B`.
+Run 6 adds explicit newline/semicolon statement separators (`stmt-sep`), single-use `fn-attrs` and `extern-attrs`, and `let-name` excluding exact `"mut"` in `crates/srx-sn/src/guide.rs`.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `7B` `shulni_with_guide_pull` (`srx-sn`, GBNF v2) | `90` | `82.22%` | `43.59%` / `46.15%` | `42.22%` `[25.56%, 58.89%]` | `44.44%` `[28.89%, 60.00%]` | `53.33%` / `60.00%` | `392.5 s` |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v2) | `90` | `84.44%` | `43.59%` / `64.10%` | `45.56%` `[30.00%, 62.22%]` | `58.89%` `[43.33%, 74.44%]` | `66.67%` / `93.33%` | `1,151.2 s` |
+
+* **Syntax-error collapse (`7B` and `14B`):** On `7B`, `[SYN_ATTR]` dropped from `55` to `0` and `[SYN_EXPECTED]` dropped from `20` to `6`. On `14B`, `[SYN_EXPECTED]` dropped from `18` to `1` (down from `44` in Run 3, `-97.7%`). `[SYN_IDENT]` and `[SYN_EFFECT]` stayed `0` on both tiers.
+* **Best overall `G2` score (`14B`):** `shulni_with_guide_pull` GBNF v2 reached **`45.56%` `pass@1` and `58.89%` `pass@repair`**, beating `raw_rust` (`38.89% / 56.67%`), `constrained_rust` (`44.44% / 54.44%`), and `blood_with_guide` (`13.33% / 14.44%`).
+* **Best `7B` Shulni score:** `shulni_with_guide_pull` GBNF v2 reached **`42.22%` `pass@1` and `44.44%` `pass@repair`**, beating `raw_rust` `pass@1` (`40.00%`), matching `raw_rust` `pass@repair` (`44.44%`), and beating `blood_with_guide` (`13.33%`) by `+31.11 pp`.
+* **`pqc_opacity` (`T-21` to `T-25`):** `14B` GBNF v2 scored `66.67%` `pass@1` and `93.33%` `pass@repair` (`14 / 15`), vs `raw_rust` `13.33%` and `blood_with_guide` `20.00%`.
+* **Run 6 top diagnostics:** `14B`: `19` `[IR_UNKNOWN_TYPE]`, `8` `[IR_BAD_METHOD]`, `6` `[SN_INV_01]`, `6` `[IR_BAD_TRY]`, `5` `[GEN_UNRESOLVED_TYPE]`, `2` `[SYN_IMPL_FOR]`, `1` `[SYN_EXPECTED]`. `7B`: `30` `[SN_NO_TRAP_VIOLATION]`, `19` `[IR_UNKNOWN_TYPE]`, `13` `[IR_BAD_METHOD]`, `10` `[GEN_UNRESOLVED_TYPE]`, `6` `[SYN_EXPECTED]`.
+
+## 11. Follow-Up Actions
+
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
