@@ -70,26 +70,32 @@ pub enum TokKindCode {
     TokDotDot,
 }
 
+@no_trap
 pub fn lex_is_ws_inline(b: U8) -> Bool ! {} {
     b == 32 || b == 9 || b == 13
 }
 
+@no_trap
 pub fn lex_is_newline(b: U8) -> Bool ! {} {
     b == 10
 }
 
+@no_trap
 pub fn lex_is_digit(b: U8) -> Bool ! {} {
     b >= 48 && b <= 57
 }
 
+@no_trap
 pub fn lex_is_hex_digit(b: U8) -> Bool ! {} {
     b >= 48 && b <= 57 || b >= 65 && b <= 70 || b >= 97 && b <= 102
 }
 
+@no_trap
 pub fn lex_is_radix_prefix(b: U8) -> Bool ! {} {
     b == 120 || b == 88 || b == 98 || b == 66 || b == 111 || b == 79
 }
 
+@no_trap
 pub fn lex_is_radix_digit(b: U8, radix: U8) -> Bool ! {} {
     if radix == 16 {
         lex_is_hex_digit(b)
@@ -106,18 +112,22 @@ pub fn lex_is_radix_digit(b: U8, radix: U8) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn lex_is_ident_start(b: U8) -> Bool ! {} {
     b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
 }
 
+@no_trap
 pub fn lex_is_ident_cont(b: U8) -> Bool ! {} {
     lex_is_ident_start(b) || lex_is_digit(b)
 }
 
+@no_trap
 pub fn lex_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
     acc * 131 + byte
 }
 
+@no_trap
 pub fn lex_is_forbidden_kw(len: U32, poly: U64) -> Bool ! {} {
     if len == 5 && poly == 28827113792 {
         true
@@ -150,6 +160,7 @@ pub fn lex_is_forbidden_kw(len: U32, poly: U64) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn lex_is_effect_ident(len: U32, poly: U64) -> Bool ! {} {
     if len == 5 && poly == 19387156721 {
         true
@@ -182,6 +193,7 @@ pub fn lex_is_effect_ident(len: U32, poly: U64) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn lex_punct_step3(b0: U8, b1: U8, b2: U8) -> LexStepPod ! {} {
     if b0 == 60 && b1 == 60 && b2 == 61 {
         LexStepPod { kind: TokShlEq, advance: 3, is_forbidden: false, is_effect: false, pad0: 0 }
@@ -194,6 +206,7 @@ pub fn lex_punct_step3(b0: U8, b1: U8, b2: U8) -> LexStepPod ! {} {
     }
 }
 
+@no_trap
 pub fn lex_punct_step(b0: U8, b1: U8) -> LexStepPod ! {} {
     if b0 == 45 && b1 == 62 {
         LexStepPod { kind: TokArrow, advance: 2, is_forbidden: false, is_effect: false, pad0: 0 }
@@ -274,6 +287,7 @@ pub fn lex_punct_step(b0: U8, b1: U8) -> LexStepPod ! {} {
     }
 }
 
+@no_trap
 fn lex_punct_one(b0: U8) -> LexStepPod ! {} {
     let kind = match b0 {
         123 => TokLBrace,
@@ -311,6 +325,7 @@ fn lex_punct_one(b0: U8) -> LexStepPod ! {} {
     LexStepPod { kind: kind, advance: adv, is_forbidden: false, is_effect: false, pad0: 0 }
 }
 
+@no_trap
 pub fn lex_stream_mix(acc: U64, kind: U32, len: U32, tok_poly: U64) -> U64 ! {} {
     (acc * 131 + kind * 17 + len + tok_poly) % 2305843009213693951
 }

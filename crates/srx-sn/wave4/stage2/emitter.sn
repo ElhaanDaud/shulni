@@ -50,6 +50,7 @@ pub enum SnTypeKind {
     TyNamed,
 }
 
+@no_trap
 pub fn emit_ty_size(ty_kind: U32) -> U32 ! {} {
     match ty_kind {
         0 => 0,
@@ -72,6 +73,7 @@ pub fn emit_ty_size(ty_kind: U32) -> U32 ! {} {
     }
 }
 
+@no_trap
 pub fn emit_ty_align(ty_kind: U32) -> U32 ! {} {
     let sz = emit_ty_size(ty_kind)
     if sz == 0 {
@@ -85,27 +87,27 @@ pub fn emit_ty_align(ty_kind: U32) -> U32 ! {} {
     }
 }
 
-pub fn emit_align_up(offset: U32, align: U32) -> U32 ! {} {
-    if align <= 1 {
+@no_trap
+pub fn emit_align_up(offset: U32, align: U32) -> U32 ! {} requires align > 1 else offset {
+    let rem = offset % align
+    if rem == 0 {
         offset
     } else {
-        let rem = offset % align
-        if rem == 0 {
-            offset
-        } else {
-            offset + align - rem
-        }
+        offset + align - rem
     }
 }
 
+@no_trap
 pub fn emit_layout_init() -> EmitLayoutPod ! {} {
     EmitLayoutPod { size: 0, align: 1, field_count: 0, pad0: 0 }
 }
 
+@no_trap
 pub fn emit_field_offset(current_size: U32, ty_kind: U32) -> U32 ! {} {
     emit_align_up(current_size, emit_ty_align(ty_kind))
 }
 
+@no_trap
 pub fn emit_layout_push_field(layout: EmitLayoutPod, ty_kind: U32) -> EmitLayoutPod ! {} {
     let f_align = emit_ty_align(ty_kind)
     let f_size = emit_ty_size(ty_kind)
@@ -118,6 +120,7 @@ pub fn emit_layout_push_field(layout: EmitLayoutPod, ty_kind: U32) -> EmitLayout
     EmitLayoutPod { size: off + f_size, align: next_align, field_count: layout.field_count + 1, pad0: 0 }
 }
 
+@no_trap
 pub fn emit_layout_finish(layout: EmitLayoutPod) -> EmitLayoutPod ! {} {
     let padded = emit_align_up(layout.size, layout.align)
     let final_size = if padded == 0 {
@@ -128,14 +131,17 @@ pub fn emit_layout_finish(layout: EmitLayoutPod) -> EmitLayoutPod ! {} {
     EmitLayoutPod { size: final_size, align: layout.align, field_count: layout.field_count, pad0: 0 }
 }
 
+@no_trap
 pub fn emit_frame_init(has_yield: Bool, is_crypto_leaf: Bool) -> EmitFramePod ! {} {
     EmitFramePod { frame_bytes: 0, union_max_bytes: 0, has_yield: has_yield, is_crypto_leaf: is_crypto_leaf, pad0: 0, switch_cases: 0 }
 }
 
+@no_trap
 pub fn emit_frame_push_local(frame: EmitFramePod, bytes: U32) -> EmitFramePod ! {} {
     EmitFramePod { frame_bytes: frame.frame_bytes + bytes, union_max_bytes: frame.union_max_bytes, has_yield: frame.has_yield, is_crypto_leaf: frame.is_crypto_leaf, pad0: 0, switch_cases: frame.switch_cases }
 }
 
+@no_trap
 pub fn emit_frame_overlap_subframe(frame: EmitFramePod, callee_bytes: U32) -> EmitFramePod ! {} {
     let next_max = if callee_bytes > frame.union_max_bytes {
         callee_bytes
@@ -145,10 +151,12 @@ pub fn emit_frame_overlap_subframe(frame: EmitFramePod, callee_bytes: U32) -> Em
     EmitFramePod { frame_bytes: frame.frame_bytes, union_max_bytes: next_max, has_yield: frame.has_yield, is_crypto_leaf: frame.is_crypto_leaf, pad0: 0, switch_cases: frame.switch_cases }
 }
 
+@no_trap
 pub fn emit_frame_total_bytes(frame: EmitFramePod) -> U32 ! {} {
     frame.frame_bytes + frame.union_max_bytes
 }
 
+@no_trap
 pub fn emit_validate_fn_lowering(is_crypto_leaf: Bool, switch_cases: U32, block_depth: U32, abi_version: U32, has_secret_field: Bool) -> U32 ! {} {
     if abi_version != 1 {
         EmitAbiVersionMismatch
@@ -173,6 +181,7 @@ pub fn emit_validate_fn_lowering(is_crypto_leaf: Bool, switch_cases: U32, block_
     }
 }
 
+@no_trap
 pub fn emit_c_guard_char(b: U8) -> U8 ! {} {
     if b >= 97 && b <= 122 {
         b - 32

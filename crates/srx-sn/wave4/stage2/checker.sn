@@ -25,14 +25,17 @@ pub enum CheckCode {
     ErrCryptoInC11,
 }
 
+@no_trap
 pub fn chk_poly131_step(acc: U64, byte: U8) -> U64 ! {} {
     acc * 131 + byte
 }
 
+@no_trap
 pub fn chk_u64_hi_lo(hi: U64, lo: U64) -> U64 ! {} {
     hi << 32 | lo
 }
 
+@no_trap
 pub fn chk_effect_bit(len: U32, poly: U64) -> U32 ! {} {
     if len == 5 && poly == 19387156721 {
         1
@@ -69,6 +72,7 @@ pub fn chk_effect_bit(len: U32, poly: U64) -> U32 ! {} {
     }
 }
 
+@no_trap
 pub fn chk_is_forbidden_kw(len: U32, poly: U64) -> Bool ! {} {
     if len == 5 && poly == 28827113792 {
         true
@@ -105,6 +109,7 @@ pub fn chk_is_forbidden_kw(len: U32, poly: U64) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn chk_is_secret_forbidden_op(len: U32, poly: U64) -> Bool ! {} {
     if len == 5 && poly == 29400205389 {
         true
@@ -137,6 +142,7 @@ pub fn chk_is_secret_forbidden_op(len: U32, poly: U64) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn chk_is_c11_banned_crypto_ident(len: U32, poly: U64) -> Bool ! {} {
     if len == 6 && poly == 4471320118465 {
         true
@@ -157,18 +163,22 @@ pub fn chk_is_c11_banned_crypto_ident(len: U32, poly: U64) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn chk_mask_has_bit(mask: U32, bit: U32) -> Bool ! {} {
     bit != 0 && mask & bit != 0
 }
 
+@no_trap
 pub fn chk_bit_subset(callee_mask: U32, caller_mask: U32, bit: U32) -> Bool ! {} {
     chk_mask_has_bit(callee_mask, bit) == false || chk_mask_has_bit(caller_mask, bit)
 }
 
+@no_trap
 pub fn chk_effect_subset(callee_mask: U32, caller_mask: U32) -> Bool ! {} {
     callee_mask & ~caller_mask == 0
 }
 
+@no_trap
 pub fn chk_validate_pub_fn(is_pub: Bool, has_ret: Bool, has_effect_row: Bool, has_unknown_effect: Bool) -> U32 ! {} {
     if has_unknown_effect {
         ErrUnknownEffect
@@ -181,6 +191,7 @@ pub fn chk_validate_pub_fn(is_pub: Bool, has_ret: Bool, has_effect_row: Bool, ha
     }
 }
 
+@no_trap
 pub fn chk_validate_call(caller_effects: U32, callee_effects: U32, in_cycle: Bool) -> U32 ! {} {
     if in_cycle && (caller_effects != 0 || callee_effects != 0) {
         ErrEffectRecursion
@@ -193,6 +204,7 @@ pub fn chk_validate_call(caller_effects: U32, callee_effects: U32, in_cycle: Boo
     }
 }
 
+@no_trap
 pub fn chk_validate_secret_op(is_secret_var: Bool, op_disallowed: Bool) -> U32 ! {} {
     if is_secret_var && op_disallowed {
         ErrSecretOpacity
@@ -201,6 +213,7 @@ pub fn chk_validate_secret_op(is_secret_var: Bool, op_disallowed: Bool) -> U32 !
     }
 }
 
+@no_trap
 pub fn chk_diag_auto_fixable(code: U32) -> Bool ! {} {
     if code == CheckOk {
         true

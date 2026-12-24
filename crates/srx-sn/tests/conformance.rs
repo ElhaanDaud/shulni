@@ -1436,6 +1436,11 @@ fn wave1_lint_rules_sn_checks_emits_and_matches_tracked_abi_header() -> Result<(
     assert_eq!(once, format_module(&ast2), "formatter not idempotent");
 
     let module = check_source("rules.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    assert_eq!(
+        module.no_trap_fns,
+        module.functions.len(),
+        "wave1/lint/rules.sn expected all functions annotated @no_trap"
+    );
     let artifacts = emit_c11(&module, "rules").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
     assert!(!artifacts.c_source.contains("setjmp"));
     assert!(
@@ -1522,6 +1527,15 @@ fn wave1_proto_sn_checks_emits_matches_abi_and_executes_under_ubsan() -> Result<
     assert_eq!(once, format_module(&ast2), "formatter not idempotent");
 
     let module = check_source("proto.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    assert_eq!(
+        module.no_trap_fns,
+        module.functions.len(),
+        "wave1/proto/proto.sn expected all functions annotated @no_trap"
+    );
+    assert!(
+        module.requires_guard_fns >= 1,
+        "wave1/proto/proto.sn expected at least one requires-else guard"
+    );
     let artifacts = emit_c11(&module, "proto").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
     assert!(!artifacts.c_source.contains("setjmp"));
     assert!(
@@ -1590,6 +1604,15 @@ fn wave3_runtime_sn_checks_emits_matches_abi_and_executes_under_asan_ubsan() -> 
     assert_eq!(once, format_module(&ast2), "formatter not idempotent");
 
     let module = check_source("runtime.sn", &src).map_err(|e| format!("check failed: {e:?}"))?;
+    assert_eq!(
+        module.no_trap_fns,
+        module.functions.len(),
+        "wave3/runtime/runtime.sn expected all functions annotated @no_trap"
+    );
+    assert!(
+        module.requires_guard_fns >= 1,
+        "wave3/runtime/runtime.sn expected at least one requires-else guard"
+    );
     let artifacts = emit_c11(&module, "runtime").map_err(|e| format!("emit_c11 failed: {e:?}"))?;
     assert!(
         artifacts
@@ -2658,6 +2681,11 @@ fn wave4_stage2_parser_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Res
 
     let src = fs::read_to_string(&parser_sn).map_err(|e| format!("read parser.sn: {e}"))?;
     let module = check_source("parser.sn", &src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        module.no_trap_fns,
+        module.functions.len(),
+        "wave4/stage2/parser.sn expected all functions annotated @no_trap"
+    );
     let artifacts = emit_c11(&module, "parser").map_err(|e| format!("{e:?}"))?;
     let expected_h = fs::read_to_string(&tracked_h).map_err(|e| format!("read parser.h: {e}"))?;
     assert_eq!(
@@ -2714,6 +2742,11 @@ fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Re
 
     let src = fs::read_to_string(&checker_sn).map_err(|e| format!("read checker.sn: {e}"))?;
     let module = check_source("checker.sn", &src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        module.no_trap_fns,
+        module.functions.len(),
+        "wave4/stage2/checker.sn expected all functions annotated @no_trap"
+    );
     let artifacts = emit_c11(&module, "checker").map_err(|e| format!("{e:?}"))?;
     let expected_h = fs::read_to_string(&tracked_h).map_err(|e| format!("read checker.h: {e}"))?;
     assert_eq!(
@@ -2824,6 +2857,15 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
 
     let src = fs::read_to_string(&emitter_sn).map_err(|e| format!("read emitter.sn: {e}"))?;
     let module = check_source("emitter.sn", &src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(
+        module.no_trap_fns,
+        module.functions.len(),
+        "wave4/stage2/emitter.sn expected all functions annotated @no_trap"
+    );
+    assert!(
+        module.requires_guard_fns >= 1,
+        "wave4/stage2/emitter.sn expected at least one requires-else guard"
+    );
     let artifacts = emit_c11(&module, "emitter").map_err(|e| format!("{e:?}"))?;
     let expected_h = fs::read_to_string(&tracked_h).map_err(|e| format!("read emitter.h: {e}"))?;
     assert_eq!(
@@ -2954,6 +2996,17 @@ fn wave4_stage2_cas_sn_and_unified_five_module_link_under_ubsan() -> Result<(), 
         let tracked_h = manifest_dir.join(format!("wave4/stage2/abi/{name}.h"));
         let src = fs::read_to_string(&sn_path).map_err(|e| format!("read {name}.sn: {e}"))?;
         let module = check_source(&format!("{name}.sn"), &src).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            module.no_trap_fns,
+            module.functions.len(),
+            "wave4/stage2/{name}.sn expected all functions annotated @no_trap"
+        );
+        if name == "emitter" {
+            assert!(
+                module.requires_guard_fns >= 1,
+                "wave4/stage2/emitter.sn expected at least one requires-else guard"
+            );
+        }
         let artifacts = emit_c11(&module, name).map_err(|e| format!("{e:?}"))?;
         let expected_h =
             fs::read_to_string(&tracked_h).map_err(|e| format!("read {name}.h: {e}"))?;
@@ -8798,6 +8851,14 @@ pub fn get_u16_wide(buf: [U8; 256], u: U64) -> U8 ! {} {
 }
 ";
     assert!(check_source("pe_mask_wide.sn", mask_wide_bad).is_err());
+
+    let align_gt_ok = "\
+@no_trap
+pub fn align_rem(n: U32, align: U32) -> U32 ! {} requires align > 1 else 0 {
+    n % align
+}
+";
+    assert!(check_source("pe_align_gt.sn", align_gt_ok).is_ok());
 
     // 3. Namespace tag determinism, non-zero invariant, and distinct-module check.
     let t_alpha = compute_tag_24("pkg::alpha");

@@ -5878,6 +5878,25 @@ fn fallback_expr_matches_ty(
                     return true;
                 }
             }
+            if is_ir_int(expected)
+                && lookup_local_ty(locals_scope, id).is_none()
+                && !ty_ctx.consts_ty.contains_key(id)
+                && !ty_ctx.tagged_variants.contains_key(id)
+            {
+                let is_unit_variant = ty_ctx
+                    .enum_variants
+                    .values()
+                    .any(|vs| vs.iter().any(|v| v == id))
+                    || id.split_once("::").is_some_and(|(en, var)| {
+                        ty_ctx
+                            .enum_variants
+                            .get(en)
+                            .is_some_and(|vs| vs.iter().any(|v| v == var))
+                    });
+                if is_unit_variant {
+                    return true;
+                }
+            }
             infer_ir_expr_ty(expr, locals_scope, ty_ctx) == *expected
         }
         Expr::Call { callee, args, .. } if callee == "Some" && args.len() == 1 => {
@@ -6356,7 +6375,7 @@ impl<'a> NoTrapCtx<'a> {
             fact.ge_zero = true;
             match cmp_op {
                 BinOp::Ne if val == 0 => fact.non_zero = true,
-                BinOp::Gt if val == 0 => {
+                BinOp::Gt => {
                     fact.gt_zero = true;
                     fact.non_zero = true;
                 }

@@ -15,6 +15,7 @@ pub enum LintSev {
     SevNote,
 }
 
+@no_trap
 pub fn ste_sentence_limit(is_procedural: Bool) -> U32 ! {} {
     if is_procedural {
         20
@@ -23,6 +24,7 @@ pub fn ste_sentence_limit(is_procedural: Bool) -> U32 ! {} {
     }
 }
 
+@no_trap
 pub fn ste_is_word_byte(b: U8) -> Bool ! {} {
     let is_digit = b >= 48 && b <= 57
     let is_upper = b >= 65 && b <= 90
@@ -31,18 +33,22 @@ pub fn ste_is_word_byte(b: U8) -> Bool ! {} {
     is_digit || is_upper || is_lower || is_punct
 }
 
+@no_trap
 pub fn ste_is_sentence_end(b: U8) -> Bool ! {} {
     b == 46 || b == 33 || b == 63
 }
 
+@no_trap
 pub fn ste_should_skip_line(in_fence: Bool, first_non_ws: U8) -> Bool ! {} {
     in_fence || first_non_ws == 35 || first_non_ws == 124
 }
 
+@no_trap
 pub fn ste_is_procedural_bullet(first_byte: U8, second_byte: U8) -> Bool ! {} {
     first_byte == 45 || first_byte == 42 && second_byte == 32
 }
 
+@no_trap
 pub fn ste_classify_word(is_tn: Bool, is_contraction: Bool, filler_idx: U32, is_banned: Bool, is_ing_candidate: Bool) -> U64 ! {} {
     if is_contraction {
         Ste001Contraction
@@ -67,6 +73,7 @@ pub fn ste_classify_word(is_tn: Bool, is_contraction: Bool, filler_idx: U32, is_
     }
 }
 
+@no_trap
 pub fn ste_classify_sentence(word_count: U32, is_procedural: Bool) -> U64 ! {} {
     let limit = ste_sentence_limit(is_procedural)
     if word_count > limit {
@@ -80,6 +87,7 @@ pub fn ste_classify_sentence(word_count: U32, is_procedural: Bool) -> U64 ! {} {
     }
 }
 
+@no_trap
 pub fn ste_rule_severity(rule_code: U64) -> U64 ! {} {
     match rule_code {
         Ste001Contraction => SevError,
@@ -92,6 +100,7 @@ pub fn ste_rule_severity(rule_code: U64) -> U64 ! {} {
     }
 }
 
+@no_trap
 pub fn ste_should_emit(rule_code: U64, errors_only: Bool) -> Bool ! {} {
     let sev = ste_rule_severity(rule_code)
     if errors_only {
@@ -101,6 +110,7 @@ pub fn ste_should_emit(rule_code: U64, errors_only: Bool) -> Bool ! {} {
     }
 }
 
+@no_trap
 pub fn ste_exit_code(diag_count: U32) -> U32 ! {} {
     if diag_count == 0 {
         0

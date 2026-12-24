@@ -53,10 +53,12 @@ pub enum SecretOpKind {
     SecretOpIndex,
 }
 
+@no_trap
 pub fn parse_state_init() -> ParseStatePod ! {} {
     ParseStatePod { mode: 0, brace_depth: 0, paren_depth: 0, error_code: ParseOk }
 }
 
+@no_trap
 pub fn parse_step_delim(st: ParseStatePod, delim: U32) -> ParseStatePod ! {} {
     if st.error_code != ParseOk {
         st
@@ -89,6 +91,7 @@ pub fn parse_step_delim(st: ParseStatePod, delim: U32) -> ParseStatePod ! {} {
     }
 }
 
+@no_trap
 pub fn parse_finalize_delims(st: ParseStatePod) -> U32 ! {} {
     if st.error_code != ParseOk {
         st.error_code
@@ -105,10 +108,12 @@ pub fn parse_finalize_delims(st: ParseStatePod) -> U32 ! {} {
     }
 }
 
+@no_trap
 pub fn parse_effect_init() -> EffectMaskPod ! {} {
     EffectMaskPod { bits: 0, last_ord: 0, sorted_ok: true, has_crypto: false, has_yielding: false, pad0: 0 }
 }
 
+@no_trap
 pub fn parse_effect_bit(eff_ord: U8) -> U16 ! {} {
     match eff_ord {
         0 => 1,
@@ -123,6 +128,7 @@ pub fn parse_effect_bit(eff_ord: U8) -> U16 ! {} {
     }
 }
 
+@no_trap
 pub fn parse_effect_push(m: EffectMaskPod, eff_ord: U8) -> EffectMaskPod ! {} {
     let bit = parse_effect_bit(eff_ord)
     if bit == 0 {
@@ -144,10 +150,12 @@ pub fn parse_effect_push(m: EffectMaskPod, eff_ord: U8) -> EffectMaskPod ! {} {
     }
 }
 
+@no_trap
 pub fn parse_counts_init() -> ItemCountsPod ! {} {
     ItemCountsPod { structs: 0, enums: 0, extern_fns: 0, fns: 0 }
 }
 
+@no_trap
 pub fn parse_count_decl(c: ItemCountsPod, kind: U32) -> ItemCountsPod ! {} {
     if kind == DeclStruct {
         ItemCountsPod { structs: c.structs + 1, enums: c.enums, extern_fns: c.extern_fns, fns: c.fns }
@@ -168,6 +176,7 @@ pub fn parse_count_decl(c: ItemCountsPod, kind: U32) -> ItemCountsPod ! {} {
     }
 }
 
+@no_trap
 pub fn parse_validate_secret_op(is_secret: Bool, op_kind: U32) -> U32 ! {} {
     if is_secret == false || op_kind == SecretOpCtEq {
         ParseOk

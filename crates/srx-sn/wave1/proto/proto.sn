@@ -60,38 +60,47 @@ pub enum WirePlane {
     PlaneAdmin,
 }
 
+@no_trap
 pub fn proto_major() -> U16 ! {} {
     1
 }
 
+@no_trap
 pub fn proto_minor() -> U16 ! {} {
     0
 }
 
+@no_trap
 pub fn proto_inline_cap() -> U32 ! {} {
     65536
 }
 
+@no_trap
 pub fn proto_handshake_cap() -> U32 ! {} {
     4096
 }
 
+@no_trap
 pub fn proto_max_frame_bytes() -> U32 ! {} {
     16777216
 }
 
+@no_trap
 pub fn proto_max_push_box_bytes() -> U32 ! {} {
     2600
 }
 
+@no_trap
 pub fn proto_header_len() -> U32 ! {} {
     28
 }
 
+@no_trap
 pub fn proto_is_valid_plane(plane: U8) -> Bool ! {} {
     plane == PlaneClient || plane == PlaneWorker || plane == PlaneAdmin
 }
 
+@no_trap
 pub fn proto_has_reserved_flags(flags: U16) -> Bool ! {} {
     let hi = flags / 256
     let lo = flags - hi * 256
@@ -101,6 +110,7 @@ pub fn proto_has_reserved_flags(flags: U16) -> Bool ! {} {
     hi != 0 || bits456 != 0
 }
 
+@no_trap
 pub fn proto_has_shm_ref(flags: U16) -> Bool ! {} {
     let q16 = flags / 16
     let rem16 = flags - q16 * 16
@@ -108,12 +118,14 @@ pub fn proto_has_shm_ref(flags: U16) -> Bool ! {} {
     bit3 != 0
 }
 
+@no_trap
 pub fn proto_has_worker_large(flags: U16) -> Bool ! {} {
     let hi = flags / 256
     let lo = flags - hi * 256
     lo / 128 != 0
 }
 
+@no_trap
 pub fn proto_negotiate_with_skew(local_major: U16, local_minor: U16, peer_min_major: U16, peer_min_minor: U16, peer_max_major: U16, peer_max_minor: U16, max_skew: U16) -> NegotiateResult ! {} {
     let inverted = peer_min_major > peer_max_major || peer_min_major == peer_max_major && peer_min_minor > peer_max_minor
     let bad_major = peer_min_major != local_major || peer_max_major != local_major
@@ -157,52 +169,51 @@ pub fn proto_negotiate_with_skew(local_major: U16, local_minor: U16, peer_min_ma
     }
 }
 
+@no_trap
 pub fn proto_negotiate_local_n1(local_major: U16, local_minor: U16, peer_min_major: U16, peer_min_minor: U16, peer_max_major: U16, peer_max_minor: U16) -> NegotiateResult ! {} {
     proto_negotiate_with_skew(local_major, local_minor, peer_min_major, peer_min_minor, peer_max_major, peer_max_minor, 1)
 }
 
+@no_trap
 pub fn proto_negotiate_compat_n4(local_major: U16, local_minor: U16, peer_min_major: U16, peer_min_minor: U16, peer_max_major: U16, peer_max_minor: U16) -> NegotiateResult ! {} {
     proto_negotiate_with_skew(local_major, local_minor, peer_min_major, peer_min_minor, peer_max_major, peer_max_minor, 4)
 }
 
-pub fn proto_validate_frame_header(input: FrameCheckInput) -> U64 ! {} {
-    if input.header_ver != 1 {
-        ErrUnsupportedHeaderVersion
+@no_trap
+pub fn proto_validate_frame_header(input: FrameCheckInput) -> U64 ! {} requires input.header_ver == 1 else ErrUnsupportedHeaderVersion {
+    let plane_ok = proto_is_valid_plane(input.plane)
+    if plane_ok == false {
+        ErrInvalidPlane
     } else {
-        let plane_ok = proto_is_valid_plane(input.plane)
-        if plane_ok == false {
-            ErrInvalidPlane
+        let reserved = proto_has_reserved_flags(input.flags)
+        if reserved {
+            ErrReservedFlagsSet
         } else {
-            let reserved = proto_has_reserved_flags(input.flags)
-            if reserved {
+            let worker_large = proto_has_worker_large(input.flags)
+            if worker_large && input.handshake {
                 ErrReservedFlagsSet
             } else {
-                let worker_large = proto_has_worker_large(input.flags)
-                if worker_large && input.handshake {
-                    ErrReservedFlagsSet
+                let not_worker = input.plane != PlaneWorker
+                if worker_large && not_worker {
+                    ErrPlaneMismatch
                 } else {
-                    let not_worker = input.plane != PlaneWorker
-                    if worker_large && not_worker {
-                        ErrPlaneMismatch
+                    let cap = if input.handshake {
+                        4096
                     } else {
-                        let cap = if input.handshake {
-                            4096
+                        16777216
+                    }
+                    if input.payload_len > cap {
+                        ErrFrameTooLarge
+                    } else {
+                        let shm_ref = proto_has_shm_ref(input.flags)
+                        let inline_bad = input.handshake == false && input.payload_len > 65536 && shm_ref == false && worker_large == false
+                        if inline_bad {
+                            ErrInlineCapExceeded
                         } else {
-                            16777216
-                        }
-                        if input.payload_len > cap {
-                            ErrFrameTooLarge
-                        } else {
-                            let shm_ref = proto_has_shm_ref(input.flags)
-                            let inline_bad = input.handshake == false && input.payload_len > 65536 && shm_ref == false && worker_large == false
-                            if inline_bad {
-                                ErrInlineCapExceeded
+                            if input.seq_id != input.expected_seq {
+                                ErrSequenceViolation
                             } else {
-                                if input.seq_id != input.expected_seq {
-                                    ErrSequenceViolation
-                                } else {
-                                    ProtoOk
-                                }
+                                ProtoOk
                             }
                         }
                     }
@@ -212,6 +223,7 @@ pub fn proto_validate_frame_header(input: FrameCheckInput) -> U64 ! {} {
     }
 }
 
+@no_trap
 pub fn proto_verify_and_ratchet_tofu(pinned_min: U16, offered: U16, session_caps: U64) -> TofuCheckResult ! {} {
     if offered == 0 || offered < pinned_min {
         TofuCheckResult { err_code: ErrEnvelopeDowngrade, next_pinned_min: pinned_min, ok: false, upgraded: false }
@@ -237,6 +249,7 @@ pub fn proto_verify_and_ratchet_tofu(pinned_min: U16, offered: U16, session_caps
     }
 }
 
+@no_trap
 pub fn proto_operator_reset_tofu(pinned_min: U16, operator_confirmed: Bool) -> TofuCheckResult ! {} {
     if operator_confirmed == false {
         TofuCheckResult { err_code: ErrEnvelopeDowngrade, next_pinned_min: pinned_min, ok: false, upgraded: false }
@@ -245,12 +258,14 @@ pub fn proto_operator_reset_tofu(pinned_min: U16, operator_confirmed: Bool) -> T
     }
 }
 
+@no_trap
 pub fn proto_ext_tlv_is_rejected(is_known: Bool, flags: U8) -> Bool ! {} {
     let half = flags / 2
     let must_understand = flags - half * 2 != 0
     is_known == false && must_understand
 }
 
+@no_trap
 pub fn proto_byte_span_is_valid(span: ByteSpanPod) -> Bool ! {} {
     span.start <= span.end
 }
