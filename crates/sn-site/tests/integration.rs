@@ -34,6 +34,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -193,6 +194,7 @@ fn gh_pages_target_rewrites_base_path_and_keeps_canonical_origin() -> Result<(),
         origin: "https://sharbhdev.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -299,6 +301,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         origin: "https://sharbhdev.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
         arcade_dir: Some(stage.clone()),
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
     assert_eq!(gh_manifest.js_file_count, 0);
@@ -314,6 +317,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: Some(stage.clone()),
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
     assert_eq!(manifest.js_file_count, 1);
@@ -464,6 +468,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
         origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
     assert!(
@@ -511,6 +516,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
         origin: "https://sharbhdev.github.io".to_owned(),
         base_path: "/shulni".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
     assert!(!gh_out.join("assets/wallpapers").exists());
@@ -537,6 +543,7 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
         origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -580,6 +587,7 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
 
@@ -631,6 +639,7 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
         origin: "https://shulni.dev".to_owned(),
         base_path: "/".to_owned(),
         arcade_dir: None,
+        island_dir: None,
     })
     .map_err(|e| e.to_string())?;
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
@@ -649,5 +658,112 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
     assert!(!index.to_ascii_lowercase().contains("<script"));
     assert!(!index.contains("style=\""));
     let _ = fs::remove_dir_all(&out);
+    Ok(())
+}
+
+#[test]
+fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Result<(), String> {
+    use sn_site::verify::{ISLAND_WASM_GZIP_HARD_CAP, verify_site_full};
+
+    let repo = repo_root();
+
+    // 1. Default zero-JS build emits /learn/studio/ with static fallback and zero scripts.
+    let def_out = temp_out("island-default");
+    let def_m = build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: repo.clone(),
+        out: def_out.clone(),
+        origin: "https://shulni.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+        island_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+    assert_eq!(def_m.js_file_count, 0);
+    assert_eq!(def_m.wasm_file_count, 0);
+    let def_studio =
+        fs::read_to_string(def_out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
+    assert!(def_studio.contains("nx-island-stage"));
+    assert!(def_studio.contains("sn-studio-editor"));
+    assert!(!def_studio.to_ascii_lowercase().contains("<script"));
+    assert!(!def_studio.to_ascii_lowercase().contains("<noscript"));
+    let def_headers = fs::read_to_string(def_out.join("_headers")).map_err(|e| e.to_string())?;
+    assert!(!def_headers.contains("/learn/studio/*"));
+    let _ = fs::remove_dir_all(&def_out);
+
+    // 2. Opt-in island build emits content-addressed /assets/islands/<sha12>-sn_island.{wasm,js}.
+    let stage = temp_out("island-stage");
+    fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let wasm_bytes = b"\0asm\x01\0\0\0";
+    let boot_bytes = b"export const ok=1;\n";
+    fs::write(stage.join("sn_island.wasm"), wasm_bytes).map_err(|e| e.to_string())?;
+    fs::write(stage.join("boot.js"), boot_bytes).map_err(|e| e.to_string())?;
+    let wasm_name = format!("{}-sn_island.wasm", sn_site::sha256_hex12(wasm_bytes));
+    let boot_name = format!("{}-sn_island.js", sn_site::sha256_hex12(boot_bytes));
+
+    let out = temp_out("island-live");
+    let m = build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo: repo.clone(),
+        out: out.clone(),
+        origin: "https://shulni.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+        island_dir: Some(stage.clone()),
+    })
+    .map_err(|e| e.to_string())?;
+    assert_eq!(m.js_file_count, 1);
+    assert_eq!(m.wasm_file_count, 1);
+    assert!(out.join("assets/islands").join(&wasm_name).is_file());
+    assert!(out.join("assets/islands").join(&boot_name).is_file());
+    let home = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
+    assert!(!home.to_ascii_lowercase().contains("<script"));
+    let hub = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
+    assert!(!hub.to_ascii_lowercase().contains("<script"));
+    let studio =
+        fs::read_to_string(out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
+    assert!(studio.contains("data-island=\"studio\""));
+    assert!(studio.contains(&wasm_name));
+    assert!(studio.contains(&boot_name));
+    assert!(studio.contains("integrity=\"sha256-"));
+    assert!(studio.contains("data-wasm-integrity=\"sha256-"));
+    let headers = fs::read_to_string(out.join("_headers")).map_err(|e| e.to_string())?;
+    assert!(headers.contains("/learn/studio/*"));
+    assert!(headers.contains("wasm-unsafe-eval"));
+
+    // 3. Tampering WASM bytes fails verification.
+    let wasm_path = out.join("assets/islands").join(&wasm_name);
+    fs::write(&wasm_path, b"\0asm\x01\0\0\x01").map_err(|e| e.to_string())?;
+    assert!(verify_site_full(&repo, &out, SiteTarget::Website, "/", false, true).is_err());
+    fs::write(&wasm_path, wasm_bytes).map_err(|e| e.to_string())?;
+    assert!(verify_site_full(&repo, &out, SiteTarget::Website, "/", false, true).is_ok());
+
+    // 4. Oversized WASM (> 200 KiB gzip) fails build.
+    let mut big = Vec::with_capacity(ISLAND_WASM_GZIP_HARD_CAP + 8192);
+    let mut seed: u32 = 0x1234_5678;
+    for _ in 0..(ISLAND_WASM_GZIP_HARD_CAP + 8192) {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        big.push((seed >> 24) as u8);
+    }
+    let big_stage = temp_out("island-big");
+    fs::create_dir_all(&big_stage).map_err(|e| e.to_string())?;
+    fs::write(big_stage.join("sn_island.wasm"), &big).map_err(|e| e.to_string())?;
+    fs::write(big_stage.join("boot.js"), boot_bytes).map_err(|e| e.to_string())?;
+    let big_out = temp_out("island-big-out");
+    let big_res = build_site(&BuildOptions {
+        target: SiteTarget::Website,
+        repo,
+        out: big_out.clone(),
+        origin: "https://shulni.dev".to_owned(),
+        base_path: "/".to_owned(),
+        arcade_dir: None,
+        island_dir: Some(big_stage.clone()),
+    });
+    assert!(big_res.is_err());
+
+    let _ = fs::remove_dir_all(&stage);
+    let _ = fs::remove_dir_all(&out);
+    let _ = fs::remove_dir_all(&big_stage);
+    let _ = fs::remove_dir_all(&big_out);
     Ok(())
 }

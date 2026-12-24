@@ -14,10 +14,21 @@ use std::path::Path;
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/investors/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self' https://sharbh.dev; media-src https://sharbh.dev; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/assets/*\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
+const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_REDIRECTS: &str = "/explorer /waves/ 301\n/explorer/* /waves/:splat 301\n/specs/sn /docs/specs/sn/ 301\n/adr/0001 /docs/adr/0001-stage1-c11/ 301\n/play/effects /learn/effects/ 301\n/play/effects/* /learn/effects/ 301\n/play/arena /learn/arena/ 301\n/play/arena/* /learn/arena/ 301\n/play/secrets /learn/secrets/ 301\n/play/secrets/* /learn/secrets/ 301\n/play/cas /learn/cas/ 301\n/play/cas/* /learn/cas/ 301\n/play/ffi /learn/ffi/ 301\n/play/ffi/* /learn/ffi/ 301\n/play/pqc /learn/pqc/ 301\n/play/pqc/* /learn/pqc/ 301\n";
 
 #[derive(Debug, Clone)]
 pub struct ArcadeAssets {
+    pub wasm_sri: String,
+    pub boot_sri: String,
+    pub wasm_gzip_bytes: usize,
+    pub boot_js_gzip_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct IslandAssets {
+    pub wasm_rel: String,
+    pub boot_rel: String,
     pub wasm_sri: String,
     pub boot_sri: String,
     pub wasm_gzip_bytes: usize,
@@ -374,6 +385,7 @@ pub fn emit_site(
     resolver: &UrlResolver,
     git_sha: &str,
     arcade: Option<&ArcadeAssets>,
+    island: Option<&IslandAssets>,
     out_dir: &Path,
 ) -> Result<usize, SiteError> {
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
@@ -419,6 +431,9 @@ pub fn emit_site(
             let mut headers = WEBSITE_HEADERS.to_owned();
             if arcade.is_some() {
                 headers.push_str(WEBSITE_HEADERS_ARCADE_SECTION);
+            }
+            if island.is_some() {
+                headers.push_str(WEBSITE_HEADERS_ISLAND_SECTION);
             }
             static_files.insert("_headers".to_owned(), headers);
             static_files.insert("_redirects".to_owned(), WEBSITE_REDIRECTS.to_owned());
@@ -514,15 +529,48 @@ pub fn emit_site(
         insert(&route, &doc.title, &doc.summary, &body);
     }
 
-    // Learn hub + pure-CSS drill / scoped WebGL2 arcade routes
+    // Learn hub + Live Compiler Studio (/learn/studio/) + pure-CSS drill / scoped WebGL2 arcade routes
     let href_fn = |r: &str| resolver.href(r);
     insert(
         "/learn/",
         "Interactive Labs and Zero-JS Drills",
-        "Compiler-grounded WebGL2 games and pure-CSS drills for Shulni.",
+        "Live Rust-WASM Shulni compiler studio, WebGL2 games, and pure-CSS drills for Shulni.",
         &render_learn_hub(drills, arcade_enabled, resolver),
     );
     let mut pending_arcade_pages: Vec<(String, String)> = Vec::new();
+    {
+        let studio_body = render_studio_page(bundle, island.is_some(), resolver);
+        if let Some(assets) = island
+            && target == SiteTarget::Website
+        {
+            let script = format!(
+                "<script type=\"module\" data-island=\"studio\" src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\" data-wasm-url=\"{}\" data-wasm-integrity=\"{}\"></script>\n",
+                html_escape(&resolver.asset(&assets.boot_rel)),
+                html_escape(&assets.boot_sri),
+                html_escape(&resolver.asset(&assets.wasm_rel)),
+                html_escape(&assets.wasm_sri),
+            );
+            pending_arcade_pages.push((
+                "/learn/studio/".to_owned(),
+                page_shell(
+                    &ctx,
+                    "/learn/studio/",
+                    "Live Shulni Compiler Studio",
+                    "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
+                    &studio_body,
+                    &script,
+                    true,
+                ),
+            ));
+        } else {
+            insert(
+                "/learn/studio/",
+                "Live Shulni Compiler Studio",
+                "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
+                &studio_body,
+            );
+        }
+    }
     for d in drills {
         let route = format!("/learn/{}/", d.slug);
         let classic = render_drill_page(d, drills, &href_fn);
@@ -802,9 +850,8 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 
 fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> String {
     use crate::nx::{
-        NxAccordionItem, NxBadge, NxCompare, NxCompareRow, NxGauge, NxIslandCta, NxStep,
-        NxStepper, NxTone, render_accordion, render_compare, render_gauges, render_island_cta,
-        render_stepper,
+        NxAccordionItem, NxBadge, NxCompare, NxCompareRow, NxGauge, NxIslandCta, NxStep, NxStepper,
+        NxTone, render_accordion, render_compare, render_gauges, render_island_cta, render_stepper,
     };
 
     let stepper = render_stepper(&NxStepper {
@@ -818,8 +865,14 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
                 body: "Every public function declares its exact IO, arena, and secret effects up front so silent side effects fail at compile time.",
                 code: Some("fn render(a: &Arena) ! {} -> Frame { ... }"),
                 badges: &[
-                    NxBadge { label: "Explicit Effects", tone: NxTone::Ok },
-                    NxBadge { label: "No Hidden IO", tone: NxTone::Info },
+                    NxBadge {
+                        label: "Explicit Effects",
+                        tone: NxTone::Ok,
+                    },
+                    NxBadge {
+                        label: "No Hidden IO",
+                        tone: NxTone::Info,
+                    },
                 ],
             },
             NxStep {
@@ -829,8 +882,14 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
                 body: "One typed SSA intermediate graph checks arena lifetimes and Handle<T> slots without garbage collection or borrow-checker sprawl.",
                 code: Some("srx-sn check -> TypedSsa { arenas, sccs, max_frame_bytes }"),
                 badges: &[
-                    NxBadge { label: "Lexical Arenas", tone: NxTone::Ok },
-                    NxBadge { label: "0 GC Pauses", tone: NxTone::Accent },
+                    NxBadge {
+                        label: "Lexical Arenas",
+                        tone: NxTone::Ok,
+                    },
+                    NxBadge {
+                        label: "0 GC Pauses",
+                        tone: NxTone::Accent,
+                    },
                 ],
             },
             NxStep {
@@ -840,8 +899,14 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
                 body: "Opt-in contracts guard pure functions while @fn:k edit-CAS leases let local 7B-14B models patch one function safely.",
                 code: Some("sn-patch --lease @render:1 --diag jsonl"),
                 badges: &[
-                    NxBadge { label: "edit-CAS Epochs", tone: NxTone::Info },
-                    NxBadge { label: "JSONL Diags", tone: NxTone::Warn },
+                    NxBadge {
+                        label: "edit-CAS Epochs",
+                        tone: NxTone::Info,
+                    },
+                    NxBadge {
+                        label: "JSONL Diags",
+                        tone: NxTone::Warn,
+                    },
                 ],
             },
             NxStep {
@@ -851,8 +916,14 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
                 body: "Compile to -std=c11 -pedantic-errors C11 with tracked abi/*.h parity alongside deterministic WASI 0.3 modules.",
                 code: Some("cc -std=c11 -pedantic-errors -Werror out.c -o app"),
                 badges: &[
-                    NxBadge { label: "ABI Parity", tone: NxTone::Ok },
-                    NxBadge { label: "WASI 0.3", tone: NxTone::Info },
+                    NxBadge {
+                        label: "ABI Parity",
+                        tone: NxTone::Ok,
+                    },
+                    NxBadge {
+                        label: "WASI 0.3",
+                        tone: NxTone::Info,
+                    },
                 ],
             },
         ],
@@ -901,7 +972,9 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
             },
         ],
         evidence_summary: Some("Methodology: Measured facts vs. Target budgets"),
-        evidence_body: Some("Zero unsafe blocks in the five core workspace crates and ABI header parity are verified during every site build. RP2350 SRAM (<=256 KiB), SBC RSS (<=32 MiB), and 10k LOC static check latency (p99 <=100 ms) are target engineering budgets tracked in /gates/."),
+        evidence_body: Some(
+            "Zero unsafe blocks in the five core workspace crates and ABI header parity are verified during every site build. RP2350 SRAM (<=256 KiB), SBC RSS (<=32 MiB), and 10k LOC static check latency (p99 <=100 ms) are target engineering budgets tracked in /gates/.",
+        ),
     });
 
     let gauges = render_gauges(&[
@@ -959,17 +1032,26 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
 
     let lab_label = format!("Open {drill_count} Interactive Labs");
     let island = render_island_cta(&NxIslandCta {
-        eyebrow: "Airlocked Compiler Labs",
-        title: "Test Effect, Arena, and Secret Rules Live",
-        body: "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the SRI-pinned interactive compiler labs under /learn/ or inspect build-time C11 lowering in the Wave Gallery.",
-        primary_href: &resolver.href("/learn/"),
-        primary_label: &lab_label,
-        secondary_href: Some(&resolver.href("/waves/")),
-        secondary_label: Some("Inspect Wave Gallery"),
+        eyebrow: "Airlocked Compiler Studio & Labs",
+        title: "Compile Real .sn Source Inside a Scoped WASM Studio",
+        body: "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the airlocked /learn/studio/ compiler studio or play six interactive labs under /learn/.",
+        primary_href: &resolver.href("/learn/studio/"),
+        primary_label: "Launch Live Compiler Studio",
+        secondary_href: Some(&resolver.href("/learn/")),
+        secondary_label: Some(&lab_label),
         badges: &[
-            NxBadge { label: "SHA-256 SRI", tone: NxTone::Ok },
-            NxBadge { label: "0 Hz Idle", tone: NxTone::Info },
-            NxBadge { label: "Zero Royalties", tone: NxTone::Accent },
+            NxBadge {
+                label: "SHA-256 SRI",
+                tone: NxTone::Ok,
+            },
+            NxBadge {
+                label: "0 Hz Idle",
+                tone: NxTone::Info,
+            },
+            NxBadge {
+                label: "<= 200 KiB WASM",
+                tone: NxTone::Accent,
+            },
         ],
     });
 
@@ -1932,6 +2014,55 @@ fn render_doc_article(
     )
 }
 
+fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlResolver) -> String {
+    let default_src = "pub fn add_pair(a: I64, b: I64) -> I64 ! {} {\n    a + b\n}\n";
+    let fallback_out = bundle
+        .modules
+        .first()
+        .map(|m| m.c11_source.lines().take(24).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default();
+    let initial_status = if island_enabled {
+        "Initializing SRI-pinned sn-island WASM compiler studio (0 Hz idle)..."
+    } else {
+        "Static build (0 B JS / 0 B WASM). Showing build-time C11 excerpt from probes/blood/main.sn."
+    };
+    format!(
+        "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / Live Compiler Studio</p>\n\
+<div class=\"eyebrow\">WAVE 2B &middot; EVENT-DRIVEN RUST-WASM ISLAND &middot; 0 HZ IDLE</div>\n\
+<h1>Shulni Live Compiler Studio</h1>\n\
+<p class=\"lead\">Runs the real pure-Rust <code>srx-sn</code> frontend, effect checker, and ISO C11 emitter inside a sandboxed WebAssembly island. Press Compile or Ctrl/Cmd+Enter.</p>\n\
+<div id=\"studio-stage\" class=\"nx-island-stage\">\n\
+<div class=\"sn-studio-grid\">\n\
+<div class=\"sn-studio-bar\">\n\
+<label class=\"sn-studio-field\" for=\"sn-preset\">Preset<select id=\"sn-preset\" class=\"sn-studio-select\">\
+<option value=\"0\" selected>Pure Adder (! &#123;&#125;)</option>\
+<option value=\"1\">Effectful Io Probe</option>\
+<option value=\"2\">Reject: EFF_LEAK</option>\
+<option value=\"3\">Reject: C11_NO_CRYPTO</option>\
+</select></label>\n\
+<label class=\"sn-studio-field\" for=\"sn-mode\">Output Mode<select id=\"sn-mode\" class=\"sn-studio-select\">\
+<option value=\"0\" selected>Strict ISO C11 (.c)</option>\
+<option value=\"1\">ABI Header (.h)</option>\
+<option value=\"2\">edit-CAS Sidecar (YAML)</option>\
+<option value=\"3\">Summary (JSONL)</option>\
+</select></label>\n\
+<button type=\"button\" id=\"sn-run\" class=\"btn btn-primary\">Compile (.sn)</button>\n\
+</div>\n\
+<label class=\"sn-studio-field\" for=\"sn-src\">Shulni Source (<code>studio.sn</code>)<textarea id=\"sn-src\" class=\"sn-studio-editor\" rows=\"11\" spellcheck=\"false\">{}</textarea></label>\n\
+</div>\n\
+<div class=\"nx-island-controls\">\n\
+<output id=\"studio-status\" class=\"nx-island-output\" aria-live=\"polite\">{initial_status}</output>\n\
+<pre id=\"studio-out\" class=\"sn-studio-out\"><code>{}</code></pre>\n\
+<a class=\"btn\" href=\"{}\">Back to Learn Hub</a>\n\
+</div>\n</div>\n",
+        resolver.href("/"),
+        resolver.href("/learn/"),
+        html_escape(default_src),
+        html_escape(&fallback_out),
+        resolver.href("/learn/"),
+    )
+}
+
 fn render_learn_hub(drills: &[Drill], arcade_enabled: bool, resolver: &UrlResolver) -> String {
     let total_rounds: usize = drills.iter().map(|d| d.rounds.len()).sum();
     let count = drills.len();
@@ -1949,9 +2080,11 @@ fn render_learn_hub(drills: &[Drill], arcade_enabled: bool, resolver: &UrlResolv
 <div class=\"eyebrow\">{} {count} SHULNI INTERACTIVE LABS &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
 <p class=\"lead\">{lead}</p>\n\
-<div class=\"grid grid-2\">\n",
+<div class=\"grid grid-2\">\n\
+<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">WAVE 2B &middot; SN-ISLAND WASM</div><h3>Live Shulni Compiler Studio</h3><p class=\"muted\">Edit <code>.sn</code> source and emit strict ISO C11, ABI headers, edit-CAS YAML, or JSONL diagnostics inside a 0 Hz event-driven WASM island.</p></div><span class=\"card-foot\">Launch Live Compiler Studio</span></a>\n",
         resolver.href("/"),
         icon("compass"),
+        resolver.href("/learn/studio/"),
     );
     for d in drills {
         let foot = match d.slug.as_str() {

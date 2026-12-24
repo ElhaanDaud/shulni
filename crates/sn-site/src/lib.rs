@@ -18,9 +18,9 @@ use crate::cli::{BuildOptions, CheckOptions, SiteTarget};
 use crate::error::SiteError;
 use crate::ingest::ingest_repo;
 use crate::manifest::{BuildManifest, ModuleManifestEntry, resolve_git_sha};
-use crate::routes::{ArcadeAssets, UrlResolver, emit_site};
+use crate::routes::{ArcadeAssets, IslandAssets, UrlResolver, emit_site};
 use crate::theme::{prune_unreferenced_brand_assets, write_theme_and_assets};
-use crate::verify::{deterministic_gzip_len, verify_site_with_arcade};
+use crate::verify::{deterministic_gzip_len, verify_site_full};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -99,6 +99,44 @@ fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets
     })
 }
 
+/// Compute lowercase 12-hex-char SHA-256 content-address prefix.
+pub fn sha256_hex12(bytes: &[u8]) -> String {
+    srx_sn::sha256::sha256_hex(bytes).chars().take(12).collect()
+}
+
+fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets, SiteError> {
+    let wasm_src = island_dir.join("sn_island.wasm");
+    let boot_src = island_dir.join("boot.js");
+    if !wasm_src.is_file() {
+        return Err(SiteError::InvalidManifest(format!(
+            "Missing staged island WASM '{}'.",
+            wasm_src.display()
+        )));
+    }
+    if !boot_src.is_file() {
+        return Err(SiteError::InvalidManifest(format!(
+            "Missing staged island boot.js '{}'.",
+            boot_src.display()
+        )));
+    }
+    let wasm_bytes = fs::read(&wasm_src)?;
+    let boot_bytes = fs::read(&boot_src)?;
+    let wasm_name = format!("{}-sn_island.wasm", sha256_hex12(&wasm_bytes));
+    let boot_name = format!("{}-sn_island.js", sha256_hex12(&boot_bytes));
+    let dst_dir = out_dir.join("assets/islands");
+    fs::create_dir_all(&dst_dir)?;
+    fs::write(dst_dir.join(&wasm_name), &wasm_bytes)?;
+    fs::write(dst_dir.join(&boot_name), &boot_bytes)?;
+    Ok(IslandAssets {
+        wasm_rel: format!("islands/{wasm_name}"),
+        boot_rel: format!("islands/{boot_name}"),
+        wasm_sri: sha256_sri(&wasm_bytes),
+        boot_sri: sha256_sri(&boot_bytes),
+        wasm_gzip_bytes: deterministic_gzip_len(&wasm_bytes)?,
+        boot_js_gzip_bytes: deterministic_gzip_len(&boot_bytes)?,
+    })
+}
+
 pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     let data = ingest_repo(&opts.repo)?;
     let wave_bundle = waves::compile_wave_bundle(&opts.repo)?;
@@ -114,6 +152,10 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         (SiteTarget::Website, Some(dir)) => Some(stage_arcade_assets(dir, &opts.out)?),
         _ => None,
     };
+    let island = match (opts.target, opts.island_dir.as_deref()) {
+        (SiteTarget::Website, Some(dir)) => Some(stage_island_assets(dir, &opts.out)?),
+        _ => None,
+    };
     let asset_versions = compute_asset_versions(&opts.out.join("assets"))?;
     let resolver =
         UrlResolver::new(&opts.origin, &opts.base_path).with_asset_versions(asset_versions);
@@ -126,15 +168,17 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         &resolver,
         &git_sha,
         arcade.as_ref(),
+        island.as_ref(),
         &opts.out,
     )?;
     prune_unreferenced_brand_assets(&opts.out)?;
-    let stats = verify_site_with_arcade(
+    let stats = verify_site_full(
         &opts.repo,
         &opts.out,
         opts.target,
         &resolver.base_path,
         arcade.is_some(),
+        island.is_some(),
     )?;
 
     let sn_modules: Vec<ModuleManifestEntry> = wave_bundle
@@ -203,6 +247,11 @@ pub fn check_site(opts: &CheckOptions) -> Result<CheckReport, SiteError> {
             origin: target.default_origin().to_owned(),
             base_path: target.default_base_path().to_owned(),
             arcade_dir: opts.arcade_dir.clone(),
+            island_dir: if *target == SiteTarget::Website {
+                opts.island_dir.clone()
+            } else {
+                None
+            },
         };
         let manifest = build_site(&build_opts)?;
         if opts.out.is_none() {
