@@ -9362,3 +9362,32 @@ impl Inc for I32 {
     assert_eq!(format_module(&ast), src);
     Ok(())
 }
+
+#[test]
+fn non_ascii_string_literal_keeps_utf8_bytes() -> Result<(), String> {
+    // "é" is 2 UTF-8 bytes, the escaped "\é" maps to the same char, "😀" is 4 bytes.
+    let src = "fn greet() -> Str {\n    \"é\\é😀\"\n}\n";
+    let ast = parse_module("utf8.sn", src).map_err(|e| format!("{e:?}"))?;
+    let tail = ast
+        .functions
+        .first()
+        .and_then(|f| f.body.last())
+        .ok_or("greet has no tail")?;
+    let srx_sn::frontend::Stmt::Expr(srx_sn::frontend::Expr::Str(value, _)) = tail else {
+        return Err(format!("unexpected tail: {tail:?}"));
+    };
+    assert_eq!(value, "éé😀", "literal value must decode as UTF-8");
+
+    let once = format_module(&ast);
+    assert_eq!(once, "fn greet() -> Str {\n    \"éé😀\"\n}\n");
+    let ast2 = parse_module("utf8.sn", &once).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(once, format_module(&ast2), "formatter not idempotent");
+
+    let module = check_source("utf8.sn", &once).map_err(|e| format!("{e:?}"))?;
+    let artifacts = emit_c11(&module, "utf8").map_err(|e| format!("{e:?}"))?;
+    assert!(
+        artifacts.c_source.contains("(srx_slice_t){0u, 0u, 8u, 0u}"),
+        "C11 slice length must be the UTF-8 byte length 8"
+    );
+    Ok(())
+}
