@@ -52,12 +52,13 @@ fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String>
         "trap_div_u64",
         "trap_rem_u64",
         "arena_alloc_zeroed",
+        "arena_write_at",
+        "arena_read_at",
         "slab_acquire",
-        "check_slot_gen",
-        "slab_state_of",
-        "slab_begin_drain",
-        "slab_complete_drain",
-        "slab_release_live",
+        "slot_gen_at",
+        "slot_state_at",
+        "slot_set_state",
+        "slot_release_at",
     ] {
         let fn_rep = report
             .find_fn(name)
@@ -70,6 +71,29 @@ fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String>
         assert!(
             fn_rep.proved > 0,
             "expected at least one proved obligation in '{name}', got {fn_rep:#?}"
+        );
+    }
+
+    for name in [
+        "arena_write_byte",
+        "arena_read_byte",
+        "check_slot_gen",
+        "slab_state_of",
+        "slab_begin_drain",
+        "slab_complete_drain",
+        "slab_release_live",
+    ] {
+        let fn_rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing function '{name}' in stdlib/sn-base report"))?;
+        assert!(
+            fn_rep.is_no_trap,
+            "expected '{name}' to be annotated @no_trap, got {fn_rep:#?}"
+        );
+        assert_eq!(
+            fn_rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' to be proved, got {fn_rep:#?}"
         );
     }
 
@@ -138,10 +162,14 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
             let arena_read = report
                 .find_fn("arena_read_byte")
                 .ok_or("missing arena_read_byte in stdlib/sn-base")?;
+            assert!(
+                arena_read.is_no_trap,
+                "expected 'arena_read_byte' to be annotated @no_trap, got {arena_read:#?}"
+            );
             assert_eq!(
                 arena_read.verdict,
-                VerifyVerdict::Unknown,
-                "expected unannotated 'arena_read_byte' to stay unknown, got {arena_read:#?}"
+                VerifyVerdict::Proved,
+                "expected 'arena_read_byte' to be proved, got {arena_read:#?}"
             );
             let buf_gets: Vec<_> = report
                 .functions
@@ -225,9 +253,7 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 "reactor_submit_io",
                 "reactor_cancel_io",
                 "reactor_complete_io",
-                "daemon_open_session",
-                "daemon_finish_drain",
-                "daemon_close_session",
+                "daemon_set_kind",
             ] {
                 let fn_rep = report
                     .find_fn(name)
@@ -240,6 +266,25 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 assert!(
                     fn_rep.proved > 0,
                     "expected proved obligations in {name} (stdlib/sharbh-core), got {fn_rep:#?}"
+                );
+            }
+            for name in [
+                "daemon_open_session",
+                "daemon_drain_session",
+                "daemon_finish_drain",
+                "daemon_close_session",
+            ] {
+                let fn_rep = report
+                    .find_fn(name)
+                    .ok_or_else(|| format!("missing {name} in stdlib/sharbh-core"))?;
+                assert!(
+                    fn_rep.is_no_trap,
+                    "expected {name} annotated @no_trap in stdlib/sharbh-core, got {fn_rep:#?}"
+                );
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected {name} proved in stdlib/sharbh-core, got {fn_rep:#?}"
                 );
             }
         }

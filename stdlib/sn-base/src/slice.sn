@@ -54,6 +54,18 @@ pub fn arena_validate_slice(a: &FrameArena256, s: ArenaSlice) -> Result<U32, Sli
     Ok(end)
 }
 
+@no_trap
+fn arena_write_at(a: &mut FrameArena256, pos: U32, val: U8) -> Result<U32, SliceError> ! {} requires pos < FRAME_ARENA_256_CAP else Err(SliceError::OutOfBounds) {
+    a.buf[pos] = val
+    Ok(0)
+}
+
+@no_trap
+fn arena_read_at(a: &FrameArena256, pos: U32) -> Result<U8, SliceError> ! {} requires pos < FRAME_ARENA_256_CAP else Err(SliceError::OutOfBounds) {
+    Ok(a.buf[pos])
+}
+
+@no_trap
 pub fn arena_write_byte(a: &mut FrameArena256, s: ArenaSlice, idx: U32, val: U8) -> Result<U32, SliceError> ! {} {
     let end = arena_validate_slice(a, s)?
     if idx >= s.len {
@@ -63,10 +75,10 @@ pub fn arena_write_byte(a: &mut FrameArena256, s: ArenaSlice, idx: U32, val: U8)
     if pos >= end {
         return Err(SliceError::OutOfBounds)
     }
-    a.buf[pos] = val
-    Ok(0)
+    arena_write_at(a, pos, val)
 }
 
+@no_trap
 pub fn arena_read_byte(a: &FrameArena256, s: ArenaSlice, idx: U32) -> Result<U8, SliceError> ! {} {
     let end = arena_validate_slice(a, s)?
     if idx >= s.len {
@@ -76,5 +88,5 @@ pub fn arena_read_byte(a: &FrameArena256, s: ArenaSlice, idx: U32) -> Result<U8,
     if pos >= end {
         return Err(SliceError::OutOfBounds)
     }
-    Ok(a.buf[pos])
+    arena_read_at(a, pos)
 }

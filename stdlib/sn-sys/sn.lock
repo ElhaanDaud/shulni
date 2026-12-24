@@ -24,7 +24,7 @@ imports = []
 [[module]]
 name = "sn_base::lease"
 path = "sn_base/src/lease.sn"
-sha256 = "e3478614d835e782fc13c7c641958719d578c24935d6cee44d44e2648c415b07"
+sha256 = "7a4e1064efa308a465573c78b634f4219364aa092faa1f7efe0a189d53063e7f"
 imports = []
 
 [[module]]
@@ -48,5 +48,5 @@ imports = []
 [[module]]
 name = "vault"
 path = "src/vault.sn"
-sha256 = "ded788a9ce56edfb895174d6533a29c89b42918c32471b374d136bcd8223ae58"
+sha256 = "6153f25d276ea1e70273a24cbc1be975c056ffbff8426c0dc782e90e0ce5559a"
 imports = ["entropy", "sn_base::crypto", "sn_base::lease"]

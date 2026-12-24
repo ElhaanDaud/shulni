@@ -52,6 +52,12 @@ fn map_daemon_err(err: LeaseError) -> DaemonError {
 }
 
 @no_trap
+fn daemon_set_kind(d: &mut DaemonState16, idx: U32, kind: U32) -> Result<U32, DaemonError> ! {} requires idx < 16 else Err(DaemonError::StaleSession) {
+    d.session_kinds[idx] = kind
+    Ok(0)
+}
+
+@no_trap
 pub fn daemon_new() -> DaemonState16 ! {} {
     DaemonState16 { pool: slab_new(4), session_kinds: [0; 16], abi_version: SRX_ABI_VERSION, active_sessions: 0, total_accepted: 0 }
 }
@@ -61,6 +67,7 @@ pub fn daemon_verify_handshake(d: &DaemonState16, caller_abi: U32) -> Result<U32
     Ok(0)
 }
 
+@no_trap
 pub fn daemon_open_session(d: &mut DaemonState16, caller_abi: U32, kind: U32) -> Result<Handle<U64>, DaemonError> ! {} requires caller_abi == d.abi_version else Err(DaemonError::AbiMismatch) {
     let res = slab_acquire(&mut d.pool)
     if is_lease_err_handle(res) {
@@ -75,12 +82,13 @@ pub fn daemon_open_session(d: &mut DaemonState16, caller_abi: U32, kind: U32) ->
         Err(_e) => Handle::new(0, 0),
     }
     let idx = h.index()
-    d.session_kinds[idx] = kind
+    let _k = daemon_set_kind(d, idx, kind)?
     d.active_sessions += 1
     d.total_accepted += 1
     Ok(h)
 }
 
+@no_trap
 pub fn daemon_drain_session(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32, DaemonError> ! {} {
     let res = slab_begin_drain(&mut d.pool, h)
     if is_lease_err_u32(res) {
@@ -93,6 +101,7 @@ pub fn daemon_drain_session(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32
     Ok(0)
 }
 
+@no_trap
 pub fn daemon_finish_drain(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32, DaemonError> ! {} {
     let res = slab_complete_drain(&mut d.pool, h)
     if is_lease_err_u32(res) {
@@ -103,13 +112,14 @@ pub fn daemon_finish_drain(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32,
         return Err(map_daemon_err(err))
     }
     let idx = h.index()
-    d.session_kinds[idx] = 0
+    let _k = daemon_set_kind(d, idx, 0)?
     if d.active_sessions > 0 {
         d.active_sessions -= 1
     }
     Ok(0)
 }
 
+@no_trap
 pub fn daemon_close_session(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32, DaemonError> ! {} {
     let res = slab_release_live(&mut d.pool, h)
     if is_lease_err_u32(res) {
@@ -120,7 +130,7 @@ pub fn daemon_close_session(d: &mut DaemonState16, h: Handle<U64>) -> Result<U32
         return Err(map_daemon_err(err))
     }
     let idx = h.index()
-    d.session_kinds[idx] = 0
+    let _k = daemon_set_kind(d, idx, 0)?
     if d.active_sessions > 0 {
         d.active_sessions -= 1
     }

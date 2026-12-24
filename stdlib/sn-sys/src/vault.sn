@@ -113,6 +113,7 @@ pub fn vault_keygen_handle(v: &mut McuVault8, suite: CryptoSuite, task_id: U32) 
     Ok(handle)
 }
 
+@no_trap
 pub fn vault_authorize_sign(v: &McuVault8, handle: Handle<U64>, suite: CryptoSuite) -> Result<U32, CryptoError> ! {} {
     if !handle.is_valid() {
         return Err(CryptoError::InvalidHandle)
@@ -134,6 +135,7 @@ pub fn vault_authorize_sign(v: &McuVault8, handle: Handle<U64>, suite: CryptoSui
     Ok(0)
 }
 
+@no_trap
 pub fn vault_revoke_slot(v: &mut McuVault8, handle: Handle<U64>) -> Result<U32, CryptoError> ! {} {
     if !handle.is_valid() {
         return Err(CryptoError::InvalidHandle)

@@ -42,7 +42,7 @@ imports = ["agent", "editor", "kit", "lint", "pty", "sn_sys::spsc", "srxd", "vcs
 [[module]]
 name = "sn_base::lease"
 path = "sn_base/src/lease.sn"
-sha256 = "e3478614d835e782fc13c7c641958719d578c24935d6cee44d44e2648c415b07"
+sha256 = "7a4e1064efa308a465573c78b634f4219364aa092faa1f7efe0a189d53063e7f"
 imports = []
 
 [[module]]
@@ -66,7 +66,7 @@ imports = []
 [[module]]
 name = "srxd"
 path = "src/srxd.sn"
-sha256 = "48de60e035c66e9447439f91a7d2de162b85b50d85884ba200ca2ad4c3bb60c6"
+sha256 = "3bf327c03a54b28d2793fb22f663b3c0889d0fb10fdeca6a38407e6cbceadf21"
 imports = ["sn_base::lease", "sn_base::math", "sn_sys::reactor"]
 
 [[module]]
