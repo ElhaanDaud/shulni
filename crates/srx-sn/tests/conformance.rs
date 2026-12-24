@@ -545,6 +545,15 @@ fn phase3_probes_check_and_emit_c11() -> Result<(), String> {
 
         let module = check_source(&sn_path.display().to_string(), &src)
             .map_err(|e| format!("{probe} check failed: {e:?}"))?;
+        assert_eq!(
+            module.no_trap_fns,
+            module.functions.len(),
+            "{probe} expected all functions annotated @no_trap"
+        );
+        assert!(
+            module.requires_guard_fns >= 1,
+            "{probe} expected at least one requires-else guard"
+        );
         let artifacts =
             emit_c11(&module, probe).map_err(|e| format!("{probe} emit_c11 failed: {e:?}"))?;
         assert!(!artifacts.c_source.contains("setjmp"));
@@ -1191,7 +1200,7 @@ fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), 
     // RP2350 probe: check under MCU_RP2350 and test looping core1_drain (early-stop + limit-stop).
     let rp_sn = fs::read_to_string(manifest_dir.join("probes/rp2350/main.sn"))
         .map_err(|e| format!("failed reading rp2350 probe: {e}"))?;
-    let _rp_mcu_mod = srx_sn::check_source_with_profile(
+    let rp_mcu_mod = srx_sn::check_source_with_profile(
         "rp2350.sn",
         &rp_sn,
         srx_sn::ir::TargetProfile::MCU_RP2350,
@@ -1220,7 +1229,15 @@ uint8_t spsc_push(uint32_t seq, uint64_t payload) {
 void wfe_tick(void) { g_wfe += 1u; }
 
 int main(void) {
-    if (!sn_core0_step(1u, 11u) || !sn_core0_step(2u, 22u) || !sn_core0_step(3u, 33u)) {
+    if (!sn_core0_step(1u, 11u)) {
+        fprintf(stderr, "core0_step first push failed\n");
+        return 1;
+    }
+    if (sn_core1_drain(0u) != 0u || g_tail != 0u) {
+        fprintf(stderr, "core1_drain zero-limit guard did not short-circuit\n");
+        return 6;
+    }
+    if (!sn_core0_step(2u, 22u) || !sn_core0_step(3u, 33u)) {
         fprintf(stderr, "core0_step push failed\n");
         return 1;
     }
@@ -1251,6 +1268,150 @@ int main(void) {
         "rp2350_exec failed ({:?}): {}",
         rp_run.status.code(),
         String::from_utf8_lossy(&rp_run.stderr)
+    );
+
+    // End-to-end RP2350 --trap-sink=platform linkage with sn_trap_rp2350.c under ISO C11 + UBSan.
+    let plat_art = c11::emit_c11_with_options(
+        &rp_mcu_mod,
+        "rp2350_plat",
+        c11::C11Options {
+            target_profile: srx_sn::ir::TargetProfile::MCU_RP2350,
+            trap_sink: c11::TrapSink::Platform,
+            ..c11::C11Options::default()
+        },
+    )
+    .map_err(|e| format!("rp2350 platform emit failed: {e:?}"))?;
+    let parsed_map = c11::parse_source_map_v2_yaml(&plat_art.source_map_yaml)?;
+    assert_eq!(parsed_map.schema_version, 2);
+    assert_eq!(parsed_map.profile, "rp2350");
+    assert_eq!(parsed_map.trap_sink, "platform");
+    assert!(
+        !parsed_map.trap_sites.is_empty(),
+        "expected platform trap sites for RP2350 state machine"
+    );
+
+    let plat_dir = temp_dir("rp2350-platform-link");
+    let plat_out = plat_dir.join("out");
+    let plat_abi = plat_dir.join("abi");
+    write_artifacts(&plat_art, &plat_out, &plat_abi, "rp2350_plat")?;
+    let plat_c = plat_out.join("rp2350_plat.c");
+    let shim_c = manifest_dir.join("probes/rp2350/sn_trap_rp2350.c");
+    let plat_driver_path = plat_out.join("plat_driver.c");
+    let plat_driver_src = r#"
+#include "rp2350_plat.h"
+#include <stdint.h>
+#include <stdio.h>
+
+int sn_trap_read_and_clear_boot_record(
+    uint32_t watchdog_reason,
+    uint32_t *out_fault_kind_word,
+    uint32_t *out_site_id);
+
+static uint64_t g_queue[16];
+static size_t g_head = 0u;
+static size_t g_tail = 0u;
+static uint32_t g_wfe = 0u;
+
+uint64_t spsc_pop(void) {
+    if (g_tail >= g_head) { return 0u; }
+    return g_queue[g_tail++];
+}
+uint8_t spsc_push(uint32_t seq, uint64_t payload) {
+    (void)seq;
+    if (g_head >= 16u) { return 0u; }
+    g_queue[g_head++] = payload;
+    return 1u;
+}
+void wfe_tick(void) { g_wfe += 1u; }
+
+int main(void) {
+    uint32_t fw = 0u;
+    uint32_t sid = 0u;
+    if (!sn_core0_step(1u, 11u) || !sn_core0_step(2u, 22u) || !sn_core0_step(3u, 33u)) {
+        fprintf(stderr, "platform core0_step push failed\n");
+        return 1;
+    }
+    if (g_wfe != 3u) {
+        fprintf(stderr, "platform wfe count mismatch: %u\n", g_wfe);
+        return 2;
+    }
+    if (sn_core1_drain(0u) != 0u || g_tail != 0u) {
+        fprintf(stderr, "platform core1_drain zero-limit guard did not short-circuit\n");
+        return 3;
+    }
+    if (sn_core1_drain(10u) != 3u) {
+        fprintf(stderr, "platform core1_drain drain mismatch\n");
+        return 4;
+    }
+    if (sn_trap_read_and_clear_boot_record(1u, &fw, &sid) != 0) {
+        fprintf(stderr, "unexpected trap record: fw=0x%08X sid=0x%08X\n", fw, sid);
+        return 5;
+    }
+    return 0;
+}
+"#;
+    fs::write(&plat_driver_path, plat_driver_src).map_err(|e| e.to_string())?;
+    let plat_bin = plat_out.join(if cfg!(windows) {
+        "rp2350_plat_exec.exe"
+    } else {
+        "rp2350_plat_exec"
+    });
+    let mut plat_cmd = Command::new(&tc.bin);
+    plat_cmd.current_dir(&plat_out);
+    if tc.is_msvc {
+        plat_cmd.args([
+            "/nologo",
+            "/std:c11",
+            "/experimental:c11atomics",
+            "/W4",
+            "/WX",
+            "/permissive-",
+            "/fp:strict",
+            "/D_CRT_SECURE_NO_WARNINGS",
+            "/DSN_TRAP_HOST_MOCK=1",
+        ]);
+        plat_cmd.arg(format!("/I{}", plat_abi.display()));
+        plat_cmd.arg(&plat_c);
+        plat_cmd.arg(&shim_c);
+        plat_cmd.arg(&plat_driver_path);
+        plat_cmd.arg(format!("/Fe:{}", plat_bin.display()));
+    } else {
+        plat_cmd.args([
+            "-std=c11",
+            "-pedantic-errors",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-ffp-contract=off",
+            "-DSN_TRAP_HOST_MOCK=1",
+        ]);
+        tc.push_san_args(&mut plat_cmd, SanMode::Ubsan);
+        plat_cmd.arg("-I").arg(&plat_abi);
+        plat_cmd.arg(&plat_c);
+        plat_cmd.arg(&shim_c);
+        plat_cmd.arg(&plat_driver_path);
+        plat_cmd.arg("-o").arg(&plat_bin);
+    }
+    let plat_cc = plat_cmd
+        .output()
+        .map_err(|e| format!("failed spawning {}: {e}", tc.bin))?;
+    if !plat_cc.status.success() {
+        let _ = fs::remove_dir_all(&plat_dir);
+        return Err(format!(
+            "rp2350_plat compile/link failed:\n{}\n{}",
+            String::from_utf8_lossy(&plat_cc.stdout),
+            String::from_utf8_lossy(&plat_cc.stderr)
+        ));
+    }
+    let plat_run = Command::new(&plat_bin)
+        .output()
+        .map_err(|e| format!("failed running rp2350_plat_exec: {e}"))?;
+    let _ = fs::remove_dir_all(&plat_dir);
+    assert!(
+        plat_run.status.success(),
+        "rp2350_plat_exec failed ({:?}): {}",
+        plat_run.status.code(),
+        String::from_utf8_lossy(&plat_run.stderr)
     );
 
     Ok(())

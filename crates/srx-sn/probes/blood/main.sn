@@ -5,10 +5,16 @@ pub struct ProbeMetric {
     status: U32,
 }
 
+@no_trap
+@trusted_extern
 extern fn io_emit(value: U64) -> Unit ! {Io}
+
+@no_trap
+@trusted_extern
 extern fn timer_tick() -> U64 ! {Timer}
 
-pub fn dispatch_batch(rounds: U32, seed: U64) -> U64 ! {Io, Timer} {
+@no_trap
+pub fn dispatch_batch(rounds: U32, seed: U64) -> U64 ! {Io, Timer} requires rounds > 0 else seed {
     let _t0 = timer_tick()
     let acc: U64 = seed
     let i: U32 = 0
@@ -25,17 +31,20 @@ pub fn dispatch_batch(rounds: U32, seed: U64) -> U64 ! {Io, Timer} {
     acc
 }
 
+@no_trap
 fn mix_add(acc: U64, step: U64) -> U64 ! {} {
     let v = acc + step * 11400714819323198485 + 1
-    v ^ (v >> 17)
+    v ^ v >> 17
 }
 
+@no_trap
 fn mix_rot(acc: U64, step: U64) -> U64 ! {} {
-    let v = acc ^ (step + 11400714819323198485)
-    (v << 13) | (v >> 51)
+    let v = acc ^ step + 11400714819323198485
+    v << 13 | v >> 51
 }
 
+@no_trap
 fn mix_fold(acc: U64, step: U64) -> U64 ! {} {
     let v = acc + (step ^ 13787848793156543929) * 10723151780598845931
-    v ^ (v >> 31)
+    v ^ v >> 31
 }

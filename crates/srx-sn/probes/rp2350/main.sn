@@ -11,17 +11,27 @@ pub struct RingHeader {
     tail: U32,
 }
 
+@no_trap
+@trusted_extern
 extern fn spsc_pop() -> U64 ! {Io}
+
+@no_trap
+@trusted_extern
 extern fn spsc_push(seq: U32, payload: U64) -> Bool ! {Io}
+
+@no_trap
+@trusted_extern
 extern fn wfe_tick() -> Unit ! {Timer}
 
+@no_trap
 pub fn core0_step(seq: U32, payload: U64) -> Bool ! {Io, Timer} {
     let ok = spsc_push(seq, payload)
     wfe_tick()
     ok
 }
 
-pub fn core1_drain(limit: U32) -> U32 ! {Io} {
+@no_trap
+pub fn core1_drain(limit: U32) -> U32 ! {Io} requires limit > 0 else 0 {
     let drained: U32 = 0
     let more: Bool = true
     while drained < limit && more {
