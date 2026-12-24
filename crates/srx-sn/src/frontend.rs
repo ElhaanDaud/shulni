@@ -3570,7 +3570,7 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             args,
             ..
         } => {
-            fmt_expr(receiver, out, indent);
+            fmt_postfix_target(receiver, out, indent);
             out.push('.');
             out.push_str(method);
             out.push('(');
@@ -3583,12 +3583,12 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             out.push(')');
         }
         Expr::Field { target, name, .. } => {
-            fmt_expr(target, out, indent);
+            fmt_postfix_target(target, out, indent);
             out.push('.');
             out.push_str(name);
         }
         Expr::Index { target, index, .. } => {
-            fmt_expr(target, out, indent);
+            fmt_postfix_target(target, out, indent);
             out.push('[');
             fmt_expr(index, out, indent);
             out.push(']');
@@ -3650,15 +3650,12 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             out.push(' ');
             out.push_str(op.as_str());
             out.push(' ');
+            // Binary operators parse left-associative, so a right operand of the
+            // same precedence only comes from parentheses: keep them. Regrouping
+            // changes `a * (b % c)`, float sums, and where overflow traps fire.
             let wrap_rhs = matches!(
                 rhs.as_ref(),
-                Expr::Bin { op: rop, .. }
-                    if rop.precedence() < op.precedence()
-                        || (rop.precedence() == op.precedence()
-                            && matches!(
-                                op,
-                                BinOp::Sub | BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr
-                            ))
+                Expr::Bin { op: rop, .. } if rop.precedence() <= op.precedence()
             );
             if wrap_rhs {
                 out.push('(');
@@ -3681,10 +3678,17 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
         }
         Expr::Borrow { is_mut, target, .. } => {
             out.push_str(if *is_mut { "&mut " } else { "&" });
+            let wrap = matches!(target.as_ref(), Expr::Bin { .. });
+            if wrap {
+                out.push('(');
+            }
             fmt_expr(target, out, indent);
+            if wrap {
+                out.push(')');
+            }
         }
         Expr::Try(inner, _) => {
-            fmt_expr(inner, out, indent);
+            fmt_postfix_target(inner, out, indent);
             out.push('?');
         }
         Expr::If {
@@ -3743,5 +3747,21 @@ fn fmt_expr(expr: &Expr, out: &mut String, indent: usize) {
             }
             out.push('}');
         }
+    }
+}
+
+/// Writes the operand of a postfix form (`.m()`, `.f`, `[i]`, `?`). Postfix
+/// binds tighter than prefix and binary operators, so those need parentheses.
+fn fmt_postfix_target(target: &Expr, out: &mut String, indent: usize) {
+    let wrap = matches!(
+        target,
+        Expr::Bin { .. } | Expr::Unary { .. } | Expr::Borrow { .. }
+    );
+    if wrap {
+        out.push('(');
+    }
+    fmt_expr(target, out, indent);
+    if wrap {
+        out.push(')');
     }
 }
