@@ -253,18 +253,20 @@ fn build_sn_verify(repo_root: &Path) -> Result<PathBuf, String> {
     Ok(manifest)
 }
 
-fn invoke_sn_verify(
+fn invoke_sn_verify_multi(
     manifest: &Path,
     subcmd: &str,
-    target: &Path,
+    targets: &[PathBuf],
     args: &VerifyArgs,
 ) -> Result<bool, String> {
     let mut cmd = Command::new("cargo");
     cmd.args(["run", "--quiet", "--manifest-path"])
         .arg(manifest)
         .arg("--")
-        .arg(subcmd)
-        .arg(target);
+        .arg(subcmd);
+    for t in targets {
+        cmd.arg(t);
+    }
     if args.json {
         cmd.arg("--json");
     }
@@ -298,11 +300,17 @@ fn invoke_sn_verify(
     match status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        other => Err(format!(
-            "sn-verify {subcmd} '{}' failed with exit {other:?}.",
-            target.display()
-        )),
+        other => Err(format!("sn-verify {subcmd} failed with exit {other:?}.")),
     }
+}
+
+fn invoke_sn_verify(
+    manifest: &Path,
+    subcmd: &str,
+    target: &Path,
+    args: &VerifyArgs,
+) -> Result<bool, String> {
+    invoke_sn_verify_multi(manifest, subcmd, &[target.to_path_buf()], args)
 }
 
 pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
@@ -334,9 +342,22 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
         }
         VerifyAction::Stdlib => {
             let manifest = build_sn_verify(repo_root)?;
+            if parsed.sarif {
+                let pkg_manifests: Vec<PathBuf> = STDLIB_MANIFESTS
+                    .iter()
+                    .map(|rel| repo_root.join(rel))
+                    .collect();
+                if !invoke_sn_verify_multi(&manifest, "pkg-check", &pkg_manifests, &parsed)? {
+                    return Err(
+                        "sn-verify reported refutations or strict @no_trap failures across stdlib packages."
+                            .to_owned(),
+                    );
+                }
+                return Ok(());
+            }
             let mut failed = Vec::new();
             for rel in STDLIB_MANIFESTS {
-                if !parsed.json {
+                if !parsed.json && !parsed.summary {
                     println!("=== {rel} ===");
                 }
                 let pkg_manifest = repo_root.join(rel);
@@ -350,7 +371,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                     failed.join(", ")
                 ));
             }
-            if !parsed.json {
+            if !parsed.json && !parsed.summary {
                 println!("Verified {} stdlib packages.", STDLIB_MANIFESTS.len());
             }
             Ok(())

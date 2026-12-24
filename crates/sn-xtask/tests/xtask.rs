@@ -257,6 +257,29 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
     );
     let sum_stdout = String::from_utf8_lossy(&sum_res.stdout);
     assert!(sum_stdout.contains("\"total_fns\":"), "got: {sum_stdout}");
+
+    let std_sarif = std::process::Command::new(bin)
+        .args(["verify", "stdlib", "--sarif", "--strict-no-trap"])
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify stdlib --sarif: {e}"))?;
+    assert!(
+        std_sarif.status.success(),
+        "expected exit 0 from verify stdlib --sarif: {}",
+        String::from_utf8_lossy(&std_sarif.stderr)
+    );
+    let std_sarif_out = String::from_utf8_lossy(&std_sarif.stdout);
+    assert!(
+        std_sarif_out.contains("\"version\":\"2.1.0\"") && std_sarif_out.contains("\"results\":["),
+        "got: {std_sarif_out}"
+    );
+    assert!(
+        std_sarif_out.contains("\"uri\":\"stdlib/sn-base/sn.toml\""),
+        "expected repo-relative URI in SARIF: {std_sarif_out}"
+    );
+    assert!(
+        !std_sarif_out.contains("==="),
+        "unexpected human separator in SARIF output: {std_sarif_out}"
+    );
     let _ = std::fs::remove_dir_all(&smt_dir);
     Ok(())
 }
