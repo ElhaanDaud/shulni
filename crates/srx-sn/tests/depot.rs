@@ -8,8 +8,9 @@ use srx_sn::depot::{
     SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract,
     UNPINNED_DIGEST_SENTINEL, classify_offline_artifact, is_valid_pinned_sha256,
     parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
-    validate_rp2350_offline_image, verify_g8_reproducible_pair, verify_shulni_depot_manifest_pins,
-    verify_tier1_c11_crypto_exclusion,
+    validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
+    validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
+    verify_shulni_depot_manifest_pins, verify_tier1_c11_crypto_exclusion,
 };
 use srx_sn::sha256::sha256_hex;
 
@@ -493,4 +494,49 @@ fn cli_pkg_commands_resolve_verify_and_reject_tampered_depot() -> Result<(), Str
 
     let _ = fs::remove_dir_all(&root);
     Ok(())
+}
+
+#[test]
+fn validates_xwing_rp2350_vault_budget_and_optical_frontier_qr_frames() {
+    let ok = validate_xwing_rp2350_vault_budget(4, 2_048);
+    assert_eq!(ok, Ok(4 * (1_184 + 2_400 + 64) + 2_048));
+    assert!(matches!(
+        validate_xwing_rp2350_vault_budget(0, 0),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    assert!(matches!(
+        validate_xwing_rp2350_vault_budget(7, 0),
+        Err(DepotPolicyError::Rp2350BudgetExceeded {
+            metric: "pqc_sram_xwing",
+            ..
+        })
+    ));
+
+    // RFC 9285 "AB" -> "BB8", "Hello!!" -> "%69 VD92EX0"
+    assert_eq!(
+        validate_optical_frontier_qr_frame("SRX-FRONTIER-V1:1/1:BB8"),
+        Ok((1, 1, 2))
+    );
+    assert_eq!(
+        validate_optical_frontier_qr_frame("SRX-FRONTIER-V1:2/3:%69 VD92EX0"),
+        Ok((2, 3, 7))
+    );
+    // Reject non-canonical Base45 triplet, bad prefix, bad index, oversize payload.
+    assert!(matches!(
+        validate_optical_frontier_qr_frame("SRX-FRONTIER-V1:1/1:ZZZ"),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    assert!(matches!(
+        validate_optical_frontier_qr_frame("BAD-PREFIX:1/1:BB8"),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    assert!(matches!(
+        validate_optical_frontier_qr_frame("SRX-FRONTIER-V1:2/1:BB8"),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+    let too_long = format!("SRX-FRONTIER-V1:1/1:{}", "0".repeat(4_299));
+    assert!(matches!(
+        validate_optical_frontier_qr_frame(&too_long),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
 }

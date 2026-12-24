@@ -31,6 +31,24 @@ pub const SN_PROXIMITY_MAX_LEAF_BYTES: usize = 4_096;
 pub const SN_PROXIMITY_PAD_BUCKETS: &[usize] = &[512, 1_024, 2_048, 4_096, 16_384, 65_536, 262_144];
 /// Length prefix inside padded proximity envelopes (`u32` LE byte count).
 pub const SN_PROXIMITY_LEN_PREFIX_BYTES: usize = 4;
+/// FIPS 203 `ML-KEM-768` encapsulation key length in bytes (`X-Wing` hybrid contract).
+pub const SN_MLKEM768_EK_BYTES: usize = 1_184;
+/// FIPS 203 `ML-KEM-768` decapsulation key length in bytes (`X-Wing` hybrid contract).
+pub const SN_MLKEM768_DK_BYTES: usize = 2_400;
+/// FIPS 203 `ML-KEM-768` ciphertext length in bytes (`X-Wing` hybrid contract).
+pub const SN_MLKEM768_CT_BYTES: usize = 1_088;
+/// `X-Wing` combined shared secret length in bytes.
+pub const SN_XWING_SS_BYTES: usize = 32;
+/// Trailing 6-byte `X-Wing` combiner label `\.//^\`.
+pub const SN_XWING_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+/// Header prefix for optical Base45 QR `SyncFrontier` frames.
+pub const SN_FRONTIER_QR_PREFIX: &str = "SRX-FRONTIER-V1:";
+/// Maximum binary payload per QR version-40 byte frame.
+pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
+/// Maximum RFC 9285 Base45 alphanumeric characters per QR frame.
+pub const SN_FRONTIER_QR_MAX_BASE45_CHARS: usize = 4_296;
+/// Maximum numbered optical frames permitted for one `SyncFrontier` waterline.
+pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
 
 const TIER1_CRYPTO_WALL_MARKERS: &[&str] = &[
     "@crypto_leaf",
@@ -755,4 +773,109 @@ pub fn verify_materialized_depot_package(
         ));
     }
     Ok(())
+}
+
+/// Validates `RP2350` static SRAM budget for `X-Wing` (`ML-KEM-768` + `X25519`) vault slots.
+pub fn validate_xwing_rp2350_vault_budget(
+    mlkem_slots: usize,
+    scratch_bytes: usize,
+) -> Result<usize, DepotPolicyError> {
+    if mlkem_slots == 0 {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "mlkem_slots must be >= 1".to_owned(),
+        ));
+    }
+    let per_slot = SN_MLKEM768_EK_BYTES + SN_MLKEM768_DK_BYTES + 64;
+    let total = mlkem_slots
+        .checked_mul(per_slot)
+        .and_then(|v| v.checked_add(scratch_bytes))
+        .unwrap_or(usize::MAX);
+    if total > RP2350_MAX_PQC_SRAM_BYTES {
+        return Err(DepotPolicyError::Rp2350BudgetExceeded {
+            metric: "pqc_sram_xwing",
+            actual: total,
+            limit: RP2350_MAX_PQC_SRAM_BYTES,
+        });
+    }
+    Ok(total)
+}
+
+fn base45_digit(byte: u8) -> Option<u32> {
+    const ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+    ALPHABET.iter().position(|&c| c == byte).map(|i| i as u32)
+}
+
+/// Validates one optical Base45 QR `SyncFrontier` frame (`SRX-FRONTIER-V1:<idx>/<total>:<base45>`).
+///
+/// Returns `(frame_index, frame_total, decoded_binary_len)`.
+pub fn validate_optical_frontier_qr_frame(
+    frame: &str,
+) -> Result<(u8, u8, usize), DepotPolicyError> {
+    let rest = frame.strip_prefix(SN_FRONTIER_QR_PREFIX).ok_or_else(|| {
+        DepotPolicyError::InvalidGattContract("missing frontier QR prefix".to_owned())
+    })?;
+    let (header, b45) = rest.split_once(':').ok_or_else(|| {
+        DepotPolicyError::InvalidGattContract("missing frontier QR payload separator".to_owned())
+    })?;
+    let (idx_s, total_s) = header.split_once('/').ok_or_else(|| {
+        DepotPolicyError::InvalidGattContract("missing frontier QR frame fraction".to_owned())
+    })?;
+    let idx = idx_s.parse::<u8>().map_err(|_| {
+        DepotPolicyError::InvalidGattContract("invalid frontier QR frame index".to_owned())
+    })?;
+    let total = total_s.parse::<u8>().map_err(|_| {
+        DepotPolicyError::InvalidGattContract("invalid frontier QR frame total".to_owned())
+    })?;
+    if idx == 0 || total == 0 || idx > total || total > SN_FRONTIER_QR_MAX_FRAMES {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "frontier QR frame index/total out of range".to_owned(),
+        ));
+    }
+    let bytes = b45.as_bytes();
+    if bytes.is_empty() || bytes.len() > SN_FRONTIER_QR_MAX_BASE45_CHARS || bytes.len() % 3 == 1 {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "frontier QR Base45 payload length invalid".to_owned(),
+        ));
+    }
+    let mut decoded_len = 0usize;
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    for chunk in chunks {
+        let c = base45_digit(chunk[0]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let d = base45_digit(chunk[1]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let e = base45_digit(chunk[2]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let val = c + d * 45 + e * 45 * 45;
+        if val > 65_535 {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "non-canonical Base45 triplet".to_owned(),
+            ));
+        }
+        decoded_len += 2;
+    }
+    if rem.len() == 2 {
+        let c = base45_digit(rem[0]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let d = base45_digit(rem[1]).ok_or_else(|| {
+            DepotPolicyError::InvalidGattContract("invalid Base45 character".to_owned())
+        })?;
+        let val = c + d * 45;
+        if val > 255 {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "non-canonical Base45 pair".to_owned(),
+            ));
+        }
+        decoded_len += 1;
+    }
+    if decoded_len == 0 || decoded_len > SN_FRONTIER_QR_MAX_BINARY_BYTES {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "frontier QR decoded binary length out of bounds".to_owned(),
+        ));
+    }
+    Ok((idx, total, decoded_len))
 }
