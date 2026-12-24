@@ -1521,12 +1521,47 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 }
 
 fn render_waves_hub(bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+    let flow_svg = crate::nx::render_flow(&crate::nx::NxFlow {
+        id: "waves-flow",
+        aria_label: "Shulni compiler pipeline",
+        nodes: &[
+            crate::nx::NxFlowNode {
+                id: "w-f1",
+                eyebrow: "1 · SOURCE",
+                title: ".sn Modules",
+                sub: "Waves 0, 1, 3, and 4",
+                tone: crate::nx::NxTone::Info,
+            },
+            crate::nx::NxFlowNode {
+                id: "w-f2",
+                eyebrow: "2 · CHECK",
+                title: "Effect & Trap Gate",
+                sub: "Zero leaks, @no_trap",
+                tone: crate::nx::NxTone::Warn,
+            },
+            crate::nx::NxFlowNode {
+                id: "w-f3",
+                eyebrow: "3 · IR",
+                title: "Bounded Arena IR",
+                sub: "Deterministic layout",
+                tone: crate::nx::NxTone::Accent,
+            },
+            crate::nx::NxFlowNode {
+                id: "w-f4",
+                eyebrow: "4 · EMIT",
+                title: "ISO C11 + WASM",
+                sub: "Byte-parity abi/*.h",
+                tone: crate::nx::NxTone::Ok,
+            },
+        ],
+    });
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Waves</p>\n\
 <div class=\"eyebrow\">{} BUILD-TIME COMPILED GALLERY &middot; 0 B JS SNAPSHOTS</div>\n\
 <h1>Pre-Compiled .sn &rarr; ISO C11 Gallery</h1>\n\
 <p class=\"lead\">Every module below compiles through <code>srx_sn::check_source</code> and <code>c11::emit_c11</code> during site generation. Tracked <code>abi/*.h</code> headers pass byte-for-byte parity checks.</p>\n\
 <div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Wave 2 Location:</strong></span> Wave 2 (<code>srx-sbc</code> KMS/DRM GUI) lives at <a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a> (<a href=\"https://github.com/SharbhDev/prangri\" rel=\"noopener noreferrer\">SharbhDev/prangri</a>). This gallery covers Waves 0, 1, 3, and 4 inside <code>SharbhDev/shulni</code>.</div>\n\
+{flow_svg}\
 <div class=\"btn-row\"><a class=\"btn btn-primary\" href=\"{}\">{} Negative-Invariant Proofs ({}) {}</a></div>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Wave</th><th>Module</th><th>LOC</th><th>Fns</th><th>Effects</th><th>Max Frame</th><th>ABI Parity</th></tr></thead><tbody>\n",
         resolver.href("/"),
@@ -2176,6 +2211,7 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <label class=\"sn-studio-field\" for=\"sn-src\">Shulni Source (<code>studio.sn</code>)<textarea id=\"sn-src\" class=\"sn-studio-editor\" rows=\"11\" spellcheck=\"false\">{}</textarea></label>\n\
 </div>\n\
 <div class=\"nx-island-controls\">\n\
+<div class=\"nx-studio-actions\"><button type=\"button\" class=\"btn nx-studio-btn\" id=\"studio-copy\">Copy Permalink</button><button type=\"button\" class=\"btn nx-studio-btn\" id=\"studio-reset\">Reset Defaults</button></div>\n\
 <output id=\"studio-status\" class=\"nx-studio-banner\" data-state=\"ok\" aria-live=\"polite\">{initial_status}</output>\n\
 {flow_svg}\
 <pre id=\"studio-out\" class=\"sn-studio-out\"><code>{}</code></pre>\n\

@@ -35,6 +35,9 @@ Cloudflare Zone Dynamic Redirect Rules send permanent `301` redirects (with path
 * Publish `/showcase/` as a zero-JS adaptive fidelity playground for tiers `F0` through `F4` with `0 B` JS/WASM under `script-src 'none'`.
 * Provide a global header `FX` popover Morph Slider (`popover="auto"`, `name="srx-morph"` radio inputs, CSS `:has()` tiers) with zero scripts.
 * Confine the interactive `sn-arcade` WebGL2/WASM build strictly to `/learn/{effects,arena,secrets,cas,ffi,pqc}/` on the `website` target with `'wasm-unsafe-eval'` and SHA-256 Subresource Integrity.
+* Confine the event-driven `sn-island` Rust-WASM compiler studio to `/learn/studio/` on the `website` target with `worker-src 'none'`, SHA-256 SRI, `0 Hz` idle, live `nx-flow` SVG, and hash permalinks with Copy Permalink and Reset Defaults buttons.
+* Share byte-identical `crates/sn-site/assets/nx.css` and `crates/sn-site/src/nx.rs` with `sharbh` and `prangri`, including `nx-flow`, `.nx-studio-banner`, `.nx-studio-actions`, cross-document `@view-transition`, and `:target` flash under `prefers-reduced-motion: no-preference`.
+* Use finite iterations on legacy non-F4 CSS animations for true `0 Hz` idle rest.
 * Emit `<!--email_off-->` around contact addresses so Cloudflare email obfuscation never injects scripts.
 
 ## 3. Hard Verification Budgets (`crates/sn-site/src/verify.rs`)
@@ -45,6 +48,7 @@ Cloudflare Zone Dynamic Redirect Rules send permanent `301` redirects (with path
 | `llms-full.txt` corpus | `512 KiB` | Normative LLM bundle without generated C11 bloat. |
 | `gh-pages` total archive | `25 MiB` | Stay well below GitHub Pages mirror limits. |
 | Inline `style="` attributes | `0` | Enforce strict stylesheet CSP compliance. |
+| Route OG PNG cards (`assets/og/*.png`) | `64 KiB` each | Deterministic pure-Rust `1200x630` cards verified for PNG signature. |
 | Broken internal links | `0` | Guarantee zero dead routes across both targets. |
 
 ## 4. Machine-Readable Exports
