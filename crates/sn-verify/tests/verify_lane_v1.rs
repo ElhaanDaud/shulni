@@ -1914,3 +1914,54 @@ pub fn bitnot_u8_shift_safe(x: U8) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v1_self_referential_assign_keeps_later_obligations() -> Result<(), String> {
+    let src = "\
+pub fn bad_assign_add(k: U64) -> U64 ! {} {
+    let a: [U64; 4] = [1; 4]
+    let y: U64 = 3
+    y = y + 1
+    a[y]
+}
+
+pub fn bad_assign_sub(k: U64) -> U64 ! {} {
+    let a: [U64; 4] = [1; 4]
+    let y: U64 = 5
+    y = y - 1
+    a[y]
+}
+
+pub fn bad_let_shadow(k: U64) -> U64 ! {} {
+    let a: [U64; 4] = [1; 4]
+    let x: U64 = 3
+    let x: U64 = x + 1
+    a[x]
+}
+
+pub fn good_assign_add(k: U64) -> U64 ! {} {
+    let a: [U64; 5] = [1; 5]
+    let y: U64 = 3
+    y = y + 1
+    a[y]
+}
+";
+    let report = verify_source("self_assign.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["bad_assign_add", "bad_assign_sub", "bad_let_shadow"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+    let good = report
+        .find_fn("good_assign_add")
+        .ok_or("missing good_assign_add")?;
+    assert_eq!(good.verdict, VerifyVerdict::Proved, "got {good:#?}");
+    assert_eq!(good.proved, 1, "expected one proved obligation: {good:#?}");
+    Ok(())
+}

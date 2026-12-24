@@ -402,6 +402,14 @@ impl RelEnv {
         if !iv.contains(0) {
             self.non_zero.insert(name.to_owned());
         }
+        // A form such as `y = y + 1` relates the new value to the old value of the
+        // same name; recording it as a relation of `y` to itself is a contradiction.
+        let dot_prefix = format!("{name}.");
+        let refers_to_self = |s: &str| s == name || s.starts_with(&dot_prefix);
+        let form = form.filter(|f| match f {
+            LinearForm::Alias(s) | LinearForm::AddConst(s, _) => !refers_to_self(s),
+            LinearForm::AddVars(a, b) => !refers_to_self(a) && !refers_to_self(b),
+        });
         if let Some(f) = form {
             match &f {
                 LinearForm::Alias(src) => {
