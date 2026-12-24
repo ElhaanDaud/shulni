@@ -362,6 +362,106 @@ pub fn uses_mystery(x: U64) -> U64 ! {} ensures result > 0 {
 }
 
 #[test]
+fn extern_callee_does_not_borrow_suffix_named_pure_summary() -> Result<(), String> {
+    let src = "\
+@trusted_extern
+extern fn read_idx(x: U32) -> U32 ! {}
+
+fn fake_read_idx(x: U32) -> U32 ! {} ensures result < 4 {
+    if x >= 4 {
+        return 3
+    }
+    x
+}
+
+pub fn victim(a: [U64; 4], i: U32) -> U64 ! {} {
+    let k = read_idx(i)
+    a[k]
+}
+
+pub fn victim_ensures(i: U32) -> U32 ! {} ensures result < 100 {
+    let k = read_idx(i)
+    if k < 4 {
+        return 1
+    }
+    1000
+}
+";
+    let report = verify_source("suffix_summary.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["victim", "victim_ensures"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "extern result must stay opaque; got {rep:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn extern_callee_does_not_borrow_suffix_named_fn_return_type() -> Result<(), String> {
+    let src = "\
+@trusted_extern
+extern fn read_idx(x: U32) -> U64 ! {}
+
+@trusted_extern
+extern fn tick() -> U8 ! {Io}
+
+fn io_read_idx(x: U32) -> U8 ! {Io} {
+    tick()
+}
+
+pub fn victim(a: [U64; 256], i: U32) -> U64 ! {} {
+    let k = read_idx(i)
+    a[k]
+}
+";
+    let report = verify_source("suffix_ret_ty.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let rep = report.find_fn("victim").ok_or("missing victim")?;
+    assert_eq!(
+        rep.verdict,
+        VerifyVerdict::Unknown,
+        "U64 extern result must not take the U8 bound of io_read_idx; got {rep:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn package_module_qualified_callee_summary_still_applies() -> Result<(), String> {
+    let tmp = TempDir::new("qualified")?;
+    fs::create_dir_all(tmp.path.join("src")).map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.path.join("sn.toml"),
+        "[package]\nname = \"qual\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.path.join("src/idx.sn"),
+        "pub fn clamp_idx(i: U32) -> U32 ! {} ensures result < 4 {\n    if i >= 4 {\n        return 3\n    }\n    i\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        tmp.path.join("src/lib.sn"),
+        "use idx::clamp_idx\n\npub fn read_imported(a: [U64; 4], i: U32) -> U64 ! {} {\n    let k = clamp_idx(i)\n    a[k]\n}\n\npub fn read_qualified(a: [U64; 4], i: U32) -> U64 ! {} {\n    let k = idx::clamp_idx(i)\n    a[k]\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let report = verify_package(&tmp.path.join("sn.toml"), &VerifyConfig::default())
+        .map_err(|diags| format!("pkg-check failed: {diags:?}"))?;
+    for name in ["read_imported", "read_qualified"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(rep.verdict, VerifyVerdict::Proved, "got {rep:#?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn provenance_cache_hits_and_invalidates_on_body_change() -> Result<(), String> {
     let tmp = TempDir::new("cache")?;
     let cfg = VerifyConfig {
