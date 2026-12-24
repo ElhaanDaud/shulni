@@ -121,6 +121,19 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
             refuted.is_empty(),
             "unexpected refuted functions in {rel}: {refuted:#?}"
         );
+        assert!(
+            report.no_trap_count() > 0,
+            "expected at least one @no_trap function in {rel}"
+        );
+        assert!(
+            !report.has_strict_no_trap_failure(),
+            "expected 100% @no_trap proved in {rel}: {:#?}",
+            report
+                .functions
+                .iter()
+                .filter(|f| f.is_no_trap && f.verdict != VerifyVerdict::Proved)
+                .collect::<Vec<_>>()
+        );
         if rel.contains("sn-base") {
             let arena_read = report
                 .find_fn("arena_read_byte")

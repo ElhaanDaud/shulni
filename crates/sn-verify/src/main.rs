@@ -2,7 +2,7 @@
 
 use sn_verify::{
     DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, VerifyConfig, VerifyLane, emit_package_smt2,
-    emit_source_smt2, verify_package, verify_source, write_smt2_report,
+    emit_source_smt2, to_sarif_multi, verify_package, verify_source, write_smt2_report,
 };
 use std::env;
 use std::ffi::OsStr;
@@ -28,7 +28,7 @@ fn main() -> ExitCode {
     }
 
     let cmd = args[0].as_str();
-    let mut target: Option<PathBuf> = None;
+    let mut targets: Vec<PathBuf> = Vec::new();
     let mut out_dir: Option<PathBuf> = None;
     let mut json = false;
     let mut sarif = false;
@@ -120,15 +120,15 @@ fn main() -> ExitCode {
                 eprintln!("error: unknown flag '{other}'");
                 return ExitCode::from(2);
             }
-            path => target = Some(PathBuf::from(path)),
+            path => targets.push(PathBuf::from(path)),
         }
         i += 1;
     }
 
-    let Some(target_path) = target else {
+    if targets.is_empty() {
         eprintln!("error: missing input path");
         return ExitCode::from(2);
-    };
+    }
     let config = VerifyConfig {
         cache_dir,
         strict_no_trap,
@@ -140,15 +140,20 @@ fn main() -> ExitCode {
     };
 
     if cmd == "emit-smt2" {
+        if targets.len() > 1 {
+            eprintln!("error: emit-smt2 accepts exactly one input path");
+            return ExitCode::from(2);
+        }
+        let target_path = &targets[0];
         let Some(dir) = out_dir else {
             eprintln!("error: missing --out-dir <dir> for emit-smt2");
             return ExitCode::from(2);
         };
         let only_unknown = !all;
         let smt_res = if target_path.file_name() == Some(OsStr::new("sn.toml")) {
-            emit_package_smt2(&target_path, config.profile, only_unknown)
+            emit_package_smt2(target_path, config.profile, only_unknown)
         } else {
-            match fs::read_to_string(&target_path) {
+            match fs::read_to_string(target_path) {
                 Ok(src) => emit_source_smt2(
                     &target_path.display().to_string(),
                     &src,
@@ -193,65 +198,80 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let report = match cmd {
-        "check" => run_check(&target_path, &config),
-        "pkg-check" => verify_package(&target_path, &config).map_err(|diags| {
-            diags
-                .into_iter()
-                .map(|d| d.message)
-                .collect::<Vec<_>>()
-                .join("; ")
-        }),
-        other => {
-            eprintln!("error: unknown subcommand '{other}'");
-            return ExitCode::from(2);
+    let mut results: Vec<(String, sn_verify::ModuleVerifyReport)> =
+        Vec::with_capacity(targets.len());
+    let mut any_failed = false;
+    for target_path in &targets {
+        let report = match cmd {
+            "check" => run_check(target_path, &config),
+            "pkg-check" => verify_package(target_path, &config).map_err(|diags| {
+                diags
+                    .into_iter()
+                    .map(|d| d.message)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            }),
+            other => {
+                eprintln!("error: unknown subcommand '{other}'");
+                return ExitCode::from(2);
+            }
+        };
+        let report = match report {
+            Ok(r) => r,
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                return ExitCode::from(2);
+            }
+        };
+        if report.has_refuted() || (config.strict_no_trap && report.has_strict_no_trap_failure()) {
+            any_failed = true;
         }
-    };
+        results.push((target_path.display().to_string(), report));
+    }
 
-    let report = match report {
-        Ok(r) => r,
-        Err(msg) => {
-            eprintln!("error: {msg}");
-            return ExitCode::from(2);
-        }
-    };
-
-    let target_label = target_path.display().to_string();
     if sarif {
-        println!("{}", report.to_sarif(&target_label));
+        let refs: Vec<(&sn_verify::ModuleVerifyReport, &str)> = results
+            .iter()
+            .map(|(label, rep)| (rep, label.as_str()))
+            .collect();
+        println!("{}", to_sarif_multi(&refs));
     } else if summary {
-        let sum = report.summary();
-        if json {
-            println!("{}", sum.to_json(&target_label));
-        } else {
-            println!("{}", sum.to_text(&target_label));
+        for (label, report) in &results {
+            let sum = report.summary();
+            if json {
+                println!("{}", sum.to_json(label));
+            } else {
+                println!("{}", sum.to_text(label));
+            }
         }
     } else {
-        for f in &report.functions {
-            if json {
-                println!("{}", f.to_jsonl());
-            } else {
-                let tag = if f.is_no_trap { " [no_trap]" } else { "" };
-                println!(
-                    "{} {}{tag}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
-                    f.handle,
-                    f.name,
-                    f.verdict.as_str(),
-                    f.proved,
-                    f.refuted,
-                    f.unknown,
-                    f.cache_hit,
-                    if f.cex.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" cex={}", f.cex)
-                    }
-                );
+        for (_, report) in &results {
+            for f in &report.functions {
+                if json {
+                    println!("{}", f.to_jsonl());
+                } else {
+                    let tag = if f.is_no_trap { " [no_trap]" } else { "" };
+                    println!(
+                        "{} {}{tag}: {} (proved={}, refuted={}, unknown={}, cache_hit={}){}",
+                        f.handle,
+                        f.name,
+                        f.verdict.as_str(),
+                        f.proved,
+                        f.refuted,
+                        f.unknown,
+                        f.cache_hit,
+                        if f.cex.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" cex={}", f.cex)
+                        }
+                    );
+                }
             }
         }
     }
 
-    if report.has_refuted() || (config.strict_no_trap && report.has_strict_no_trap_failure()) {
+    if any_failed {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

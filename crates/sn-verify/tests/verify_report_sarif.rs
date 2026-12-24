@@ -203,3 +203,35 @@ fn cli_sarif_and_summary_modes_on_file_and_stdlib() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn sarif_multi_merges_multiple_packages_with_repo_relative_uris() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let m1 = root.join("stdlib/sn-base/sn.toml");
+    let m2 = root.join("stdlib/sn-sys/sn.toml");
+    let out = Command::new(bin)
+        .args(["pkg-check"])
+        .arg(&m1)
+        .arg(&m2)
+        .args(["--sarif", "--strict-no-trap"])
+        .output()
+        .map_err(|e| format!("failed running multi-pkg sarif: {e}"))?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_balanced_json(&stdout);
+    assert!(stdout.contains("\"version\":\"2.1.0\""), "got:\n{stdout}");
+    assert!(
+        stdout.contains("\"uri\":\"stdlib/sn-base/sn.toml\""),
+        "expected repo-relative URI in:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("/Users/") && !stdout.contains("/home/"),
+        "host path leaked in multi-pkg SARIF:\n{stdout}"
+    );
+    Ok(())
+}

@@ -104,10 +104,21 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
         || norm.starts_with("/var/folders/")
         || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
     let candidate = if has_host_prefix {
-        norm.rsplit('/')
-            .find(|seg| !seg.is_empty())
-            .unwrap_or("module.sn")
-            .to_owned()
+        let mut anchored: Option<&str> = None;
+        for anchor in ["/stdlib/", "/crates/", "/examples/", "/bench/", "/design/"] {
+            if let Some(idx) = norm.rfind(anchor) {
+                anchored = Some(&norm[idx + 1..]);
+                break;
+            }
+        }
+        match anchored {
+            Some(rel) => rel.to_owned(),
+            None => norm
+                .rsplit('/')
+                .find(|seg| !seg.is_empty())
+                .unwrap_or("module.sn")
+                .to_owned(),
+        }
     } else {
         norm.trim_start_matches("./").to_owned()
     };
@@ -158,9 +169,92 @@ fn push_result(
     ));
 }
 
-/// Renders a [`ModuleVerifyReport`] as a deterministic **SARIF 2.1.0** JSON document.
-pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
+fn collect_sarif_results(
+    report: &ModuleVerifyReport,
+    artifact_uri: &str,
+    results: &mut Vec<String>,
+) {
     let uri = sanitize_sarif_uri(artifact_uri);
+    for f in &report.functions {
+        if f.verdict == VerifyVerdict::Unavailable {
+            push_result(
+                results,
+                "SN_VERIFY_UNAVAILABLE",
+                "warning",
+                &format!(
+                    "{} ({}): cvc5 unavailable for Verify Lane V2",
+                    f.name, f.handle
+                ),
+                &uri,
+                1,
+                1,
+            );
+            continue;
+        }
+        let mut emitted_for_fn = false;
+        for obl in &f.obligations {
+            match obl.status {
+                ObligationStatus::Proved => {}
+                ObligationStatus::Refuted => {
+                    let detail = if obl.detail.is_empty() {
+                        f.cex.as_str()
+                    } else {
+                        obl.detail.as_str()
+                    };
+                    push_result(
+                        results,
+                        obl.kind.as_str(),
+                        "error",
+                        &format!("{} ({}): refuted ({detail})", f.name, f.handle),
+                        &uri,
+                        obl.line,
+                        obl.col,
+                    );
+                    emitted_for_fn = true;
+                }
+                ObligationStatus::Unknown => {
+                    let level = if f.is_no_trap { "warning" } else { "note" };
+                    push_result(
+                        results,
+                        obl.kind.as_str(),
+                        level,
+                        &format!("{} ({}): unproved ({})", f.name, f.handle, obl.detail),
+                        &uri,
+                        obl.line,
+                        obl.col,
+                    );
+                    emitted_for_fn = true;
+                }
+            }
+        }
+        if !emitted_for_fn && matches!(f.verdict, VerifyVerdict::Refuted | VerifyVerdict::Unknown) {
+            let (level, label) = if f.verdict == VerifyVerdict::Refuted {
+                ("error", "refuted")
+            } else if f.is_no_trap {
+                ("warning", "unproved @no_trap")
+            } else {
+                ("note", "unproved")
+            };
+            let detail = if f.cex.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label} ({})", f.cex)
+            };
+            push_result(
+                results,
+                infer_fallback_rule(f),
+                level,
+                &format!("{} ({}): {detail}", f.name, f.handle),
+                &uri,
+                1,
+                1,
+            );
+        }
+    }
+}
+
+/// Renders one or more `(report, artifact_uri)` pairs into a single **SARIF 2.1.0** document.
+pub fn to_sarif_multi(items: &[(&ModuleVerifyReport, &str)]) -> String {
     let rules = [
         (
             "OBL_BOUNDS",
@@ -199,81 +293,8 @@ pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
         .collect();
 
     let mut results = Vec::new();
-    for f in &report.functions {
-        if f.verdict == VerifyVerdict::Unavailable {
-            push_result(
-                &mut results,
-                "SN_VERIFY_UNAVAILABLE",
-                "warning",
-                &format!(
-                    "{} ({}): cvc5 unavailable for Verify Lane V2",
-                    f.name, f.handle
-                ),
-                &uri,
-                1,
-                1,
-            );
-            continue;
-        }
-        let mut emitted_for_fn = false;
-        for obl in &f.obligations {
-            match obl.status {
-                ObligationStatus::Proved => {}
-                ObligationStatus::Refuted => {
-                    let detail = if obl.detail.is_empty() {
-                        f.cex.as_str()
-                    } else {
-                        obl.detail.as_str()
-                    };
-                    push_result(
-                        &mut results,
-                        obl.kind.as_str(),
-                        "error",
-                        &format!("{} ({}): refuted ({detail})", f.name, f.handle),
-                        &uri,
-                        obl.line,
-                        obl.col,
-                    );
-                    emitted_for_fn = true;
-                }
-                ObligationStatus::Unknown => {
-                    let level = if f.is_no_trap { "warning" } else { "note" };
-                    push_result(
-                        &mut results,
-                        obl.kind.as_str(),
-                        level,
-                        &format!("{} ({}): unproved ({})", f.name, f.handle, obl.detail),
-                        &uri,
-                        obl.line,
-                        obl.col,
-                    );
-                    emitted_for_fn = true;
-                }
-            }
-        }
-        if !emitted_for_fn && matches!(f.verdict, VerifyVerdict::Refuted | VerifyVerdict::Unknown) {
-            let (level, label) = if f.verdict == VerifyVerdict::Refuted {
-                ("error", "refuted")
-            } else if f.is_no_trap {
-                ("warning", "unproved @no_trap")
-            } else {
-                ("note", "unproved")
-            };
-            let detail = if f.cex.is_empty() {
-                label.to_owned()
-            } else {
-                format!("{label} ({})", f.cex)
-            };
-            push_result(
-                &mut results,
-                infer_fallback_rule(f),
-                level,
-                &format!("{} ({}): {detail}", f.name, f.handle),
-                &uri,
-                1,
-                1,
-            );
-        }
+    for (report, uri) in items {
+        collect_sarif_results(report, uri, &mut results);
     }
 
     format!(
@@ -282,4 +303,9 @@ pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
         rules_json.join(","),
         results.join(","),
     )
+}
+
+/// Renders a [`ModuleVerifyReport`] as a deterministic **SARIF 2.1.0** JSON document.
+pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
+    to_sarif_multi(&[(report, artifact_uri)])
 }
