@@ -72,7 +72,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "<video",
         "crossorigin=\"anonymous\"",
         "investors@sharbh.dev",
-        "pitch-v0.0.1-r3",
+        "pitch-v0.0.1-r4",
     ] {
         assert!(
             investors_html.contains(needle),
