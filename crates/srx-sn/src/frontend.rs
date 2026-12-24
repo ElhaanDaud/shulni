@@ -860,7 +860,10 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             let mut s = String::new();
             let mut closed = false;
             while i < bytes.len() {
-                let c = bytes[i] as char;
+                // `i` stays on a char boundary: decode UTF-8, not one byte per char.
+                let Some(c) = src[i..].chars().next() else {
+                    break;
+                };
                 if c == '"' {
                     i += 1;
                     col += 1;
@@ -868,7 +871,9 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     break;
                 }
                 if c == '\\' && i + 1 < bytes.len() {
-                    let esc = bytes[i + 1] as char;
+                    let Some(esc) = src[i + 1..].chars().next() else {
+                        break;
+                    };
                     let mapped = match esc {
                         'n' => '\n',
                         'r' => '\r',
@@ -878,17 +883,17 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                         other => other,
                     };
                     s.push(mapped);
-                    i += 2;
-                    col += 2;
+                    i += 1 + esc.len_utf8();
+                    col += 1 + esc.len_utf8();
                 } else {
                     if c == '\n' {
                         line += 1;
                         col = 1;
                     } else {
-                        col += 1;
+                        col += c.len_utf8();
                     }
                     s.push(c);
-                    i += 1;
+                    i += c.len_utf8();
                 }
             }
             if !closed {
