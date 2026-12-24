@@ -55,6 +55,68 @@ pub const SN_DTN_CONTROL_MAX_BYTES: usize = 4_096;
 pub const SN_DTN_KDISC_ROTATION_SECS: u64 = 900;
 /// Maximum allowed decompression expansion ratio for DTN payloads.
 pub const SN_DTN_MAX_COMPRESSION_RATIO: usize = 8;
+/// Maximum payload bytes for the optional BLE L2CAP CoC fast path (`1 MiB`).
+pub const SN_L2CAP_COC_MAX_BYTES: usize = 1_048_576;
+/// Minimum dynamic LE PSM permitted for L2CAP CoC (`0x0080`).
+pub const SN_L2CAP_PSM_MIN: u16 = 0x0080;
+/// Maximum dynamic LE PSM permitted for L2CAP CoC (`0x00FF`).
+pub const SN_L2CAP_PSM_MAX: u16 = 0x00FF;
+/// Minimum L2CAP CoC MTU in bytes.
+pub const SN_L2CAP_MIN_MTU: u16 = 512;
+/// Maximum L2CAP CoC MTU in bytes.
+pub const SN_L2CAP_MAX_MTU: u16 = 4_096;
+/// Maximum ASCII length of an offline `srx bundle export --change <id>` identifier.
+pub const SN_CHANGE_BUNDLE_ID_MAX_LEN: usize = 64;
+
+/// Optional BLE L2CAP CoC fast-path contract mirrored from Sharbh `ADR-0018`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnL2capCocContract {
+    pub psm: u16,
+    pub mtu: u16,
+    pub max_payload_bytes: usize,
+    pub fallback_to_gatt: bool,
+}
+
+impl Default for SnL2capCocContract {
+    fn default() -> Self {
+        Self {
+            psm: SN_L2CAP_PSM_MIN,
+            mtu: 2_048,
+            max_payload_bytes: SN_L2CAP_COC_MAX_BYTES,
+            fallback_to_gatt: true,
+        }
+    }
+}
+
+impl SnL2capCocContract {
+    /// Validates fail-closed L2CAP CoC fast-path bounds and mandatory GATT fallback.
+    pub fn validate(&self) -> Result<(), DepotPolicyError> {
+        if !(SN_L2CAP_PSM_MIN..=SN_L2CAP_PSM_MAX).contains(&self.psm) {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "l2cap psm 0x{:04x} outside 0x{SN_L2CAP_PSM_MIN:04x}..=0x{SN_L2CAP_PSM_MAX:04x}",
+                self.psm
+            )));
+        }
+        if !(SN_L2CAP_MIN_MTU..=SN_L2CAP_MAX_MTU).contains(&self.mtu) {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "l2cap mtu {} outside {SN_L2CAP_MIN_MTU}..={SN_L2CAP_MAX_MTU}",
+                self.mtu
+            )));
+        }
+        if self.max_payload_bytes == 0 || self.max_payload_bytes > SN_L2CAP_COC_MAX_BYTES {
+            return Err(DepotPolicyError::InvalidGattContract(format!(
+                "l2cap max_payload_bytes {} outside 1..={SN_L2CAP_COC_MAX_BYTES}",
+                self.max_payload_bytes
+            )));
+        }
+        if !self.fallback_to_gatt {
+            return Err(DepotPolicyError::InvalidGattContract(
+                "l2cap fallback_to_gatt must remain true".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// Priority pool assignment for split DTN control/bulk scheduling (`ADR-0018`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -939,6 +1001,34 @@ pub fn validate_delivery_tombstone_contract(
     if contract.k_disc_epoch == 0 {
         return Err(DepotPolicyError::InvalidGattContract(
             "k_disc_epoch must be >= 1".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates an offline change bundle identifier against option injection and path traversal.
+pub fn validate_change_bundle_id(change_id: &str) -> Result<(), DepotPolicyError> {
+    if change_id.is_empty() || change_id.len() > SN_CHANGE_BUNDLE_ID_MAX_LEN {
+        return Err(DepotPolicyError::InvalidGattContract(format!(
+            "change_id length must be within 1..={SN_CHANGE_BUNDLE_ID_MAX_LEN}"
+        )));
+    }
+    if change_id.starts_with('-') {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "change_id must not start with '-'".to_owned(),
+        ));
+    }
+    if change_id.contains("..") {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "change_id must not contain '..'".to_owned(),
+        ));
+    }
+    if !change_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "change_id contains invalid ASCII characters".to_owned(),
         ));
     }
     Ok(())

@@ -4,13 +4,15 @@
 
 use srx_sn::depot::{
     DepotArtifactKind, DepotPolicyError, QuarantineLane, RP2350_MAX_FLASH_BYTES,
-    RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_DTN_CONTROL_MAX_BYTES,
-    SN_PROXIMITY_HARD_BYTES, SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS,
-    SnBleGattContract, SnDeliveryTombstoneContract, SnDtnPriorityPool, UNPINNED_DIGEST_SENTINEL,
+    RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_CHANGE_BUNDLE_ID_MAX_LEN,
+    SN_DTN_CONTROL_MAX_BYTES, SN_L2CAP_COC_MAX_BYTES, SN_PROXIMITY_HARD_BYTES,
+    SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract,
+    SnDeliveryTombstoneContract, SnDtnPriorityPool, SnL2capCocContract, UNPINNED_DIGEST_SENTINEL,
     classify_dtn_priority_pool, classify_offline_artifact, is_valid_pinned_sha256,
     parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
-    validate_delivery_tombstone_contract, validate_optical_frontier_qr_frame,
-    validate_rp2350_offline_image, validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
+    validate_change_bundle_id, validate_delivery_tombstone_contract,
+    validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
+    validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
     verify_shulni_depot_manifest_pins, verify_tier1_c11_crypto_exclusion,
 };
 use srx_sn::sha256::sha256_hex;
@@ -605,4 +607,59 @@ fn validates_dtn_control_preemption_pool_and_delivery_tombstones() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn validates_l2cap_coc_contract_and_change_bundle_id() {
+    let default_contract = SnL2capCocContract::default();
+    assert_eq!(default_contract.validate(), Ok(()));
+
+    for bad_psm in [0x007Fu16, 0x0100u16] {
+        assert!(matches!(
+            SnL2capCocContract {
+                psm: bad_psm,
+                ..SnL2capCocContract::default()
+            }
+            .validate(),
+            Err(DepotPolicyError::InvalidGattContract(_))
+        ));
+    }
+    for bad_mtu in [256u16, 8_192u16] {
+        assert!(matches!(
+            SnL2capCocContract {
+                mtu: bad_mtu,
+                ..SnL2capCocContract::default()
+            }
+            .validate(),
+            Err(DepotPolicyError::InvalidGattContract(_))
+        ));
+    }
+    for bad_max in [0usize, SN_L2CAP_COC_MAX_BYTES + 1] {
+        assert!(matches!(
+            SnL2capCocContract {
+                max_payload_bytes: bad_max,
+                ..SnL2capCocContract::default()
+            }
+            .validate(),
+            Err(DepotPolicyError::InvalidGattContract(_))
+        ));
+    }
+    assert!(matches!(
+        SnL2capCocContract {
+            fallback_to_gatt: false,
+            ..SnL2capCocContract::default()
+        }
+        .validate(),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
+
+    assert_eq!(validate_change_bundle_id("chg-2026_01.a"), Ok(()));
+    assert_eq!(validate_change_bundle_id("HEAD"), Ok(()));
+    let over_max = "a".repeat(SN_CHANGE_BUNDLE_ID_MAX_LEN + 1);
+    for bad_id in ["", "-pwn", "../etc", "a/b", "a..b", over_max.as_str()] {
+        assert!(matches!(
+            validate_change_bundle_id(bad_id),
+            Err(DepotPolicyError::InvalidGattContract(_))
+        ));
+    }
 }
