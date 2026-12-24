@@ -6,6 +6,12 @@ use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
 use std::collections::BTreeMap;
 
 const STEP_BUDGET: usize = 4_096;
+/// Maximum value nodes that one interpreter run may create or copy.
+const VALUE_BUDGET: usize = 262_144;
+/// Maximum value nodes in one generated input sample, summed over all parameters.
+const INPUT_VALUE_BUDGET: usize = 16_384;
+/// Maximum type nesting that input generation follows.
+const MAX_TY_DEPTH: usize = 8;
 const PRNG_SAMPLES: usize = 256;
 const PRNG_SEED: u64 = 0x5EED_CAFE_0001;
 const MAX_CEX_LEN: usize = 160;
@@ -40,6 +46,19 @@ impl Val {
             Self::Bool(b) => Some(*b),
             Self::Int(v) => Some(*v != 0),
             _ => None,
+        }
+    }
+
+    /// Counts value nodes (scalars, arrays, and structs) in this value.
+    fn cells(&self) -> usize {
+        match self {
+            Self::Int(_) | Self::Bool(_) => 1,
+            Self::Arr(items) => items
+                .iter()
+                .fold(1_usize, |acc, v| acc.saturating_add(v.cells())),
+            Self::Struct(fields) => fields
+                .values()
+                .fold(1_usize, |acc, v| acc.saturating_add(v.cells())),
         }
     }
 
@@ -79,12 +98,23 @@ struct Interp<'a> {
     consts: &'a BTreeMap<String, i128>,
     env: BTreeMap<String, Val>,
     steps: usize,
+    cells: usize,
 }
 
 impl<'a> Interp<'a> {
     fn tick(&mut self) -> bool {
         self.steps += 1;
         self.steps <= STEP_BUDGET
+    }
+
+    /// Charges `n` value nodes against `VALUE_BUDGET` before they are created or copied.
+    fn charge(&mut self, n: usize) -> Result<(), Flow> {
+        self.cells = self.cells.saturating_add(n);
+        if self.cells <= VALUE_BUDGET {
+            Ok(())
+        } else {
+            Err(Flow::Abort)
+        }
     }
 
     fn eval_expr(&mut self, expr: &Expr) -> Result<Val, Flow> {
@@ -97,18 +127,19 @@ impl<'a> Interp<'a> {
             Expr::Ident(n, _) => {
                 if let Some(c) = self.consts.get(n) {
                     Ok(Val::Int(*c))
-                } else if let Some(v) = self.env.get(n) {
-                    Ok(v.clone())
+                } else if let Some(size) = self.env.get(n).map(Val::cells) {
+                    self.charge(size)?;
+                    self.env.get(n).cloned().ok_or(Flow::Abort)
                 } else {
                     Err(Flow::Abort)
                 }
             }
             Expr::Field { target, name, .. } => {
                 let base = self.eval_expr(target)?;
-                if let Val::Struct(fields) = base
-                    && let Some(v) = fields.get(name)
+                if let Val::Struct(mut fields) = base
+                    && let Some(v) = fields.remove(name)
                 {
-                    Ok(v.clone())
+                    Ok(v)
                 } else {
                     Err(Flow::Abort)
                 }
@@ -120,7 +151,7 @@ impl<'a> Interp<'a> {
             } => {
                 let arr = self.eval_expr(target)?;
                 let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
-                let Val::Arr(items) = arr else {
+                let Val::Arr(mut items) = arr else {
                     return Err(Flow::Abort);
                 };
                 if idx < 0 || usize::try_from(idx).ok().is_none_or(|i| i >= items.len()) {
@@ -132,9 +163,10 @@ impl<'a> Interp<'a> {
                     ));
                 }
                 let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
-                Ok(items[ui].clone())
+                Ok(items.swap_remove(ui))
             }
             Expr::ArrayLit(items, _) => {
+                self.charge(items.len().saturating_add(1))?;
                 let mut out = Vec::with_capacity(items.len());
                 for it in items {
                     out.push(self.eval_expr(it)?);
@@ -143,9 +175,11 @@ impl<'a> Interp<'a> {
             }
             Expr::ArrayRepeat { value, len, .. } => {
                 let v = self.eval_expr(value)?;
+                self.charge(len.saturating_mul(v.cells()).saturating_add(1))?;
                 Ok(Val::Arr(vec![v; *len]))
             }
             Expr::StructLit { fields, .. } => {
+                self.charge(fields.len().saturating_add(1))?;
                 let mut map = BTreeMap::new();
                 for (fname, fexpr) in fields {
                     map.insert(fname.clone(), self.eval_expr(fexpr)?);
@@ -292,8 +326,8 @@ impl<'a> Interp<'a> {
                 let next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
-                        let cur = get_nested(&self.env, name, fields).ok_or(Flow::Abort)?;
-                        apply_assign_bin(bop, &cur, &rhs, span.line, span.col)?
+                        let cur = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
+                        apply_assign_bin(bop, cur, &rhs, span.line, span.col)?
                     }
                 };
                 set_nested(&mut self.env, name, fields, next).ok_or(Flow::Abort)?;
@@ -309,8 +343,8 @@ impl<'a> Interp<'a> {
             } => {
                 let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
                 let rhs = self.eval_expr(value)?;
-                let cur_arr = get_nested(&self.env, name, fields).ok_or(Flow::Abort)?;
-                let Val::Arr(mut items) = cur_arr else {
+                let cur_arr = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
+                let Val::Arr(items) = cur_arr else {
                     return Err(Flow::Abort);
                 };
                 if idx < 0 || usize::try_from(idx).ok().is_none_or(|i| i >= items.len()) {
@@ -327,7 +361,6 @@ impl<'a> Interp<'a> {
                     Some(bop) => apply_assign_bin(bop, &items[ui], &rhs, span.line, span.col)?,
                 };
                 items[ui] = next;
-                set_nested(&mut self.env, name, fields, Val::Arr(items)).ok_or(Flow::Abort)?;
                 Ok(None)
             }
             Stmt::Return { value, .. } => {
@@ -425,15 +458,19 @@ fn apply_assign_bin(op: BinOp, lhs: &Val, rhs: &Val, line: usize, col: usize) ->
     }
 }
 
-fn get_nested(env: &BTreeMap<String, Val>, root: &str, fields: &[String]) -> Option<Val> {
-    let mut cur = env.get(root)?;
+fn get_nested_mut<'e>(
+    env: &'e mut BTreeMap<String, Val>,
+    root: &str,
+    fields: &[String],
+) -> Option<&'e mut Val> {
+    let mut cur = env.get_mut(root)?;
     for f in fields {
         let Val::Struct(map) = cur else {
             return None;
         };
-        cur = map.get(f)?;
+        cur = map.get_mut(f)?;
     }
-    Some(cur.clone())
+    Some(cur)
 }
 
 fn set_nested(
@@ -580,6 +617,34 @@ fn collect_array_lens(module: &ModuleIr, ty: &IrTy, out: &mut Vec<usize>) {
     }
 }
 
+fn ty_cells(module: &ModuleIr, ty: &IrTy, depth: usize) -> usize {
+    if depth >= MAX_TY_DEPTH {
+        return usize::MAX;
+    }
+    match ty {
+        IrTy::Array(inner, len) => len
+            .saturating_mul(ty_cells(module, inner, depth + 1))
+            .saturating_add(1),
+        IrTy::Ref { inner, .. } => ty_cells(module, inner, depth + 1),
+        IrTy::Named(n) => module
+            .structs
+            .iter()
+            .find(|s| &s.name == n)
+            .map_or(1, |st| {
+                st.fields.iter().fold(1_usize, |acc, f| {
+                    acc.saturating_add(ty_cells(module, &f.ty, depth + 1))
+                })
+            }),
+        _ => 1,
+    }
+}
+
+fn inputs_fit_budget(module: &ModuleIr, func: &FnIr) -> bool {
+    func.params.iter().fold(0_usize, |acc, (_, ty, _)| {
+        acc.saturating_add(ty_cells(module, ty, 0))
+    }) <= INPUT_VALUE_BUDGET
+}
+
 fn check_requires(
     func: &FnIr,
     consts: &BTreeMap<String, i128>,
@@ -589,6 +654,7 @@ fn check_requires(
         consts,
         env: env.clone(),
         steps: 0,
+        cells: 0,
     };
     for ct in &func.contracts {
         // Only plain `requires` (without `else <err>`) filter inputs.
@@ -612,6 +678,7 @@ fn check_ensures(
         consts,
         env: env.clone(),
         steps: 0,
+        cells: 0,
     };
     if let Some(rv) = ret_val {
         interp.env.insert("result".to_owned(), rv.clone());
@@ -659,6 +726,7 @@ fn run_one_input(
         consts,
         env: input_env.clone(),
         steps: 0,
+        cells: 0,
     };
     let inputs_str = format_inputs(func, input_env);
     // Execute executable `requires ... else <err>` guards before the body.
@@ -807,6 +875,10 @@ pub fn try_falsify(
                 return Some(hit);
             }
         }
+    }
+
+    if !inputs_fit_budget(module, func) {
+        return None;
     }
 
     // 2. Targeted mixed-type boundary samples (non-scalar params paired with interesting ints).
@@ -958,7 +1030,10 @@ pub fn replay_smt_model(
     consts: &BTreeMap<String, i128>,
     assignments: &BTreeMap<String, i128>,
 ) -> Option<FalsificationHit> {
-    if !func.declared_effects.is_empty() || !func.inferred_effects.is_empty() {
+    if !func.declared_effects.is_empty()
+        || !func.inferred_effects.is_empty()
+        || !inputs_fit_budget(module, func)
+    {
         return None;
     }
     let mut env = BTreeMap::new();

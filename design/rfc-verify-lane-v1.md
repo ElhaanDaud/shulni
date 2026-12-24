@@ -77,6 +77,8 @@ Each function receives one honest verdict:
 
 When static analysis leaves an obligation `unknown`, `falsify.rs` executes a pure-Rust bounded interpreter on scalar, fixed-array, and plain-struct inputs. It applies deterministic boundary vectors plus seeded PRNG samples under a `4,096`-step limit per input.
 
+Each interpreter run can also create or copy a maximum of `262,144` value nodes. A value node is one scalar, array, or struct. The falsifier does not generate inputs when the parameter types of a function need more than `16,384` value nodes or more than `8` nesting levels. When a limit stops a run, that run gives no result, and the obligation stays `unknown`.
+
 The falsifier skips inputs that fail `requires`. It skips unconstrained synthesis for borrowed struct parameters to prevent false refutations on unencoded struct invariants. It reports concrete bounds, division, shift, or `` `ensures` `` failures as `refuted`.
 
 ---

@@ -300,6 +300,49 @@ pub fn bad_ensures(x: U64) -> U64 ! {} requires x <= 10 ensures result > 10 {
 }
 
 #[test]
+fn bounded_falsifier_value_budget_keeps_large_arrays_unknown() -> Result<(), String> {
+    let src = "\
+pub fn huge_repeat(x: U64) -> U64 ! {} {
+    let a: [U64; 1152921504606846976] = [0; 1152921504606846976]
+    10 / x
+}
+
+pub fn big_repeat(x: U64) -> U64 ! {} {
+    let a: [U64; 1000000] = [0; 1000000]
+    10 / x
+}
+
+pub fn big_param(m: [[[U8; 64]; 64]; 64], i: U64) -> U8 ! {} requires i <= 64 {
+    m[i][0][0]
+}
+
+pub fn nested_param(m: [[[[[U8; 64]; 64]; 64]; 64]; 64], d: U64) -> U64 ! {} {
+    1 / d
+}
+
+pub fn small_param(m: [[U64; 64]; 64], i: U64) -> U64 ! {} requires i <= 64 {
+    m[i][0]
+}
+";
+    let report = verify_source("budget.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in ["huge_repeat", "big_repeat", "big_param", "nested_param"] {
+        let rep = report.find_fn(name).ok_or(format!("missing {name}"))?;
+        assert_eq!(rep.verdict, VerifyVerdict::Unknown, "got {rep:#?}");
+    }
+
+    let small = report.find_fn("small_param").ok_or("missing small_param")?;
+    assert_eq!(small.verdict, VerifyVerdict::Refuted, "got {small:#?}");
+    assert!(
+        small.cex.contains("index=64"),
+        "expected index=64 in {}",
+        small.cex
+    );
+    Ok(())
+}
+
+#[test]
 fn sn_inv_01_marks_crypto_leaf_and_secret_unsupported() -> Result<(), String> {
     let src = "\
 @crypto_leaf
