@@ -32,6 +32,8 @@ Cloudflare Zone Dynamic Redirect Rules send permanent `301` redirects (with path
 
 * Track zero `.js` files in Git (`git ls-files "*.js"` stays empty).
 * Emit `script-src 'none'` CSP headers on all standard documentation and explorer routes.
+* Publish `/showcase/` as a zero-JS adaptive fidelity playground for tiers `F0` through `F4` with `0 B` JS/WASM under `script-src 'none'`.
+* Provide a global header `FX` popover Morph Slider (`popover="auto"`, `name="srx-morph"` radio inputs, CSS `:has()` tiers) with zero scripts.
 * Confine the interactive `sn-arcade` WebGL2/WASM build strictly to `/learn/{effects,arena,secrets,cas,ffi,pqc}/` on the `website` target with `'wasm-unsafe-eval'` and SHA-256 Subresource Integrity.
 * Emit `<!--email_off-->` around contact addresses so Cloudflare email obfuscation never injects scripts.
 
