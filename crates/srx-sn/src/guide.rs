@@ -279,6 +279,221 @@ pub fn render_llguidance_ebnf() -> &'static str {
     LLGUIDANCE_EBNF
 }
 
+const LLAMA_GBNF: &str = r#"# Shulni (.sn) Wave 0-4 GBNF grammar for llama.cpp / llama-server (G2).
+# Synced with crates/srx-sn/src/frontend.rs and LLGUIDANCE_EBNF.
+# Enforces explicit ! { ... } effects, single-path use, no `let mut`, and no tuples.
+root ::= "```sn\n" ws item+ ws "```" "\n"?
+
+ws ::= [ \t\r\n]*
+ws1 ::= [ \t\r\n]+
+
+item ::= (use-def | const-def | struct-def | enum-def | interface-def | impl-def | extern-fn-def | fn-def) ws
+fn-attr ::= "@" ("crypto_leaf" | "no_trap") ws
+extern-attr ::= "@" ("allow_secret" | "trusted_extern" | "no_trap") ws
+vis ::= "pub" ws1
+
+use-def ::= vis? "use" ws1 mod-path (ws1 "as" ws1 ident)? ws ";"?
+mod-path ::= ident ("::" ident)+
+path-ident ::= ident ("::" ident)*
+expr-path ::= ident ("::" ("<" ws type-list ws ">" | ident))*
+
+type-params ::= "<" ws type-param (ws "," ws type-param)* (ws ",")? ws ">"
+type-param ::= ("const" ws1)? ident (ws ":" ws path-ident)?
+
+const-def ::= vis? "const" ws1 ident ws ":" ws type-expr ws "=" ws expr ws ";"?
+
+struct-def ::= vis? "struct" ws1 ident ws type-params? ws "{" ws field-list? ws "}"
+field-list ::= field (ws "," ws field)* (ws ",")?
+field ::= ident ws ":" ws type-expr
+
+enum-def ::= vis? "enum" ws1 ident ws type-params? ws "{" ws variant-list? ws "}"
+variant-list ::= variant (ws "," ws variant)* (ws ",")?
+variant ::= ident (ws "(" ws type-expr ws ")")?
+
+interface-def ::= vis? "interface" ws1 ident ws "{" ws (interface-method ws)* ws "}"
+interface-method ::= "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
+impl-def ::= "impl" ws1 path-ident ws1 "for" ws1 type-expr ws "{" ws (fn-def ws)* ws "}"
+
+extern-fn-def ::= extern-attr* "extern" ws1 "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
+fn-def ::= fn-attr* vis? "fn" ws1 ident ws type-params? ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? ws effect-clause (ws contract)* ws block
+
+param-list ::= param (ws "," ws param)* (ws ",")?
+param ::= ident ws ":" ws type-expr
+
+effect-clause ::= "!" ws "{" ws effect-list? ws "}"
+effect-list ::= effect (ws "," ws effect)* (ws ",")?
+effect ::= "Alloc" | "BlockFfi" | "Entropy" | "Io" | "PqcKem" | "PqcSign" | "Task" | "Timer"
+
+contract ::= "requires" ws1 contract-expr (ws1 "else" ws1 contract-fallback-expr)? | "ensures" ws1 contract-expr
+contract-expr ::= c-logic-or
+c-logic-or ::= c-logic-and (ws "||" ws c-logic-and)*
+c-logic-and ::= c-equality (ws "&&" ws c-equality)*
+c-equality ::= c-comparison (ws ("==" | "!=") ws c-comparison)*
+c-comparison ::= c-bit-or (ws ("<=" | ">=" | "<" | ">") ws c-bit-or)*
+c-bit-or ::= c-bit-xor (ws "|" ws c-bit-xor)*
+c-bit-xor ::= c-bit-and (ws "^" ws c-bit-and)*
+c-bit-and ::= c-shift (ws "&" ws c-shift)*
+c-shift ::= c-additive (ws ("<<" | ">>") ws c-additive)*
+c-additive ::= c-multiplicative (ws ("+" | "-") ws c-multiplicative)*
+c-multiplicative ::= c-unary (ws ("*" | "/" | "%") ws c-unary)*
+c-unary ::= ("-" | "!" | "~") ws c-unary | c-postfix
+c-postfix ::= c-primary (ws (field-suffix | c-index-suffix))*
+c-index-suffix ::= "[" ws contract-expr ws "]"
+c-primary ::= int | string | bool | path-ident | "(" ws contract-expr ws ")"
+
+contract-fallback-expr ::= cf-logic-or
+cf-logic-or ::= cf-logic-and (ws "||" ws cf-logic-and)*
+cf-logic-and ::= cf-equality (ws "&&" ws cf-equality)*
+cf-equality ::= cf-comparison (ws ("==" | "!=") ws cf-comparison)*
+cf-comparison ::= cf-bit-or (ws ("<=" | ">=" | "<" | ">") ws cf-bit-or)*
+cf-bit-or ::= cf-bit-xor (ws "|" ws cf-bit-xor)*
+cf-bit-xor ::= cf-bit-and (ws "^" ws cf-bit-and)*
+cf-bit-and ::= cf-shift (ws "&" ws cf-shift)*
+cf-shift ::= cf-additive (ws ("<<" | ">>") ws cf-additive)*
+cf-additive ::= cf-multiplicative (ws ("+" | "-") ws cf-multiplicative)*
+cf-multiplicative ::= cf-unary (ws ("*" | "/" | "%") ws cf-unary)*
+cf-unary ::= ("-" | "!" | "~") ws cf-unary | cf-postfix
+cf-postfix ::= cf-primary (ws (field-suffix | cf-index-suffix))*
+cf-index-suffix ::= "[" ws contract-fallback-expr ws "]"
+cf-primary ::= int | string | bool | call-expr | array-lit | path-ident | "(" ws expr ws ")"
+
+type-expr ::= "&" ws ("mut" ws1)? type-expr | "[" ws type-expr ws ";" ws (int | ident) ws "]" | path-ident (ws "<" ws type-list ws ">")?
+type-arg ::= type-expr | int
+type-list ::= type-arg (ws "," ws type-arg)* (ws ",")?
+
+block ::= "{" ws (stmt ws)* ws "}"
+stmt ::= let-stmt | index-assign-stmt | assign-stmt | while-stmt | for-stmt | return-stmt | break-stmt | continue-stmt | expr-stmt
+let-stmt ::= "let" ws1 let-name (ws ":" ws type-expr)? ws "=" ws expr ws ";"?
+let-name ::= "m" ("u" [A-Za-su-z0-9_] [A-Za-z0-9_]* | [A-Za-tv-z0-9_] [A-Za-z0-9_]* | "") | [A-Za-ln-z_] [A-Za-z0-9_]*
+index-assign-stmt ::= ident ("." ident)* ws "[" ws expr ws "]" ws assign-op ws expr ws ";"?
+assign-stmt ::= ident ("." ident)* ws assign-op ws expr ws ";"?
+assign-op ::= "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "="
+while-stmt ::= "while" ws1 expr ws block
+for-stmt ::= "for" ws1 ident ws1 "in" ws1 expr ws ".." ws expr ws block
+return-stmt ::= "return" (ws1 expr)? ws ";"?
+break-stmt ::= "break" ws ";"?
+continue-stmt ::= "continue" ws ";"?
+expr-stmt ::= expr ws ";"?
+
+expr ::= logic-or
+logic-or ::= logic-and (ws "||" ws logic-and)*
+logic-and ::= equality (ws "&&" ws equality)*
+equality ::= comparison (ws ("==" | "!=") ws comparison)*
+comparison ::= bit-or (ws ("<=" | ">=" | "<" | ">") ws bit-or)*
+bit-or ::= bit-xor (ws "|" ws bit-xor)*
+bit-xor ::= bit-and (ws "^" ws bit-and)*
+bit-and ::= shift (ws "&" ws shift)*
+shift ::= additive (ws ("<<" | ">>") ws additive)*
+additive ::= multiplicative (ws ("+" | "-") ws multiplicative)*
+multiplicative ::= unary (ws ("*" | "/" | "%") ws unary)*
+unary ::= ("-" | "!" | "~" | "&" ws ("mut" ws1)?) ws unary | postfix
+
+postfix ::= primary (ws (try-suffix | method-suffix | field-suffix | index-suffix))*
+try-suffix ::= "?"
+method-suffix ::= "." ident ws "(" ws arg-list? ws ")"
+field-suffix ::= "." ident
+index-suffix ::= "[" ws expr ws "]"
+
+primary ::= if-expr | loop-expr | match-expr | call-expr | array-lit | struct-lit | int | string | bool | path-ident | "(" ws expr ws ")"
+
+call-expr ::= expr-path ws "(" ws arg-list? ws ")"
+array-lit ::= "[" ws (expr ws ";" ws (int | ident) | arg-list?) ws "]"
+arg-list ::= expr (ws "," ws expr)* (ws ",")?
+
+if-expr ::= "if" ws1 expr ws block (ws "else" ws (if-expr | block))?
+loop-expr ::= "loop" ws block
+match-expr ::= "match" ws1 expr ws "{" ws match-arm-list? ws "}"
+match-arm-list ::= match-arm (ws "," ws match-arm)* (ws ",")?
+match-arm ::= pattern ws "=>" ws expr
+pattern ::= "_" | bool | int | path-ident (ws "(" ws ident ws ")")?
+struct-lit ::= expr-path ws "{" ws field-init-list? ws "}"
+field-init-list ::= field-init (ws "," ws field-init)* (ws ",")?
+field-init ::= ident ws ":" ws expr
+
+bool ::= "true" | "false"
+ident ::= [A-Za-z_] [A-Za-z0-9_]*
+int ::= "0" [xX] [0-9A-Fa-f_]+ | "0" [bB] [01_]+ | "0" [oO] [0-7_]+ | [0-9] [0-9_]*
+string ::= "\"" ([^"\\\n] | "\\" [^])* "\""
+"#;
+
+/// Returns the deterministic `llama.cpp`/`llama-server` GBNF grammar for fenced Shulni (`.sn`).
+pub fn render_llama_gbnf() -> &'static str {
+    LLAMA_GBNF
+}
+
+/// Validates GBNF entry rule, balanced delimiters, all 8 effects, and zero forbidden keywords.
+pub fn validate_gbnf_grammar(gbnf: &str) -> Result<usize, String> {
+    if !gbnf.lines().any(|l| l.starts_with("root ::=")) {
+        return Err("GBNF grammar missing 'root ::=' entry rule.".to_owned());
+    }
+    for eff in REQUIRED_EFFECTS {
+        if !gbnf.contains(&format!("\"{eff}\"")) {
+            return Err(format!("GBNF grammar missing effect '{eff}'."));
+        }
+    }
+    for kw in FORBIDDEN_KEYWORDS {
+        if gbnf.contains(&format!("\"{kw}\"")) {
+            return Err(format!("GBNF grammar contains forbidden keyword '{kw}'."));
+        }
+    }
+    let mut rule_count = 0usize;
+    let mut paren_depth = 0i32;
+    for (idx, raw) in gbnf.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.contains("::=") {
+            rule_count += 1;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0usize;
+        let mut in_quote = false;
+        let mut in_class = false;
+        while i < chars.len() {
+            let ch = chars[i];
+            if in_quote {
+                if ch == '\\' {
+                    i += 1;
+                } else if ch == '"' {
+                    in_quote = false;
+                }
+            } else if in_class {
+                if ch == '\\' {
+                    i += 1;
+                } else if ch == ']' {
+                    in_class = false;
+                }
+            } else {
+                match ch {
+                    '"' => in_quote = true,
+                    '[' => in_class = true,
+                    '(' => paren_depth += 1,
+                    ')' => paren_depth -= 1,
+                    _ => {}
+                }
+                if paren_depth < 0 {
+                    return Err(format!(
+                        "GBNF grammar has unmatched ')' on line {}.",
+                        idx + 1
+                    ));
+                }
+            }
+            i += 1;
+        }
+        if in_quote || in_class {
+            return Err(format!(
+                "GBNF grammar has unclosed quote or class on line {}.",
+                idx + 1
+            ));
+        }
+    }
+    if paren_depth != 0 {
+        return Err("GBNF grammar has unbalanced parentheses.".to_owned());
+    }
+    Ok(rule_count)
+}
+
 /// Validates entry rule, balanced delimiters, defined references, core tokens, and zero forbidden keywords.
 pub fn validate_ebnf_grammar(ebnf: &str) -> Result<usize, String> {
     if !ebnf.lines().any(|l| l.starts_with("start:")) {

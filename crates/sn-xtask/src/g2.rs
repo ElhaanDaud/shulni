@@ -150,8 +150,25 @@ struct BpeItem {
     ok: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Backend {
+    Ollama,
+    LlamaServer,
+}
+
+impl Backend {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim() {
+            "ollama" => Ok(Self::Ollama),
+            "llama-server" | "llamacpp" => Ok(Self::LlamaServer),
+            other => Err(format!("Unknown G2 backend '{other}'.")),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Config {
+    backend: Backend,
     model: String,
     endpoint: String,
     arms: Vec<Arm>,
@@ -159,6 +176,8 @@ struct Config {
     seeds: usize,
     max_repair_turns: usize,
     srx_sn_bin: Option<PathBuf>,
+    grammar_sn: bool,
+    grammar_gbnf: Option<PathBuf>,
     out_json: Option<PathBuf>,
     self_test: bool,
     count_bpe_only: bool,
@@ -176,6 +195,7 @@ fn default_arms() -> Vec<Arm> {
 
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
+        backend: Backend::Ollama,
         model: DEFAULT_MODEL.to_owned(),
         endpoint: DEFAULT_ENDPOINT.to_owned(),
         arms: default_arms(),
@@ -183,6 +203,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         seeds: 3,
         max_repair_turns: 1,
         srx_sn_bin: None,
+        grammar_sn: false,
+        grammar_gbnf: None,
         out_json: None,
         self_test: false,
         count_bpe_only: false,
@@ -194,6 +216,21 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             "--self-test" => cfg.self_test = true,
             "--count-bpe-only" => cfg.count_bpe_only = true,
             "--with-bpe" => cfg.with_bpe = true,
+            "--grammar-sn" => cfg.grammar_sn = true,
+            "--backend" => {
+                i += 1;
+                let raw = args.get(i).ok_or_else(|| {
+                    "g2 --backend requires 'ollama' or 'llama-server'.".to_owned()
+                })?;
+                cfg.backend = Backend::parse(raw)?;
+            }
+            "--grammar-gbnf" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "g2 --grammar-gbnf requires a file path.".to_owned())?;
+                cfg.grammar_gbnf = Some(PathBuf::from(raw));
+            }
             "--model" => {
                 i += 1;
                 cfg.model = args
@@ -319,25 +356,38 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
     };
 
-    let tags_body = match http_request(&endpoint, "GET", "/api/tags", None) {
-        Ok(b) => b,
-        Err(err) => {
-            println!(
-                "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
-                json_escape_inner(&format!("Ollama unreachable: {err}"))
-            );
-            return Ok(());
+    match cfg.backend {
+        Backend::Ollama => {
+            let tags_body = match http_request(&endpoint, "GET", "/api/tags", None) {
+                Ok(b) => b,
+                Err(err) => {
+                    println!(
+                        "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
+                        json_escape_inner(&format!("Ollama unreachable: {err}"))
+                    );
+                    return Ok(());
+                }
+            };
+            if !model_present_in_tags(&tags_body, &cfg.model) {
+                println!(
+                    "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
+                    json_escape_inner(&format!(
+                        "Model '{}' not found in local Ollama tags.",
+                        cfg.model
+                    ))
+                );
+                return Ok(());
+            }
         }
-    };
-    if !model_present_in_tags(&tags_body, &cfg.model) {
-        println!(
-            "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
-            json_escape_inner(&format!(
-                "Model '{}' not found in local Ollama tags.",
-                cfg.model
-            ))
-        );
-        return Ok(());
+        Backend::LlamaServer => {
+            if let Err(err) = http_request(&endpoint, "GET", "/health", None) {
+                println!(
+                    "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
+                    json_escape_inner(&format!("llama-server unreachable: {err}"))
+                );
+                return Ok(());
+            }
+        }
     }
 
     let srx_sn = resolve_srx_sn_bin(repo_root, cfg.srx_sn_bin.as_deref())?;
@@ -347,6 +397,13 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         let card = run_srx_sn_capture(&srx_sn, &["guide", topic])?;
         guide_cards.insert(topic.to_owned(), card);
     }
+    let sn_grammar: Option<String> = if let Some(ref p) = cfg.grammar_gbnf {
+        Some(fs::read_to_string(p).map_err(|e| format!("Failed reading '{}': {e}", p.display()))?)
+    } else if cfg.grammar_sn {
+        Some(run_srx_sn_capture(&srx_sn, &["grammar-ebnf", "--gbnf"])?)
+    } else {
+        None
+    };
 
     if cfg.count_bpe_only {
         let bpe = measure_bpe_budgets(&endpoint, &cfg.model, &stdlib_index, &guide_cards)?;
@@ -362,7 +419,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let bpe_items = if cfg.with_bpe {
+    let bpe_items = if cfg.with_bpe && cfg.backend == Backend::Ollama {
         measure_bpe_budgets(&endpoint, &cfg.model, &stdlib_index, &guide_cards)?
     } else {
         Vec::new()
@@ -396,11 +453,13 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 let seed = 42u64 + seed_idx as u64;
                 let temp = if cfg.seeds == 1 { 0.0 } else { 0.2 };
                 let trial = run_single_trial(
+                    cfg.backend,
                     &endpoint,
                     &cfg.model,
                     &srx_sn,
                     rustc_bin.as_deref(),
                     blood_bin.as_deref(),
+                    sn_grammar.as_deref(),
                     &tmp_dir,
                     arm,
                     task,
@@ -834,13 +893,27 @@ fn check_sn_compiler(
     }
 }
 
+fn parse_llama_chat_response(body: &str) -> Result<(String, u64, u64), String> {
+    if let Some(err) = json_extract_string(body, "message")
+        && body.contains("\"error\"")
+    {
+        return Err(format!("llama-server error: {err}"));
+    }
+    let reply = json_extract_string(body, "content").unwrap_or_default();
+    let p_tok = json_extract_u64(body, "prompt_tokens").unwrap_or(0);
+    let e_tok = json_extract_u64(body, "completion_tokens").unwrap_or(0);
+    Ok((reply, p_tok, e_tok))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_single_trial(
+    backend: Backend,
     endpoint: &Endpoint,
     model: &str,
     srx_sn: &Path,
     rustc_bin: Option<&Path>,
     blood_bin: Option<&Path>,
+    sn_grammar: Option<&str>,
     tmp_dir: &Path,
     arm: Arm,
     task: &TaskSpec,
@@ -865,20 +938,47 @@ fn run_single_trial(
     let mut verifier_detail = String::new();
     let mut compiler_detail = String::new();
 
+    let active_grammar = if arm.is_shulni() && !is_c11_or_yaml_verifier(&task.verifier) {
+        sn_grammar
+    } else {
+        None
+    };
+
     for turn in 0..=max_repair_turns {
-        let payload = format!(
-            "{{\"model\":\"{}\",\"system\":\"{}\",\"prompt\":\"{}\",\"stream\":false,\"options\":{{\"seed\":{seed},\"temperature\":{temp:.2},\"num_predict\":512}}}}",
-            json_escape_inner(model),
-            json_escape_inner(&sys),
-            json_escape_inner(&user),
-        );
-        let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
-        if let Some(err) = json_extract_string(&body, "error") {
-            return Err(format!("Ollama generate error: {err}"));
-        }
-        let reply = json_extract_string(&body, "response").unwrap_or_default();
-        let p_tok = json_extract_u64(&body, "prompt_eval_count").unwrap_or(0);
-        let e_tok = json_extract_u64(&body, "eval_count").unwrap_or(0);
+        let (reply, p_tok, e_tok) = match backend {
+            Backend::Ollama => {
+                let payload = format!(
+                    "{{\"model\":\"{}\",\"system\":\"{}\",\"prompt\":\"{}\",\"stream\":false,\"options\":{{\"seed\":{seed},\"temperature\":{temp:.2},\"num_predict\":512}}}}",
+                    json_escape_inner(model),
+                    json_escape_inner(&sys),
+                    json_escape_inner(&user),
+                );
+                let body = http_request(endpoint, "POST", "/api/generate", Some(&payload))?;
+                if let Some(err) = json_extract_string(&body, "error") {
+                    return Err(format!("Ollama generate error: {err}"));
+                }
+                (
+                    json_extract_string(&body, "response").unwrap_or_default(),
+                    json_extract_u64(&body, "prompt_eval_count").unwrap_or(0),
+                    json_extract_u64(&body, "eval_count").unwrap_or(0),
+                )
+            }
+            Backend::LlamaServer => {
+                let grammar_field = if let Some(g) = active_grammar {
+                    format!(",\"grammar\":\"{}\"", json_escape_inner(g))
+                } else {
+                    String::new()
+                };
+                let payload = format!(
+                    "{{\"model\":\"{}\",\"messages\":[{{\"role\":\"system\",\"content\":\"{}\"}},{{\"role\":\"user\",\"content\":\"{}\"}}],\"seed\":{seed},\"temperature\":{temp:.2},\"max_tokens\":512{grammar_field}}}",
+                    json_escape_inner(model),
+                    json_escape_inner(&sys),
+                    json_escape_inner(&user),
+                );
+                let body = http_request(endpoint, "POST", "/v1/chat/completions", Some(&payload))?;
+                parse_llama_chat_response(&body)?
+            }
+        };
         if turn == 0 {
             prompt_tokens_turn1 = p_tok;
         }
@@ -1971,6 +2071,22 @@ mod tests {
             );
             let _ = fs::remove_dir_all(&td);
         }
+
+        let cfg = parse_args(&[
+            "--backend".to_owned(),
+            "llama-server".to_owned(),
+            "--grammar-sn".to_owned(),
+            "--arms".to_owned(),
+            "shulni_with_guide_pull".to_owned(),
+        ])?;
+        assert_eq!(cfg.backend, Backend::LlamaServer);
+        assert!(cfg.grammar_sn);
+        let (reply, pt, ct) = parse_llama_chat_response(
+            r#"{"choices":[{"message":{"role":"assistant","content":"```sn\npub fn f() -> U64 ! {} { 1 }\n```"}}],"usage":{"prompt_tokens":123,"completion_tokens":17}}"#,
+        )?;
+        assert!(reply.contains("pub fn f()"));
+        assert_eq!(pt, 123);
+        assert_eq!(ct, 17);
         Ok(())
     }
 }

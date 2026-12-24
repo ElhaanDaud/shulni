@@ -9122,3 +9122,25 @@ pub fn main() -> U64 ! {} { f::<U8, 2>(1) }
     assert_eq!(text.matches("[GEN_MONO_TYPE_SIZE]").count(), 0, "{text}");
     Ok(())
 }
+
+#[test]
+fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
+    let gbnf = srx_sn::guide::render_llama_gbnf();
+    let rules = srx_sn::guide::validate_gbnf_grammar(gbnf)?;
+    assert!(rules >= 35, "expected rich GBNF grammar, got {rules} rules");
+    assert!(gbnf.contains("root ::= \"```sn\\n\""));
+    assert!(gbnf.contains("let-name ::="));
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let out = Command::new(bin)
+        .args(["grammar-ebnf", "--gbnf"])
+        .output()
+        .map_err(|e| format!("failed spawning srx-sn grammar-ebnf --gbnf: {e}"))?;
+    assert!(
+        out.status.success(),
+        "grammar-ebnf --gbnf failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), gbnf);
+    Ok(())
+}

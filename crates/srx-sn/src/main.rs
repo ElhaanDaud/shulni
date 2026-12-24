@@ -1614,12 +1614,22 @@ fn cmd_guide(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_grammar_ebnf(args: &[String]) -> Result<(), (u8, String)> {
-    if let Some(other) = args.first() {
-        return Err((3, format!("Unknown grammar-ebnf argument '{other}'.")));
+    let mut use_gbnf = false;
+    for arg in args {
+        match arg.as_str() {
+            "--gbnf" => use_gbnf = true,
+            other => return Err((3, format!("Unknown grammar-ebnf argument '{other}'."))),
+        }
     }
-    let ebnf = guide::render_llguidance_ebnf();
-    let _rules = guide::validate_ebnf_grammar(ebnf).map_err(|e| (1, e))?;
-    print!("{ebnf}");
+    if use_gbnf {
+        let gbnf = guide::render_llama_gbnf();
+        let _rules = guide::validate_gbnf_grammar(gbnf).map_err(|e| (1, e))?;
+        print!("{gbnf}");
+    } else {
+        let ebnf = guide::render_llguidance_ebnf();
+        let _rules = guide::validate_ebnf_grammar(ebnf).map_err(|e| (1, e))?;
+        print!("{ebnf}");
+    }
     Ok(())
 }
 
