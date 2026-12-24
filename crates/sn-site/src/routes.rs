@@ -202,12 +202,14 @@ fn page_shell(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta name=\"color-scheme\" content=\"dark light\">\n\
 <meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"{}\">\n\
 <meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"{}\">\n\
 {meta_extras}\
 <title>{}</title>\n\
 <meta name=\"description\" content=\"{}\">\n\
 <link rel=\"canonical\" href=\"{}\">\n\
+<meta property=\"og:site_name\" content=\"Shulni\">\n\
 <meta property=\"og:title\" content=\"{}\">\n\
 <meta property=\"og:description\" content=\"{}\">\n\
 <meta property=\"og:url\" content=\"{}\">\n\
@@ -215,8 +217,10 @@ fn page_shell(
 <meta property=\"og:image\" content=\"{}\">\n\
 <meta property=\"og:image:width\" content=\"1200\">\n\
 <meta property=\"og:image:height\" content=\"630\">\n\
+<meta property=\"og:image:alt\" content=\"{}\">\n\
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
 <meta name=\"twitter:image\" content=\"{}\">\n\
+<link rel=\"alternate\" type=\"application/rss+xml\" title=\"Shulni Changelog\" href=\"{}\">\n\
 <link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
 </head>\n<body>\n\
@@ -324,7 +328,9 @@ fn page_shell(
         html_escape(description),
         html_escape(&canonical),
         html_escape(&og_image),
+        html_escape(&page_title),
         html_escape(&og_image),
+        html_escape(&ctx.resolver.href("/rss.xml")),
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.href("/")),
@@ -2767,7 +2773,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
     let m = &data.messaging;
     let mut s = format!(
-        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes ship 0 B JS and 0 B WASM under script-src 'none'. Six arcade routes under /learn/ load SRI-pinned WebGL2 WASM.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
+        "# Shulni (.sn)\n\n> {} Version: {}. Status: {}. License: {}.\n\n## Runtime\nDocumentation and core routes ship 0 B JS and 0 B WASM under script-src 'none'. /learn/studio/ and six arcade routes under /learn/ load SRI-pinned WASM on shulni.dev.\n\n## Machine Specs\n- [stdlib-index.yaml]({})\n- [grammar.lark]({})\n- [build-manifest.json]({})\n\n## Primary Pages\n- [Home]({})\n- [Compiled Examples]({})\n- [Compile-Fail Tests]({})\n- [Reference]({})\n- [Gates & G2 Tasks]({})\n- [Interactive Labs]({})\n- [Live Compiler Studio (WASM)]({})\n- [Morph Fidelity Showcase]({})\n- [Docs Hub]({})\n",
         m.meta_description,
         data.version,
         m.maturity,
@@ -2781,6 +2787,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/reference/"),
         resolver.canonical("/gates/"),
         resolver.canonical("/learn/"),
+        resolver.canonical("/learn/studio/"),
         resolver.canonical("/showcase/"),
         resolver.canonical("/docs/"),
     );
