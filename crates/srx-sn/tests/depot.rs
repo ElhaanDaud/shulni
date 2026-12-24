@@ -4,12 +4,13 @@
 
 use srx_sn::depot::{
     DepotArtifactKind, DepotPolicyError, QuarantineLane, RP2350_MAX_FLASH_BYTES,
-    RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_PROXIMITY_HARD_BYTES,
-    SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS, SnBleGattContract,
-    UNPINNED_DIGEST_SENTINEL, classify_offline_artifact, is_valid_pinned_sha256,
+    RP2350_MAX_PQC_SRAM_BYTES, RP2350_MAX_STATIC_SRAM_BYTES, SN_DTN_CONTROL_MAX_BYTES,
+    SN_PROXIMITY_HARD_BYTES, SN_PROXIMITY_LEN_PREFIX_BYTES, SN_PROXIMITY_PAD_BUCKETS,
+    SnBleGattContract, SnDeliveryTombstoneContract, SnDtnPriorityPool, UNPINNED_DIGEST_SENTINEL,
+    classify_dtn_priority_pool, classify_offline_artifact, is_valid_pinned_sha256,
     parse_c11_toolchain_pins, sanitize_lane_b_diff, select_padding_bucket,
-    validate_optical_frontier_qr_frame, validate_rp2350_offline_image,
-    validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
+    validate_delivery_tombstone_contract, validate_optical_frontier_qr_frame,
+    validate_rp2350_offline_image, validate_xwing_rp2350_vault_budget, verify_g8_reproducible_pair,
     verify_shulni_depot_manifest_pins, verify_tier1_c11_crypto_exclusion,
 };
 use srx_sn::sha256::sha256_hex;
@@ -539,4 +540,69 @@ fn validates_xwing_rp2350_vault_budget_and_optical_frontier_qr_frames() {
         validate_optical_frontier_qr_frame(&too_long),
         Err(DepotPolicyError::InvalidGattContract(_))
     ));
+}
+
+#[test]
+fn validates_dtn_control_preemption_pool_and_delivery_tombstones() {
+    let max_payload = SN_PROXIMITY_HARD_BYTES - SN_PROXIMITY_LEN_PREFIX_BYTES;
+    assert!(matches!(
+        classify_dtn_priority_pool(0),
+        Err(DepotPolicyError::InvalidPayloadSize(0))
+    ));
+    assert_eq!(
+        classify_dtn_priority_pool(1),
+        Ok(SnDtnPriorityPool::Control)
+    );
+    assert_eq!(
+        classify_dtn_priority_pool(SN_DTN_CONTROL_MAX_BYTES),
+        Ok(SnDtnPriorityPool::Control)
+    );
+    assert_eq!(
+        classify_dtn_priority_pool(SN_DTN_CONTROL_MAX_BYTES + 1),
+        Ok(SnDtnPriorityPool::Bulk)
+    );
+    assert_eq!(
+        classify_dtn_priority_pool(max_payload),
+        Ok(SnDtnPriorityPool::Bulk)
+    );
+    assert!(matches!(
+        classify_dtn_priority_pool(max_payload + 1),
+        Err(DepotPolicyError::InvalidPayloadSize(_))
+    ));
+
+    let valid = SnDeliveryTombstoneContract {
+        bundle_id: [0x11u8; 32],
+        tombstone_vk: [0x22u8; 32],
+        tombstone_sig_len: 64,
+        k_disc_epoch: 1,
+    };
+    assert_eq!(validate_delivery_tombstone_contract(&valid), Ok(()));
+    assert!(
+        validate_delivery_tombstone_contract(&SnDeliveryTombstoneContract {
+            bundle_id: [0u8; 32],
+            ..valid.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        validate_delivery_tombstone_contract(&SnDeliveryTombstoneContract {
+            tombstone_vk: [0u8; 32],
+            ..valid.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        validate_delivery_tombstone_contract(&SnDeliveryTombstoneContract {
+            tombstone_sig_len: 63,
+            ..valid.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        validate_delivery_tombstone_contract(&SnDeliveryTombstoneContract {
+            k_disc_epoch: 0,
+            ..valid
+        })
+        .is_err()
+    );
 }

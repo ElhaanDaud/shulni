@@ -49,6 +49,28 @@ pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
 pub const SN_FRONTIER_QR_MAX_BASE45_CHARS: usize = 4_296;
 /// Maximum numbered optical frames permitted for one `SyncFrontier` waterline.
 pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
+/// Maximum payload bytes for high-priority DTN control preemption pool (`4 KiB`).
+pub const SN_DTN_CONTROL_MAX_BYTES: usize = 4_096;
+/// Discovery-key (`K_disc`) epoch rotation interval in seconds (`15 min`).
+pub const SN_DTN_KDISC_ROTATION_SECS: u64 = 900;
+/// Maximum allowed decompression expansion ratio for DTN payloads.
+pub const SN_DTN_MAX_COMPRESSION_RATIO: usize = 8;
+
+/// Priority pool assignment for split DTN control/bulk scheduling (`ADR-0018`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnDtnPriorityPool {
+    Control,
+    Bulk,
+}
+
+/// Wire contract for a one-time signed delivery tombstone (`ADR-0018`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnDeliveryTombstoneContract {
+    pub bundle_id: [u8; 32],
+    pub tombstone_vk: [u8; 32],
+    pub tombstone_sig_len: usize,
+    pub k_disc_epoch: u64,
+}
 
 const TIER1_CRYPTO_WALL_MARKERS: &[&str] = &[
     "@crypto_leaf",
@@ -878,4 +900,46 @@ pub fn validate_optical_frontier_qr_frame(
         ));
     }
     Ok((idx, total, decoded_len))
+}
+
+/// Classifies a DTN payload length into the `Control` (`<= 4 KiB`) or `Bulk` pool.
+pub fn classify_dtn_priority_pool(
+    payload_len: usize,
+) -> Result<SnDtnPriorityPool, DepotPolicyError> {
+    let max_payload = SN_PROXIMITY_HARD_BYTES - SN_PROXIMITY_LEN_PREFIX_BYTES;
+    if payload_len == 0 || payload_len > max_payload {
+        return Err(DepotPolicyError::InvalidPayloadSize(payload_len));
+    }
+    if payload_len <= SN_DTN_CONTROL_MAX_BYTES {
+        Ok(SnDtnPriorityPool::Control)
+    } else {
+        Ok(SnDtnPriorityPool::Bulk)
+    }
+}
+
+/// Validates a one-time signed DTN delivery tombstone contract (`ADR-0018`).
+pub fn validate_delivery_tombstone_contract(
+    contract: &SnDeliveryTombstoneContract,
+) -> Result<(), DepotPolicyError> {
+    if contract.bundle_id == [0u8; 32] {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "tombstone bundle_id must be non-zero".to_owned(),
+        ));
+    }
+    if contract.tombstone_vk == [0u8; 32] {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "tombstone_vk must be non-zero".to_owned(),
+        ));
+    }
+    if contract.tombstone_sig_len != 64 {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "tombstone signature length must be 64 bytes".to_owned(),
+        ));
+    }
+    if contract.k_disc_epoch == 0 {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "k_disc_epoch must be >= 1".to_owned(),
+        ));
+    }
+    Ok(())
 }
