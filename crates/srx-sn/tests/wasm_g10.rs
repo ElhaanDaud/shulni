@@ -1026,3 +1026,58 @@ pub fn sum_to(n: I32) -> I64 ! {} {
         ],
     )
 }
+
+#[test]
+fn g10_match_on_bare_unit_variant_takes_the_named_arm() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let src = "\
+enum Mode { Off, Low, High }
+pub fn match_literal(x: U64) -> U64 ! {} {
+    match High { Off => 10, Low => 20, High => 30 }
+}
+pub fn match_inferred_let(x: U64) -> U64 ! {} {
+    let m = Low
+    match m { Off => 10, Low => 20, High => 30 }
+}
+pub fn match_annotated_let(x: U64) -> U64 ! {} {
+    let m: Mode = Low
+    match m { Off => 10, Low => 20, High => 30 }
+}
+pub fn match_int_code(code: U64) -> U64 ! {} {
+    match code { Off => 10, Low => 20, High => 30, _ => 40 }
+}
+";
+    assert_c11_wasm_results(
+        "unit_match",
+        src,
+        &[
+            ("match_literal", "0ull", "0n", 30, true),
+            ("match_inferred_let", "0ull", "0n", 20, true),
+            ("match_annotated_let", "0ull", "0n", 20, true),
+            ("match_int_code", "1ull", "1n", 20, true),
+            ("match_int_code", "2ull", "2n", 30, true),
+            ("match_int_code", "7ull", "7n", 40, true),
+        ],
+    )
+}
+
+#[test]
+fn wasm_rejects_a_match_pattern_it_cannot_resolve() -> Result<(), String> {
+    let src = "\
+pub fn f(x: U64) -> U64 ! {} {
+    match x { Nope => 1, _ => 0 }
+}
+";
+    let ir = check_source("bad_pat.sn", src).map_err(|e| format!("{e:?}"))?;
+    let res = wasm::emit_wasm(&ir, "bad_pat");
+    assert!(
+        res.as_ref()
+            .err()
+            .is_some_and(|e| e.iter().any(|d| d.code == "WASM_UNRESOLVED_PATTERN")),
+        "expected WASM_UNRESOLVED_PATTERN, got ok={}",
+        res.is_ok()
+    );
+    Ok(())
+}

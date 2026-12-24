@@ -130,7 +130,7 @@ struct ModuleCtx<'a> {
     structs: BTreeMap<&'a str, &'a StructIr>,
     enums: BTreeMap<&'a str, &'a EnumIr>,
     tagged_enums: BTreeMap<&'a str, &'a EnumIr>,
-    unit_variant_tags: BTreeMap<&'a str, u32>,
+    unit_variant_tags: BTreeMap<&'a str, (&'a EnumIr, u32)>,
     tagged_variants: BTreeMap<&'a str, (&'a EnumIr, u32)>,
     consts: BTreeMap<&'a str, &'a crate::ir::ConstIr>,
     externs: BTreeMap<&'a str, &'a ExternIr>,
@@ -413,7 +413,9 @@ pub fn emit_wasm_with_options(
         } else {
             for (i, v) in en.variants.iter().enumerate() {
                 let tag = u32::try_from(i).unwrap_or(0);
-                unit_variant_tags.entry(v.name.as_str()).or_insert(tag);
+                unit_variant_tags
+                    .entry(v.name.as_str())
+                    .or_insert((en, tag));
             }
         }
     }
@@ -1727,8 +1729,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     c.ty.clone()
                 } else if let Some((en, _)) = self.mod_ctx.tagged_variants.get(name.as_str()) {
                     IrTy::Named(en.name.clone())
-                } else if self.mod_ctx.unit_variant_tags.contains_key(name.as_str()) {
-                    IrTy::U32
+                } else if let Some((en, _)) = self.mod_ctx.unit_variant_tags.get(name.as_str()) {
+                    IrTy::Named(en.name.clone())
                 } else {
                     IrTy::U64
                 }
@@ -2538,9 +2540,10 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_local_get(addr);
                     return en_ty;
                 }
-                if let Some(&tag) = self.mod_ctx.unit_variant_tags.get(name.as_str()) {
+                if let Some((en, tag)) = self.mod_ctx.unit_variant_tags.get(name.as_str()).copied()
+                {
                     self.emit_i32_const(tag as i32);
-                    return IrTy::U32;
+                    return IrTy::Named(en.name.clone());
                 }
                 self.emit_i64_const(0);
                 IrTy::U64
@@ -3200,9 +3203,40 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 .map(|i| i as i64),
                             _ if arm.pat == "true" => Some(1i64),
                             _ if arm.pat == "false" => Some(0i64),
+                            IrTy::U8
+                            | IrTy::U16
+                            | IrTy::U32
+                            | IrTy::U64
+                            | IrTy::I8
+                            | IrTy::I16
+                            | IrTy::I32
+                            | IrTy::I64 => arm.pat.parse::<i64>().ok().or_else(|| {
+                                self.mod_ctx
+                                    .unit_variant_tags
+                                    .get(arm.pat.as_str())
+                                    .map(|&(_, tag)| i64::from(tag))
+                                    .or_else(|| {
+                                        self.mod_ctx
+                                            .tagged_variants
+                                            .get(arm.pat.as_str())
+                                            .map(|&(_, tag)| i64::from(tag))
+                                    })
+                            }),
                             _ => arm.pat.parse::<i64>().ok(),
                         };
                         let Some(pv) = pat_val else {
+                            self.errors.push(Diagnostic {
+                                code: "WASM_UNRESOLVED_PATTERN".to_owned(),
+                                file: self.file_path.to_owned(),
+                                span: Span::single(1, 1),
+                                fn_name: self.fn_name.to_owned(),
+                                message: format!(
+                                    "Cannot resolve match pattern '{}' for scrutinee type {s_ty:?} in wasm32 backend.",
+                                    arm.pat
+                                ),
+                                fix_kind: FixKind::Mechanical,
+                                delta: String::new(),
+                            });
                             continue;
                         };
                         self.emit_local_get(tag_l);
