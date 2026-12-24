@@ -196,6 +196,7 @@ mod tests {
         assert!(FS_SRC.contains("irid"));
         assert!(FS_SRC.contains("vPos.y - 1.6"));
         assert!(FS_SRC.contains("reflect(-V,N)"));
+        assert!(FS_SRC.contains("vPos.z*.08"));
         let js = render_boot_js();
         assert!(js.contains("arcade_init"));
         assert!(js.contains("webgl2"));
@@ -239,8 +240,8 @@ mod tests {
     fn meshes_are_non_empty_and_indices_in_bounds() {
         let meshes = build_all_meshes();
         assert_eq!(meshes.len(), 8);
-        assert!(meshes[0].vertex_count() >= 168);
-        assert!(meshes[5].vertex_count() >= 72);
+        assert!(meshes[0].vertex_count() >= 240);
+        assert!(meshes[5].vertex_count() >= 120);
         for m in meshes {
             let vc = m.vertex_count() as u16;
             assert!(vc > 0);
@@ -633,6 +634,38 @@ mod tests {
             &mut Vec::new(),
         );
         assert!(ov.wave_flash < 0.8);
+        ov.perfect_hits = 2;
+        ov.streak = 0;
+        ov.focus_timer = 0.0;
+        ov.player_lane = 1;
+        ov.payloads.clear();
+        ov.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 1,
+            z: -2.2,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+            boss_hp: 0,
+        });
+        let before = ov.score;
+        ov.apply_action(Action::Deny, &mut Vec::new());
+        assert_eq!(ov.score - before, 450);
+        ov.payloads.push(Payload {
+            kind: PayloadKind::Rp2350HeapAlloc,
+            lane: 1,
+            z: -8.0,
+            speed: 3.4,
+            mutated: true,
+            active: true,
+            boss_hp: 2,
+        });
+        ov.reduced_motion = false;
+        out.clear();
+        assert!(ov.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
+        ov.reduced_motion = true;
+        out.clear();
+        assert!(ov.emit_draw_commands(&mut out, 16.0 / 9.0) > 0);
         let mut pr = EffectsGame::new_for(GameKind::Effects, 20_809, 0);
         pr.active_preset = Some(SnPreset::DenyUnboundedAlloc);
         pr.payloads.clear();
