@@ -182,11 +182,11 @@ impl<'a> Analyzer<'a> {
             if env.unreachable {
                 break;
             }
-            let _ = self.eval_expr(&env, &ct.expr);
+            let _ = self.eval_expr(&mut env, &ct.expr);
             let mut fail_env = env.clone();
             fail_env.refine_cond(&ct.expr, false, &self.consts);
             if !fail_env.unreachable {
-                let _ = self.eval_expr(&fail_env, fb);
+                let _ = self.eval_expr(&mut fail_env, fb);
                 // Per rfc-seam-contracts.md: `ensures` skips on guard failure.
                 self.record_return_val(&fail_env, fb);
             }
@@ -579,6 +579,49 @@ impl<'a> Analyzer<'a> {
         });
     }
 
+    fn restore_ty_bounds(&self, env: &mut RelEnv, path: &str, ty: &IrTy, depth: usize) {
+        if depth >= 8 {
+            return;
+        }
+        let inner = unwrap_ref_ty(ty);
+        if let Some(t_iv) = Interval::from_ir_ty(inner) {
+            env.set_ty_bound(path, t_iv);
+            env.set_var(path, t_iv, None);
+            return;
+        }
+        match inner {
+            IrTy::Handle(_) => {
+                let hk = handle_idx_key(path);
+                let hiv = Interval::new(0, i128::from(u32::MAX));
+                env.set_ty_bound(&hk, hiv);
+                env.set_var(&hk, hiv, None);
+            }
+            IrTy::Named(sname) => {
+                if let Some(st) = self.module.structs.iter().find(|s| &s.name == sname) {
+                    for f in &st.fields {
+                        let fpath = format!("{path}.{}", f.name);
+                        self.restore_ty_bounds(env, &fpath, &f.ty, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn rebind_mutated_prefix(&self, env: &mut RelEnv, prefix: &str) {
+        env.invalidate_var(prefix);
+        let dot_prefix = format!("{prefix}.");
+        let matching: Vec<(String, IrTy)> = self
+            .var_tys
+            .iter()
+            .filter(|(k, _)| *k == prefix || k.starts_with(&dot_prefix))
+            .map(|(k, t)| (k.clone(), t.clone()))
+            .collect();
+        for (k, ty) in matching {
+            self.restore_ty_bounds(env, &k, &ty, 0);
+        }
+    }
+
     fn record_div(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
         let rhs_path = expr_to_path(rhs);
         let (ri, _) = env.eval_interval(rhs, &self.consts);
@@ -587,11 +630,28 @@ impl<'a> Analyzer<'a> {
             _ => !ri.contains(0),
         };
         let status = if nz {
-            // Also check signed MIN / -1 overflow when operand could be signed.
+            // Also check signed MIN / -1 overflow across every signed integer width.
             let (li, _) = env.eval_interval(lhs, &self.consts);
-            let signed_min_risk = (li.contains(i128::from(i64::MIN)) && ri.contains(-1))
-                || (li.contains(i128::from(i32::MIN)) && ri.contains(-1));
-            if signed_min_risk && self.is_signed_expr(lhs) {
+            let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
+            let signed_min_risk = if ri.contains(-1) {
+                match lhs_ty.as_ref().map(unwrap_ref_ty) {
+                    Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
+                    Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
+                    Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
+                    Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
+                    Some(t) if Interval::from_ir_ty(t).is_some() => false,
+                    _ => {
+                        self.is_signed_expr(lhs)
+                            && (li.contains(i128::from(i8::MIN))
+                                || li.contains(i128::from(i16::MIN))
+                                || li.contains(i128::from(i32::MIN))
+                                || li.contains(i128::from(i64::MIN)))
+                    }
+                }
+            } else {
+                false
+            };
+            if signed_min_risk {
                 ObligationStatus::Unknown
             } else {
                 ObligationStatus::Proved
@@ -617,9 +677,11 @@ impl<'a> Analyzer<'a> {
         })
     }
 
-    fn record_shift(&mut self, env: &RelEnv, rhs: &Expr, line: usize, col: usize) {
+    fn record_shift(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
+        let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
+        let width = lhs_ty.as_ref().map_or(64, shift_bit_width);
         let (ri, _) = env.eval_interval(rhs, &self.consts);
-        let ok = !ri.is_empty() && ri.lo >= 0 && ri.hi < 64;
+        let ok = !ri.is_empty() && ri.lo >= 0 && ri.hi < width;
         self.obligations.push(ObligationReport {
             kind: ObligationKind::ShiftRange,
             line,
@@ -629,7 +691,7 @@ impl<'a> Analyzer<'a> {
             } else {
                 ObligationStatus::Unknown
             },
-            detail: format!("shift in [{}, {}]", ri.lo, ri.hi),
+            detail: format!("shift in [{}, {}], width={width}", ri.lo, ri.hi),
         });
     }
 
@@ -686,7 +748,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::Let {
                     name, ty, value, ..
                 } => {
-                    let (mut iv, mut form) = self.eval_expr(&env, value);
+                    let (mut iv, mut form) = self.eval_expr(&mut env, value);
                     let resolved_ty = if let Some(st) = ty {
                         Some(IrTy::from_surface(st))
                     } else {
@@ -764,7 +826,7 @@ impl<'a> Analyzer<'a> {
                     value,
                     span,
                 } => {
-                    let (rhs_iv, rhs_form) = self.eval_expr(&env, value);
+                    let (rhs_iv, rhs_form) = self.eval_expr(&mut env, value);
                     let path = if fields.is_empty() {
                         name.clone()
                     } else {
@@ -777,7 +839,8 @@ impl<'a> Analyzer<'a> {
                                 self.record_div(&env, &lhs_fake, value, span.line, span.col);
                             }
                             BinOp::Shl | BinOp::Shr => {
-                                self.record_shift(&env, value, span.line, span.col);
+                                let lhs_fake = Expr::Ident(path.clone(), *span);
+                                self.record_shift(&env, &lhs_fake, value, span.line, span.col);
                             }
                             _ => {}
                         }
@@ -819,14 +882,14 @@ impl<'a> Analyzer<'a> {
                     span,
                     ..
                 } => {
-                    let _ = self.eval_expr(&env, index);
-                    let _ = self.eval_expr(&env, value);
+                    let _ = self.eval_expr(&mut env, index);
+                    let _ = self.eval_expr(&mut env, value);
                     let len = self.resolve_path_array_len(name, fields);
                     self.record_bounds(&env, len, index, span.line, span.col);
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(rv) = value {
-                        let _ = self.eval_expr(&env, rv);
+                        let _ = self.eval_expr(&mut env, rv);
                         self.record_return_val(&env, rv);
                     }
                     self.check_ensures_at_return(&env, value.as_ref());
@@ -844,17 +907,12 @@ impl<'a> Analyzer<'a> {
                     body,
                     ..
                 } => {
-                    let (lo_iv, lo_form) = self.eval_expr(&env, start);
-                    let (hi_iv, hi_form) = self.eval_expr(&env, end);
+                    let (lo_iv, lo_form) = self.eval_expr(&mut env, start);
+                    let (hi_iv, hi_form) = self.eval_expr(&mut env, end);
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &mut mutated);
                     for m in &mutated {
-                        env.invalidate_var(m);
-                        if let Some(ty) = self.var_tys.get(m).cloned()
-                            && let Some(t_iv) = Interval::from_ir_ty(&ty)
-                        {
-                            env.set_var(m, t_iv, None);
-                        }
+                        self.rebind_mutated_prefix(&mut env, m);
                     }
                     let mut body_env = env.clone();
                     let iter_lo = lo_iv.lo;
@@ -924,7 +982,7 @@ impl<'a> Analyzer<'a> {
                             }
                         }
                     }
-                    let _ = self.eval_expr(&env, cond);
+                    let _ = self.eval_expr(&mut env, cond);
                     let mut body_env = env.clone();
                     body_env.refine_cond(cond, true, &self.consts);
                     let _ = self.eval_stmts(body, body_env, false);
@@ -938,7 +996,7 @@ impl<'a> Analyzer<'a> {
                         ..
                     } = expr
                     {
-                        let _ = self.eval_expr(&env, cond);
+                        let _ = self.eval_expr(&mut env, cond);
                         let mut then_env = env.clone();
                         then_env.refine_cond(cond, true, &self.consts);
                         self.refine_result_pred(&mut then_env, cond, true);
@@ -958,8 +1016,15 @@ impl<'a> Analyzer<'a> {
                             (false, true) => env = t_out,
                             (false, false) => env = t_out.join(&e_out),
                         }
+                    } else if let Expr::Loop { body, .. } = expr {
+                        let mut mutated = BTreeSet::new();
+                        collect_mutated(body, &mut mutated);
+                        for m in &mutated {
+                            self.rebind_mutated_prefix(&mut env, m);
+                        }
+                        let _ = self.eval_stmts(body, env.clone(), false);
                     } else {
-                        let _ = self.eval_expr(&env, expr);
+                        let _ = self.eval_expr(&mut env, expr);
                         if check_tail_return && is_last && self.func.ret_ty != IrTy::Unit {
                             self.record_return_val(&env, expr);
                             self.check_ensures_at_return(&env, Some(expr));
@@ -972,7 +1037,7 @@ impl<'a> Analyzer<'a> {
         (env, always_exits)
     }
 
-    fn eval_expr(&mut self, env: &RelEnv, expr: &Expr) -> (Interval, Option<LinearForm>) {
+    fn eval_expr(&mut self, env: &mut RelEnv, expr: &Expr) -> (Interval, Option<LinearForm>) {
         match expr {
             Expr::Index {
                 target,
@@ -996,12 +1061,22 @@ impl<'a> Analyzer<'a> {
                     BinOp::And => {
                         let mut refined = env.clone();
                         refined.refine_cond(lhs, true, &self.consts);
-                        let _ = self.eval_expr(&refined, rhs);
+                        let _ = self.eval_expr(&mut refined, rhs);
+                        let mut rhs_muts = BTreeSet::new();
+                        collect_expr_mutated(rhs, &mut rhs_muts);
+                        for m in &rhs_muts {
+                            self.rebind_mutated_prefix(env, m);
+                        }
                     }
                     BinOp::Or => {
                         let mut refined = env.clone();
                         refined.refine_cond(lhs, false, &self.consts);
-                        let _ = self.eval_expr(&refined, rhs);
+                        let _ = self.eval_expr(&mut refined, rhs);
+                        let mut rhs_muts = BTreeSet::new();
+                        collect_expr_mutated(rhs, &mut rhs_muts);
+                        for m in &rhs_muts {
+                            self.rebind_mutated_prefix(env, m);
+                        }
                     }
                     BinOp::Div | BinOp::Rem => {
                         let _ = self.eval_expr(env, rhs);
@@ -1009,7 +1084,7 @@ impl<'a> Analyzer<'a> {
                     }
                     BinOp::Shl | BinOp::Shr => {
                         let _ = self.eval_expr(env, rhs);
-                        self.record_shift(env, rhs, span.line, span.col);
+                        self.record_shift(env, lhs, rhs, span.line, span.col);
                     }
                     _ => {
                         let _ = self.eval_expr(env, rhs);
@@ -1025,13 +1100,26 @@ impl<'a> Analyzer<'a> {
                 for a in args {
                     let _ = self.eval_expr(env, a);
                 }
-                if let Some(summary) = self.lookup_summary(callee)
+                let ret = if let Some(summary) = self.lookup_summary(callee)
                     && self.callee_requires_proved(env, summary, args).is_some()
                     && let Some(ret_iv) = summary.direct_ret
                 {
-                    return (ret_iv, None);
+                    (ret_iv, None)
+                } else {
+                    (Interval::top(), None)
+                };
+                for a in args {
+                    if let Expr::Borrow {
+                        is_mut: true,
+                        target,
+                        ..
+                    } = a
+                        && let Some(path) = borrow_mut_root(target)
+                    {
+                        self.rebind_mutated_prefix(env, &path);
+                    }
                 }
-                (Interval::top(), None)
+                ret
             }
             Expr::MethodCall {
                 receiver,
@@ -1043,7 +1131,7 @@ impl<'a> Analyzer<'a> {
                 for a in args {
                     let _ = self.eval_expr(env, a);
                 }
-                if self
+                let ret = if self
                     .resolve_ty(receiver)
                     .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_)))
                 {
@@ -1054,26 +1142,62 @@ impl<'a> Analyzer<'a> {
                         let iv = env
                             .interval_of(&hk)
                             .intersect(Interval::new(0, i128::from(u32::MAX)));
-                        return (iv, Some(LinearForm::Alias(hk)));
+                        (iv, Some(LinearForm::Alias(hk)))
+                    } else if matches!(method.as_str(), "index" | "generation") {
+                        (Interval::new(0, i128::from(u32::MAX)), None)
+                    } else {
+                        (Interval::top(), None)
                     }
-                    if matches!(method.as_str(), "index" | "generation") {
-                        return (Interval::new(0, i128::from(u32::MAX)), None);
+                } else {
+                    (Interval::top(), None)
+                };
+                if let Expr::Borrow {
+                    is_mut: true,
+                    target,
+                    ..
+                } = receiver.as_ref()
+                    && let Some(path) = borrow_mut_root(target)
+                {
+                    self.rebind_mutated_prefix(env, &path);
+                }
+                for a in args {
+                    if let Expr::Borrow {
+                        is_mut: true,
+                        target,
+                        ..
+                    } = a
+                        && let Some(path) = borrow_mut_root(target)
+                    {
+                        self.rebind_mutated_prefix(env, &path);
                     }
                 }
-                (Interval::top(), None)
+                ret
             }
             Expr::Try(inner, _) => {
                 if let Expr::Call { callee, args, .. } = inner.as_ref() {
                     for a in args {
                         let _ = self.eval_expr(env, a);
                     }
-                    if let Some(summary) = self.lookup_summary(callee)
+                    let ret = if let Some(summary) = self.lookup_summary(callee)
                         && self.callee_requires_proved(env, summary, args).is_some()
                         && let Some(ok_iv) = summary.ok_ret
                     {
-                        return (ok_iv, None);
+                        (ok_iv, None)
+                    } else {
+                        (Interval::top(), None)
+                    };
+                    for a in args {
+                        if let Expr::Borrow {
+                            is_mut: true,
+                            target,
+                            ..
+                        } = a
+                            && let Some(path) = borrow_mut_root(target)
+                        {
+                            self.rebind_mutated_prefix(env, &path);
+                        }
                     }
-                    return (Interval::top(), None);
+                    return ret;
                 }
                 let _ = self.eval_expr(env, inner);
                 (Interval::top(), None)
@@ -1098,8 +1222,14 @@ impl<'a> Analyzer<'a> {
                 scrutinee, arms, ..
             } => {
                 let _ = self.eval_expr(env, scrutinee);
+                let mut mutated = BTreeSet::new();
                 for arm in arms {
-                    let _ = self.eval_expr(env, &arm.expr);
+                    let mut arm_env = env.clone();
+                    let _ = self.eval_expr(&mut arm_env, &arm.expr);
+                    collect_expr_mutated(&arm.expr, &mut mutated);
+                }
+                for m in &mutated {
+                    self.rebind_mutated_prefix(env, m);
                 }
                 (Interval::top(), None)
             }
@@ -1116,9 +1246,20 @@ impl<'a> Analyzer<'a> {
                 e_env.refine_cond(cond, false, &self.consts);
                 let _ = self.eval_stmts(then_body, t_env, false);
                 let _ = self.eval_stmts(else_body, e_env, false);
+                let mut mutated = BTreeSet::new();
+                collect_mutated(then_body, &mut mutated);
+                collect_mutated(else_body, &mut mutated);
+                for m in &mutated {
+                    self.rebind_mutated_prefix(env, m);
+                }
                 (Interval::top(), None)
             }
             Expr::Loop { body, .. } => {
+                let mut mutated = BTreeSet::new();
+                collect_mutated(body, &mut mutated);
+                for m in &mutated {
+                    self.rebind_mutated_prefix(env, m);
+                }
                 let _ = self.eval_stmts(body, env.clone(), false);
                 (Interval::top(), None)
             }
@@ -1136,6 +1277,32 @@ impl<'a> Analyzer<'a> {
             Expr::Bool(_, _) => Some(IrTy::Bool),
             Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(expr),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
+            Expr::Unary {
+                op: srx_sn::frontend::UnOp::Neg | srx_sn::frontend::UnOp::BitNot,
+                expr: inner,
+                ..
+            } => self.infer_expr_ty(inner),
+            Expr::Bin {
+                op:
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let lt = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
+                let rt = self.resolve_ty(rhs).or_else(|| self.infer_expr_ty(rhs));
+                match (
+                    lt.as_ref().map(unwrap_ref_ty),
+                    rt.as_ref().map(unwrap_ref_ty),
+                ) {
+                    (Some(a), Some(b))
+                        if a == b && matches!(a, IrTy::U8 | IrTy::U16 | IrTy::U32) =>
+                    {
+                        Some(a.clone())
+                    }
+                    _ => Some(IrTy::U64),
+                }
+            }
             Expr::Call { callee, .. } => {
                 if callee == "Handle::new" || callee.ends_with("::Handle::new") {
                     return Some(IrTy::Handle(Box::new(IrTy::U64)));
@@ -1416,27 +1583,145 @@ pub(crate) fn eval_const_i128(expr: &Expr, known: &BTreeMap<String, i128>) -> Op
     }
 }
 
+pub(crate) fn shift_bit_width(ty: &IrTy) -> i128 {
+    match unwrap_ref_ty(ty) {
+        IrTy::U8 | IrTy::I8 => 8,
+        IrTy::U16 | IrTy::I16 => 16,
+        IrTy::U32 | IrTy::I32 => 32,
+        _ => 64,
+    }
+}
+
+pub(crate) fn borrow_mut_root(target: &Expr) -> Option<String> {
+    if let Some(p) = expr_to_path(target) {
+        return Some(p);
+    }
+    let mut cur = target;
+    loop {
+        match cur {
+            Expr::Ident(n, _) => return Some(n.clone()),
+            Expr::Field { target: inner, .. }
+            | Expr::Index { target: inner, .. }
+            | Expr::Borrow { target: inner, .. } => cur = inner.as_ref(),
+            _ => return None,
+        }
+    }
+}
+
+pub(crate) fn collect_expr_mutated(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Borrow { is_mut, target, .. } => {
+            if *is_mut && let Some(p) = borrow_mut_root(target) {
+                out.insert(p);
+            }
+            collect_expr_mutated(target, out);
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_mutated(lhs, out);
+            collect_expr_mutated(rhs, out);
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => collect_expr_mutated(inner, out),
+        Expr::Index { target, index, .. } => {
+            collect_expr_mutated(target, out);
+            collect_expr_mutated(index, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_expr_mutated(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_expr_mutated(receiver, out);
+            for a in args {
+                collect_expr_mutated(a, out);
+            }
+        }
+        Expr::ArrayLit(items, _) => {
+            for it in items {
+                collect_expr_mutated(it, out);
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, fe) in fields {
+                collect_expr_mutated(fe, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_mutated(scrutinee, out);
+            for arm in arms {
+                collect_expr_mutated(&arm.expr, out);
+            }
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_expr_mutated(cond, out);
+            collect_mutated(then_body, out);
+            collect_mutated(else_body, out);
+        }
+        Expr::Loop { body, .. } => collect_mutated(body, out),
+        _ => {}
+    }
+}
+
 pub(crate) fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     for stmt in stmts {
         match stmt {
-            Stmt::Assign { name, fields, .. } | Stmt::IndexAssign { name, fields, .. } => {
+            Stmt::Let { value, .. } => collect_expr_mutated(value, out),
+            Stmt::Assign {
+                name,
+                fields,
+                value,
+                ..
+            } => {
                 if fields.is_empty() {
                     out.insert(name.clone());
                 } else {
                     out.insert(format!("{name}.{}", fields.join(".")));
                 }
+                collect_expr_mutated(value, out);
             }
-            Stmt::ForRange { body, .. } | Stmt::While { body, .. } => collect_mutated(body, out),
-            Stmt::Expr(Expr::If {
-                then_body,
-                else_body,
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                value,
                 ..
-            }) => {
-                collect_mutated(then_body, out);
-                collect_mutated(else_body, out);
+            } => {
+                if fields.is_empty() {
+                    out.insert(name.clone());
+                } else {
+                    out.insert(format!("{name}.{}", fields.join(".")));
+                }
+                collect_expr_mutated(index, out);
+                collect_expr_mutated(value, out);
             }
-            Stmt::Expr(Expr::Loop { body, .. }) => collect_mutated(body, out),
-            _ => {}
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    collect_expr_mutated(v, out);
+                }
+            }
+            Stmt::ForRange {
+                start, end, body, ..
+            } => {
+                collect_expr_mutated(start, out);
+                collect_expr_mutated(end, out);
+                collect_mutated(body, out);
+            }
+            Stmt::While { cond, body, .. } => {
+                collect_expr_mutated(cond, out);
+                collect_mutated(body, out);
+            }
+            Stmt::Expr(expr) => collect_expr_mutated(expr, out),
+            Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
 }
@@ -1623,13 +1908,21 @@ fn build_summaries_pass(
     out
 }
 
-fn build_summaries(module: &ModuleIr) -> BTreeMap<String, FnSummary> {
+/// Precomputed module-level function summaries reused across all functions in a module.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ModuleSummaries(BTreeMap<String, FnSummary>);
+
+pub(crate) fn build_module_summaries(module: &ModuleIr) -> ModuleSummaries {
     let pass1 = build_summaries_pass(module, &BTreeMap::new());
-    build_summaries_pass(module, &pass1)
+    ModuleSummaries(build_summaries_pass(module, &pass1))
 }
 
-/// Analyzes one lowered function under `Verify Lane V1`.
-pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
+/// Analyzes one lowered function under `Verify Lane V1` using precomputed module summaries.
+pub(crate) fn analyze_function_with_summaries(
+    module: &ModuleIr,
+    func: &FnIr,
+    summaries: &ModuleSummaries,
+) -> FnAnalysis {
     if is_opaque_secret_fn(func) {
         return FnAnalysis {
             verdict: VerifyVerdict::Unsupported,
@@ -1641,8 +1934,7 @@ pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
         };
     }
 
-    let summaries = build_summaries(module);
-    let mut analyzer = Analyzer::new(module, func, &summaries);
+    let mut analyzer = Analyzer::new(module, func, &summaries.0);
     let init_env = analyzer.init_env();
     let body_env = analyzer.eval_requires_else_guards(init_env);
     let _ = analyzer.eval_stmts(&func.body, body_env, true);
@@ -1712,4 +2004,10 @@ pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
         cex,
         obligations: analyzer.obligations,
     }
+}
+
+/// Analyzes one lowered function under `Verify Lane V1`.
+pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
+    let summaries = build_module_summaries(module);
+    analyze_function_with_summaries(module, func, &summaries)
 }

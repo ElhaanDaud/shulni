@@ -95,13 +95,40 @@ enum Flow {
 }
 
 struct Interp<'a> {
+    module: &'a ModuleIr,
     consts: &'a BTreeMap<String, i128>,
+    var_tys: BTreeMap<String, IrTy>,
     env: BTreeMap<String, Val>,
     steps: usize,
     cells: usize,
 }
 
 impl<'a> Interp<'a> {
+    fn new(
+        module: &'a ModuleIr,
+        func: &FnIr,
+        consts: &'a BTreeMap<String, i128>,
+        env: BTreeMap<String, Val>,
+    ) -> Self {
+        let mut var_tys = BTreeMap::new();
+        for (pname, pty, _) in &func.params {
+            var_tys.insert(pname.clone(), pty.clone());
+        }
+        Self {
+            module,
+            consts,
+            var_tys,
+            env,
+            steps: 0,
+            cells: 0,
+        }
+    }
+
+    fn resolve_lhs_shift_width(&self, expr: &Expr) -> i128 {
+        resolve_expr_ty(&self.var_tys, self.module, expr)
+            .as_ref()
+            .map_or(64, crate::analyzer::shift_bit_width)
+    }
     fn tick(&mut self) -> bool {
         self.steps += 1;
         self.steps <= STEP_BUDGET
@@ -230,6 +257,14 @@ impl<'a> Interp<'a> {
                                 "div_by_zero".to_owned(),
                             ));
                         }
+                        if li == i128::from(i64::MIN) && ri == -1 {
+                            return Err(Flow::Fault(
+                                "OBL_DIV",
+                                span.line,
+                                span.col,
+                                "div_overflow".to_owned(),
+                            ));
+                        }
                         Ok(Val::Int(li.checked_div(ri).ok_or(Flow::Abort)?))
                     }
                     BinOp::Rem => {
@@ -241,13 +276,22 @@ impl<'a> Interp<'a> {
                                 "rem_by_zero".to_owned(),
                             ));
                         }
+                        if li == i128::from(i64::MIN) && ri == -1 {
+                            return Err(Flow::Fault(
+                                "OBL_DIV",
+                                span.line,
+                                span.col,
+                                "rem_overflow".to_owned(),
+                            ));
+                        }
                         Ok(Val::Int(li.checked_rem(ri).ok_or(Flow::Abort)?))
                     }
                     BinOp::BitAnd => Ok(Val::Int(li & ri)),
                     BinOp::BitOr => Ok(Val::Int(li | ri)),
                     BinOp::BitXor => Ok(Val::Int(li ^ ri)),
                     BinOp::Shl => {
-                        if !(0..64).contains(&ri) {
+                        let width = self.resolve_lhs_shift_width(lhs);
+                        if ri < 0 || ri >= width {
                             return Err(Flow::Fault(
                                 "OBL_SHIFT",
                                 span.line,
@@ -259,7 +303,8 @@ impl<'a> Interp<'a> {
                         Ok(Val::Int(li.wrapping_shl(sh)))
                     }
                     BinOp::Shr => {
-                        if !(0..64).contains(&ri) {
+                        let width = self.resolve_lhs_shift_width(lhs);
+                        if ri < 0 || ri >= width {
                             return Err(Flow::Fault(
                                 "OBL_SHIFT",
                                 span.line,
@@ -310,8 +355,13 @@ impl<'a> Interp<'a> {
             return Err(Flow::Abort);
         }
         match stmt {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let {
+                name, ty, value, ..
+            } => {
                 let v = self.eval_expr(value)?;
+                if let Some(st) = ty {
+                    self.var_tys.insert(name.clone(), IrTy::from_surface(st));
+                }
                 self.env.insert(name.clone(), v);
                 Ok(None)
             }
@@ -326,8 +376,11 @@ impl<'a> Interp<'a> {
                 let next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
+                        let width = resolve_path_ty(&self.var_tys, self.module, name, fields)
+                            .as_ref()
+                            .map_or(64, crate::analyzer::shift_bit_width);
                         let cur = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
-                        apply_assign_bin(bop, cur, &rhs, span.line, span.col)?
+                        apply_assign_bin(bop, cur, &rhs, width, span.line, span.col)?
                     }
                 };
                 set_nested(&mut self.env, name, fields, next).ok_or(Flow::Abort)?;
@@ -343,6 +396,12 @@ impl<'a> Interp<'a> {
             } => {
                 let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
                 let rhs = self.eval_expr(value)?;
+                let width = resolve_path_ty(&self.var_tys, self.module, name, fields)
+                    .and_then(|t| match crate::analyzer::unwrap_ref_ty(&t) {
+                        IrTy::Array(elem, _) => Some(crate::analyzer::shift_bit_width(elem)),
+                        _ => None,
+                    })
+                    .unwrap_or(64);
                 let cur_arr = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
                 let Val::Arr(items) = cur_arr else {
                     return Err(Flow::Abort);
@@ -358,7 +417,9 @@ impl<'a> Interp<'a> {
                 let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
                 let next = match op.to_bin_op() {
                     None => rhs,
-                    Some(bop) => apply_assign_bin(bop, &items[ui], &rhs, span.line, span.col)?,
+                    Some(bop) => {
+                        apply_assign_bin(bop, &items[ui], &rhs, width, span.line, span.col)?
+                    }
                 };
                 items[ui] = next;
                 Ok(None)
@@ -418,7 +479,56 @@ impl<'a> Interp<'a> {
     }
 }
 
-fn apply_assign_bin(op: BinOp, lhs: &Val, rhs: &Val, line: usize, col: usize) -> Result<Val, Flow> {
+fn resolve_path_ty(
+    var_tys: &BTreeMap<String, IrTy>,
+    module: &ModuleIr,
+    root: &str,
+    fields: &[String],
+) -> Option<IrTy> {
+    let mut cur = var_tys.get(root)?.clone();
+    for f in fields {
+        cur = crate::analyzer::unwrap_ref_ty(&cur).clone();
+        let IrTy::Named(sname) = cur else {
+            return None;
+        };
+        let st = module.structs.iter().find(|s| s.name == sname)?;
+        let sf = st.fields.iter().find(|sf| sf.name == *f)?;
+        cur = sf.ty.clone();
+    }
+    Some(cur)
+}
+
+fn resolve_expr_ty(
+    var_tys: &BTreeMap<String, IrTy>,
+    module: &ModuleIr,
+    expr: &Expr,
+) -> Option<IrTy> {
+    match expr {
+        Expr::Ident(n, _) => var_tys.get(n).cloned(),
+        Expr::Field { .. } => {
+            let path = crate::domain::expr_to_path(expr)?;
+            let mut parts = path.split('.');
+            let root = parts.next()?;
+            let fields: Vec<String> = parts.map(str::to_owned).collect();
+            resolve_path_ty(var_tys, module, root, &fields)
+        }
+        Expr::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr: inner,
+            ..
+        } => resolve_expr_ty(var_tys, module, inner),
+        _ => None,
+    }
+}
+
+fn apply_assign_bin(
+    op: BinOp,
+    lhs: &Val,
+    rhs: &Val,
+    width: i128,
+    line: usize,
+    col: usize,
+) -> Result<Val, Flow> {
     let li = lhs.as_i128().ok_or(Flow::Abort)?;
     let ri = rhs.as_i128().ok_or(Flow::Abort)?;
     match op {
@@ -429,11 +539,17 @@ fn apply_assign_bin(op: BinOp, lhs: &Val, rhs: &Val, line: usize, col: usize) ->
             if ri == 0 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "div_by_zero".to_owned()));
             }
+            if li == i128::from(i64::MIN) && ri == -1 {
+                return Err(Flow::Fault("OBL_DIV", line, col, "div_overflow".to_owned()));
+            }
             Ok(Val::Int(li.checked_div(ri).ok_or(Flow::Abort)?))
         }
         BinOp::Rem => {
             if ri == 0 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "rem_by_zero".to_owned()));
+            }
+            if li == i128::from(i64::MIN) && ri == -1 {
+                return Err(Flow::Fault("OBL_DIV", line, col, "rem_overflow".to_owned()));
             }
             Ok(Val::Int(li.checked_rem(ri).ok_or(Flow::Abort)?))
         }
@@ -441,14 +557,14 @@ fn apply_assign_bin(op: BinOp, lhs: &Val, rhs: &Val, line: usize, col: usize) ->
         BinOp::BitOr => Ok(Val::Int(li | ri)),
         BinOp::BitXor => Ok(Val::Int(li ^ ri)),
         BinOp::Shl => {
-            if !(0..64).contains(&ri) {
+            if ri < 0 || ri >= width {
                 return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
             Ok(Val::Int(li.wrapping_shl(sh)))
         }
         BinOp::Shr => {
-            if !(0..64).contains(&ri) {
+            if ri < 0 || ri >= width {
                 return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
@@ -646,16 +762,12 @@ fn inputs_fit_budget(module: &ModuleIr, func: &FnIr) -> bool {
 }
 
 fn check_requires(
+    module: &ModuleIr,
     func: &FnIr,
     consts: &BTreeMap<String, i128>,
     env: &BTreeMap<String, Val>,
 ) -> bool {
-    let mut interp = Interp {
-        consts,
-        env: env.clone(),
-        steps: 0,
-        cells: 0,
-    };
+    let mut interp = Interp::new(module, func, consts, env.clone());
     for ct in &func.contracts {
         // Only plain `requires` (without `else <err>`) filter inputs.
         if ct.kind == ContractKind::Requires && ct.fallback.is_none() {
@@ -669,17 +781,13 @@ fn check_requires(
 }
 
 fn check_ensures(
+    module: &ModuleIr,
     func: &FnIr,
     consts: &BTreeMap<String, i128>,
     env: &BTreeMap<String, Val>,
     ret_val: Option<&Val>,
 ) -> Option<FalsificationHit> {
-    let mut interp = Interp {
-        consts,
-        env: env.clone(),
-        steps: 0,
-        cells: 0,
-    };
+    let mut interp = Interp::new(module, func, consts, env.clone());
     if let Some(rv) = ret_val {
         interp.env.insert("result".to_owned(), rv.clone());
     }
@@ -715,19 +823,15 @@ fn format_inputs(func: &FnIr, env: &BTreeMap<String, Val>) -> String {
 }
 
 fn run_one_input(
+    module: &ModuleIr,
     func: &FnIr,
     consts: &BTreeMap<String, i128>,
     input_env: &BTreeMap<String, Val>,
 ) -> Option<FalsificationHit> {
-    if !check_requires(func, consts, input_env) {
+    if !check_requires(module, func, consts, input_env) {
         return None;
     }
-    let mut interp = Interp {
-        consts,
-        env: input_env.clone(),
-        steps: 0,
-        cells: 0,
-    };
+    let mut interp = Interp::new(module, func, consts, input_env.clone());
     let inputs_str = format_inputs(func, input_env);
     // Execute executable `requires ... else <err>` guards before the body.
     for ct in &func.contracts {
@@ -796,7 +900,7 @@ fn run_one_input(
         }
         Err(_) => return None,
     };
-    if let Some(mut hit) = check_ensures(func, consts, input_env, ret.as_ref()) {
+    if let Some(mut hit) = check_ensures(module, func, consts, input_env, ret.as_ref()) {
         let mut cex = format!("{} at {inputs_str}", hit.cex);
         cex = scrub_secret_text(&cex);
         if cex.len() > MAX_CEX_LEN {
@@ -806,6 +910,68 @@ fn run_one_input(
         return Some(hit);
     }
     None
+}
+
+fn stmts_contain_shift(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. } => expr_contains_shift(value),
+        Stmt::Assign { op, value, .. } => {
+            matches!(op.to_bin_op(), Some(BinOp::Shl | BinOp::Shr)) || expr_contains_shift(value)
+        }
+        Stmt::IndexAssign {
+            index, op, value, ..
+        } => {
+            matches!(op.to_bin_op(), Some(BinOp::Shl | BinOp::Shr))
+                || expr_contains_shift(index)
+                || expr_contains_shift(value)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_shift),
+        Stmt::ForRange {
+            start, end, body, ..
+        } => expr_contains_shift(start) || expr_contains_shift(end) || stmts_contain_shift(body),
+        Stmt::While { cond, body, .. } => expr_contains_shift(cond) || stmts_contain_shift(body),
+        Stmt::Expr(e) => expr_contains_shift(e),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
+    })
+}
+
+fn expr_contains_shift(expr: &Expr) -> bool {
+    match expr {
+        Expr::Bin { op, lhs, rhs, .. } => {
+            matches!(op, BinOp::Shl | BinOp::Shr)
+                || expr_contains_shift(lhs)
+                || expr_contains_shift(rhs)
+        }
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => expr_contains_shift(inner),
+        Expr::Index { target, index, .. } => {
+            expr_contains_shift(target) || expr_contains_shift(index)
+        }
+        Expr::Call { args, .. } => args.iter().any(expr_contains_shift),
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_contains_shift(receiver) || args.iter().any(expr_contains_shift)
+        }
+        Expr::ArrayLit(items, _) => items.iter().any(expr_contains_shift),
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_shift(e)),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_contains_shift(scrutinee) || arms.iter().any(|a| expr_contains_shift(&a.expr)),
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_contains_shift(cond)
+                || stmts_contain_shift(then_body)
+                || stmts_contain_shift(else_body)
+        }
+        Expr::Loop { body, .. } => stmts_contain_shift(body),
+        _ => false,
+    }
 }
 
 /// Attempts bounded concrete falsification on a pure function.
@@ -818,7 +984,7 @@ pub fn try_falsify(
         return None;
     }
     if func.params.is_empty() {
-        return run_one_input(func, consts, &BTreeMap::new());
+        return run_one_input(module, func, consts, &BTreeMap::new());
     }
 
     let mut extra_lens = Vec::new();
@@ -839,6 +1005,13 @@ pub fn try_falsify(
         collect_expr_ints(&ct.expr, &mut extra_ints);
         if let Some(fb) = &ct.fallback {
             collect_expr_ints(fb, &mut extra_ints);
+        }
+    }
+    if stmts_contain_shift(&func.body) {
+        for cand in [8_i128, 16, 31, 32, 63, 64] {
+            if !extra_ints.contains(&cand) {
+                extra_ints.push(cand);
+            }
         }
     }
 
@@ -871,7 +1044,7 @@ pub fn try_falsify(
             envs = next;
         }
         for e in &envs {
-            if let Some(hit) = run_one_input(func, consts, e) {
+            if let Some(hit) = run_one_input(module, func, consts, e) {
                 return Some(hit);
             }
         }
@@ -904,7 +1077,7 @@ pub fn try_falsify(
                     break;
                 }
             }
-            if ok && let Some(hit) = run_one_input(func, consts, &env) {
+            if ok && let Some(hit) = run_one_input(module, func, consts, &env) {
                 return Some(hit);
             }
         }
@@ -918,7 +1091,7 @@ pub fn try_falsify(
             let v = gen_val(module, pty, &mut rng)?;
             env.insert(pname.clone(), v);
         }
-        if let Some(hit) = run_one_input(func, consts, &env) {
+        if let Some(hit) = run_one_input(module, func, consts, &env) {
             return Some(hit);
         }
     }
@@ -1041,5 +1214,5 @@ pub fn replay_smt_model(
         let val = build_val_from_model(module, pty, pname, assignments, 0)?;
         env.insert(pname.clone(), val);
     }
-    run_one_input(func, consts, &env)
+    run_one_input(module, func, consts, &env)
 }

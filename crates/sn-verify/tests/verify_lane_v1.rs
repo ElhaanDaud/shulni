@@ -1102,3 +1102,99 @@ pub fn narrow_in_range(x: U64) -> U64 ! {} requires x >= 10 && x <= 200 ensures 
     }
     Ok(())
 }
+
+#[test]
+fn v1_refutes_narrow_u32_shift_above_31() -> Result<(), String> {
+    let src = "\
+pub fn bad_u32_shift(x: U32, s: U32) -> U32 ! {} requires s < 40 {
+    x << s
+}
+";
+    let report = verify_source("narrow_shift.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let rep = report
+        .find_fn("bad_u32_shift")
+        .ok_or("missing bad_u32_shift")?;
+    assert_eq!(rep.verdict, VerifyVerdict::Refuted, "got {rep:#?}");
+    assert!(
+        rep.cex.contains("OBL_SHIFT"),
+        "expected OBL_SHIFT cex, got {}",
+        rep.cex
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_havocs_mut_borrow_arg_on_call() -> Result<(), String> {
+    let src = "\
+pub struct Cell {
+    v: U32,
+}
+
+fn zero_out(p: &mut Cell) -> U32 ! {} {
+    p.v = 0
+    0
+}
+
+pub fn div_after_mut_call(s: &mut Cell) -> U32 ! {} requires s.v > 0 {
+    let _z = zero_out(&mut s)
+    10 / s.v
+}
+";
+    let report = verify_source("mut_borrow.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let rep = report
+        .find_fn("div_after_mut_call")
+        .ok_or("missing div_after_mut_call")?;
+    assert_ne!(
+        rep.verdict,
+        VerifyVerdict::Proved,
+        "unsound proof across &mut borrow call: {rep:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_does_not_prove_i8_min_div_neg_one() -> Result<(), String> {
+    let src = "\
+pub fn div_i8_unchecked_min(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a / b
+}
+";
+    let report = verify_source("i8_div.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let rep = report
+        .find_fn("div_i8_unchecked_min")
+        .ok_or("missing div_i8_unchecked_min")?;
+    assert_ne!(
+        rep.verdict,
+        VerifyVerdict::Proved,
+        "must not prove I8 MIN / -1 safe: {rep:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_havocs_loop_mutated_var_after_loop() -> Result<(), String> {
+    let src = "\
+pub fn div_after_loop_mutation() -> U32 ! {} {
+    let x: U32 = 1
+    loop {
+        x = 0
+        break
+    }
+    10 / x
+}
+";
+    let report = verify_source("loop_havoc.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    let rep = report
+        .find_fn("div_after_loop_mutation")
+        .ok_or("missing div_after_loop_mutation")?;
+    assert_ne!(
+        rep.verdict,
+        VerifyVerdict::Proved,
+        "must not prove division after loop mutates divisor to 0: {rep:#?}"
+    );
+    Ok(())
+}

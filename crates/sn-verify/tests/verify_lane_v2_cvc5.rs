@@ -427,3 +427,36 @@ fn v2_cli_jsonl_emits_lane_and_solver_rlimit() -> Result<(), String> {
     let _ = Path::new(&sample);
     Ok(())
 }
+
+#[test]
+fn v2_does_not_prove_when_one_return_path_is_skipped() -> Result<(), String> {
+    let mock = mock_bin_for("mock_cvc5_unsat")?;
+    let src = "\
+fn helper(x: U32) -> U32 ! {} {
+    x + 100
+}
+
+pub fn partial_ensures(flag: Bool, x: U32) -> U32 ! {} ensures result <= 10 {
+    if flag {
+        return 1
+    } else {
+        return helper(x)
+    }
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(mock),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("partial_path.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let fn_rep = rep
+        .find_fn("partial_ensures")
+        .ok_or("missing partial_ensures")?;
+    assert_eq!(
+        fn_rep.verdict,
+        VerifyVerdict::Unknown,
+        "must not prove ensures when one return path was skipped by SMT emitter: {fn_rep:#?}"
+    );
+    Ok(())
+}

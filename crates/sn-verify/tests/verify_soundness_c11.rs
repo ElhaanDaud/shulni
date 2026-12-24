@@ -1,5 +1,5 @@
 //! Differential soundness harness comparing `Verify Lane V1` (`Proved`) against
-//! `Backend Tier 1` strict ISO C11 + UBSan execution across 120 generated programs.
+//! `Backend Tier 1` strict ISO C11 + UBSan execution across 160 generated programs.
 
 use sn_verify::{VerifyConfig, VerifyVerdict, emit_source_smt2, verify_source};
 use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
@@ -66,21 +66,29 @@ fn cc_supports_ubsan(cc: &str, tmp: &Path) -> bool {
 enum CaseKind {
     DivU64Guarded,
     RemU64Guarded,
+    ShiftU8Guarded,
+    ShiftU16Guarded,
     ShiftU32Guarded,
     ShiftU64Guarded,
+    DivI32Guarded,
+    DivI64Guarded,
     ArrIdxU32Guarded,
     WhileSumGuarded,
     ForSumGuarded,
     EnsuresAddGuarded,
     BuggyDiv,
     BuggyIdx,
+    BuggyShiftU32,
+    BuggyShiftU16,
+    BuggyMutBorrowDiv,
+    BuggyLoopDiv,
 }
 
 fn generate_case(idx: usize) -> (String, String, CaseKind) {
     let fn_name = format!("case_{idx}");
     let k = (idx % 12) + 1;
     let arr_len = (idx % 8) + 4;
-    let src = match idx % 10 {
+    let src = match idx % 16 {
         0 => (
             format!(
                 "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    (a / b) + {k}\n}}\n"
@@ -95,35 +103,59 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
         ),
         2 => (
             format!(
+                "pub fn {fn_name}(x: U8, s: U32) -> U64 ! {{}} requires s < 8 {{\n    x << s\n}}\n"
+            ),
+            CaseKind::ShiftU8Guarded,
+        ),
+        3 => (
+            format!(
+                "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 16 {{\n    x >> s\n}}\n"
+            ),
+            CaseKind::ShiftU16Guarded,
+        ),
+        4 => (
+            format!(
                 "pub fn {fn_name}(x: U32, s: U32) -> U32 ! {{}} requires s < 32 {{\n    x << s\n}}\n"
             ),
             CaseKind::ShiftU32Guarded,
         ),
-        3 => (
+        5 => (
             format!(
                 "pub fn {fn_name}(x: U64, s: U64) -> U64 ! {{}} requires s < 64 {{\n    x >> s\n}}\n"
             ),
             CaseKind::ShiftU64Guarded,
         ),
-        4 => (
+        6 => (
+            format!(
+                "pub fn {fn_name}(a: I32, b: I32) -> I32 ! {{}} requires b != 0 && a > -1000 {{\n    a / b\n}}\n"
+            ),
+            CaseKind::DivI32Guarded,
+        ),
+        7 => (
+            format!(
+                "pub fn {fn_name}(a: I64, b: I64) -> I64 ! {{}} requires b != 0 && a > -1000 {{\n    a / b\n}}\n"
+            ),
+            CaseKind::DivI64Guarded,
+        ),
+        8 => (
             format!(
                 "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i < {arr_len} {{\n    let a: [U64; {arr_len}] = [1; {arr_len}]\n    a[i]\n}}\n"
             ),
             CaseKind::ArrIdxU32Guarded,
         ),
-        5 => (
+        9 => (
             format!(
                 "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [2; {arr_len}]\n    let i: U32 = 0\n    let acc: U64 = 0\n    while i < lim {{\n        acc = acc + a[i]\n        i += 1\n    }}\n    acc\n}}\n"
             ),
             CaseKind::WhileSumGuarded,
         ),
-        6 => (
+        10 => (
             format!(
                 "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [3; {arr_len}]\n    let acc: U64 = 0\n    for i in 0..lim {{\n        acc = acc + a[i]\n    }}\n    acc\n}}\n"
             ),
             CaseKind::ForSumGuarded,
         ),
-        7 => {
+        11 => {
             let cap = 100 + (idx as u64) * 3;
             let twice = cap * 2;
             (
@@ -133,38 +165,75 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        8 => (
+        12 => (
             format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
             CaseKind::BuggyDiv,
         ),
-        _ => (
+        13 => (
             format!(
-                "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
+                "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
             ),
-            CaseKind::BuggyIdx,
+            CaseKind::BuggyShiftU32,
         ),
+        14 => (
+            format!(
+                "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
+            ),
+            CaseKind::BuggyShiftU16,
+        ),
+        _ => match (idx / 16) % 3 {
+            0 => (
+                format!(
+                    "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
+                ),
+                CaseKind::BuggyIdx,
+            ),
+            1 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(&mut b)\n    100 / b.val\n}}\n"
+                ),
+                CaseKind::BuggyMutBorrowDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}() -> U32 ! {{}} {{\n    let d: U32 = 1\n    loop {{\n        d = 0\n        break\n    }}\n    100 / d\n}}\n"
+                ),
+                CaseKind::BuggyLoopDiv,
+            ),
+        },
     };
     (fn_name, src.0, src.1)
 }
 
 #[test]
-fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String> {
-    let mut combined_sn = String::new();
-    let mut cases = Vec::with_capacity(120);
-    for idx in 0..120 {
+fn differential_soundness_160_programs_against_c11_ubsan() -> Result<(), String> {
+    let prelude = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+";
+    let mut combined_sn = String::from(prelude);
+    combined_sn.push('\n');
+    let mut cases = Vec::with_capacity(160);
+    for idx in 0..160 {
         let (name, src, kind) = generate_case(idx);
         combined_sn.push_str(&src);
         combined_sn.push('\n');
         cases.push((idx, name, src, kind));
     }
 
-    // Verify `V1` and `emit_source_smt2` over all 120 generated functions.
-    let v1_report = verify_source("soundness120.sn", &combined_sn, &VerifyConfig::default())
+    // Verify `V1` and `emit_source_smt2` over all 160 generated functions + 1 helper.
+    let v1_report = verify_source("soundness160.sn", &combined_sn, &VerifyConfig::default())
         .map_err(|d| format!("check failed: {d:?}"))?;
-    assert_eq!(v1_report.functions.len(), 120);
+    assert_eq!(v1_report.functions.len(), 161);
 
     let smt_report = emit_source_smt2(
-        "soundness120.sn",
+        "soundness160.sn",
         &combined_sn,
         TargetProfile::default(),
         false,
@@ -181,7 +250,12 @@ fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String>
             .find_fn(name)
             .ok_or_else(|| format!("missing {name} in report"))?;
         match kind {
-            CaseKind::BuggyDiv | CaseKind::BuggyIdx => {
+            CaseKind::BuggyDiv
+            | CaseKind::BuggyIdx
+            | CaseKind::BuggyShiftU32
+            | CaseKind::BuggyShiftU16
+            | CaseKind::BuggyMutBorrowDiv
+            | CaseKind::BuggyLoopDiv => {
                 assert_ne!(
                     rep.verdict,
                     VerifyVerdict::Proved,
@@ -199,15 +273,23 @@ fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String>
         }
     }
     assert!(
-        proved_cases.len() >= 96,
-        "expected >= 96 proved cases, got {}",
+        proved_cases.len() >= 120,
+        "expected >= 120 proved cases, got {}",
         proved_cases.len()
     );
 
     // Emit ONE batched strict ISO C11 module containing all proved functions + trap shim.
     let mut proved_sn = String::new();
     for (idx, _name, src, kind) in &cases {
-        if !matches!(kind, CaseKind::BuggyDiv | CaseKind::BuggyIdx) {
+        if !matches!(
+            kind,
+            CaseKind::BuggyDiv
+                | CaseKind::BuggyIdx
+                | CaseKind::BuggyShiftU32
+                | CaseKind::BuggyShiftU16
+                | CaseKind::BuggyMutBorrowDiv
+                | CaseKind::BuggyLoopDiv
+        ) {
             proved_sn.push_str(src);
             proved_sn.push('\n');
         }
@@ -249,6 +331,16 @@ fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String>
                     "    sink ^= sn_{name}(0u, 1u);\n    sink ^= sn_{name}(UINT64_MAX, 1u);\n    sink ^= sn_{name}(UINT64_MAX, UINT64_MAX);\n    sink ^= sn_{name}(123456u, 7u);\n"
                 ));
             }
+            CaseKind::ShiftU8Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= sn_{name}(255u, 0u);\n    sink ^= sn_{name}(1u, 7u);\n"
+                ));
+            }
+            CaseKind::ShiftU16Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= sn_{name}(65535u, 0u);\n    sink ^= sn_{name}(65535u, 15u);\n"
+                ));
+            }
             CaseKind::ShiftU32Guarded => {
                 drv.push_str(&format!(
                     "    sink ^= (uint64_t)sn_{name}(UINT32_MAX, 0u);\n    sink ^= (uint64_t)sn_{name}(1u, 31u);\n    sink ^= (uint64_t)sn_{name}(42u, 17u);\n"
@@ -257,6 +349,16 @@ fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String>
             CaseKind::ShiftU64Guarded => {
                 drv.push_str(&format!(
                     "    sink ^= sn_{name}(UINT64_MAX, 0u);\n    sink ^= sn_{name}(UINT64_MAX, 63u);\n    sink ^= sn_{name}(42u, 17u);\n"
+                ));
+            }
+            CaseKind::DivI32Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= (uint64_t)sn_{name}(-999, -1);\n    sink ^= (uint64_t)sn_{name}(12345, 7);\n"
+                ));
+            }
+            CaseKind::DivI64Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= (uint64_t)sn_{name}(-999, -1);\n    sink ^= (uint64_t)sn_{name}(12345, 7);\n"
                 ));
             }
             CaseKind::ArrIdxU32Guarded => {
@@ -275,7 +377,12 @@ fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String>
                     "    sink ^= (uint64_t)sn_{name}(0u, 0u);\n    sink ^= (uint64_t)sn_{name}({cap}u, {cap}u);\n"
                 ));
             }
-            CaseKind::BuggyDiv | CaseKind::BuggyIdx => {}
+            CaseKind::BuggyDiv
+            | CaseKind::BuggyIdx
+            | CaseKind::BuggyShiftU32
+            | CaseKind::BuggyShiftU16
+            | CaseKind::BuggyMutBorrowDiv
+            | CaseKind::BuggyLoopDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

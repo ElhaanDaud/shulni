@@ -4,7 +4,8 @@
 //! No solver binary is required and `@crypto_leaf` / `Secret<T>` functions are skipped (`SN-INV-01`).
 
 use crate::analyzer::{
-    ObligationKind, ObligationStatus, analyze_function, collect_mutated, eval_const_i128,
+    ObligationKind, ObligationStatus, analyze_function_with_summaries, borrow_mut_root,
+    build_module_summaries, collect_expr_mutated, collect_mutated, eval_const_i128,
     is_opaque_secret_fn, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
@@ -190,6 +191,7 @@ struct SmtEmitter<'a> {
     target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
     obligations: Vec<Smt2Obligation>,
     skipped_unsupported: usize,
+    skipped_coords: BTreeSet<(&'static str, usize, usize)>,
     used_filenames: BTreeMap<String, usize>,
 }
 
@@ -212,8 +214,14 @@ impl<'a> SmtEmitter<'a> {
             target_unknown,
             obligations: Vec::new(),
             skipped_unsupported: 0,
+            skipped_coords: BTreeSet::new(),
             used_filenames: BTreeMap::new(),
         }
+    }
+
+    fn record_skipped(&mut self, kind: ObligationKind, line: usize, col: usize) {
+        self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+        self.skipped_coords.insert((kind.as_str(), line, col));
     }
 
     fn should_emit(&self, kind: ObligationKind, line: usize, col: usize) -> bool {
@@ -613,15 +621,15 @@ impl<'a> SmtEmitter<'a> {
             return;
         }
         let Some(n) = len else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::Bounds, line, col);
             return;
         };
         let Some(idx_t) = self.encode_expr(ctx, idx_expr) else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::Bounds, line, col);
             return;
         };
         let SmtSort::Bv { bits, signed } = idx_t.sort else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::Bounds, line, col);
             return;
         };
         let len_u128 = u128::try_from(n).unwrap_or(u128::MAX);
@@ -651,15 +659,15 @@ impl<'a> SmtEmitter<'a> {
             return;
         }
         let (Some(lt), Some(rt)) = (self.encode_expr(ctx, lhs), self.encode_expr(ctx, rhs)) else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
         let Some((le, re, common_sort)) = unify_bv_pair(&lt, &rt) else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
         let SmtSort::Bv { bits, signed } = common_sort else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
         let zero = bv_lit_i128(0, bits);
@@ -678,7 +686,7 @@ impl<'a> SmtEmitter<'a> {
             return;
         }
         let Some(rt) = self.encode_expr(ctx, rhs) else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::ShiftRange, line, col);
             return;
         };
         let SmtSort::Bv {
@@ -686,7 +694,7 @@ impl<'a> SmtEmitter<'a> {
             signed: rhs_signed,
         } = rt.sort
         else {
-            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            self.record_skipped(ObligationKind::ShiftRange, line, col);
             return;
         };
         let lhs_bits = self
@@ -744,7 +752,7 @@ impl<'a> SmtEmitter<'a> {
                     );
                 }
                 _ => {
-                    self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+                    self.record_skipped(ObligationKind::Ensures, ct.span.line, ct.span.col);
                 }
             }
         }
@@ -778,6 +786,11 @@ impl<'a> SmtEmitter<'a> {
                             refined.asserts.push(lt.expr);
                         }
                         self.walk_expr(&mut refined, rhs);
+                        let mut rhs_muts = BTreeSet::new();
+                        collect_expr_mutated(rhs, &mut rhs_muts);
+                        for m in &rhs_muts {
+                            ctx.havoc_prefix(m);
+                        }
                     }
                     BinOp::Or => {
                         let mut refined = ctx.clone();
@@ -787,6 +800,11 @@ impl<'a> SmtEmitter<'a> {
                             refined.asserts.push(format!("(not {})", lt.expr));
                         }
                         self.walk_expr(&mut refined, rhs);
+                        let mut rhs_muts = BTreeSet::new();
+                        collect_expr_mutated(rhs, &mut rhs_muts);
+                        for m in &rhs_muts {
+                            ctx.havoc_prefix(m);
+                        }
                     }
                     BinOp::Div | BinOp::Rem => {
                         self.walk_expr(ctx, rhs);
@@ -804,17 +822,63 @@ impl<'a> SmtEmitter<'a> {
             Expr::Unary { expr: inner, .. }
             | Expr::Borrow { target: inner, .. }
             | Expr::Field { target: inner, .. }
-            | Expr::Try(inner, _)
             | Expr::ArrayRepeat { value: inner, .. } => self.walk_expr(ctx, inner),
+            Expr::Try(inner, _) => {
+                self.walk_expr(ctx, inner);
+                if let Expr::Call { args, .. } = inner.as_ref() {
+                    for a in args {
+                        if let Expr::Borrow {
+                            is_mut: true,
+                            target,
+                            ..
+                        } = a
+                            && let Some(path) = borrow_mut_root(target)
+                        {
+                            ctx.havoc_prefix(&path);
+                        }
+                    }
+                }
+            }
             Expr::Call { args, .. } => {
                 for a in args {
                     self.walk_expr(ctx, a);
+                }
+                for a in args {
+                    if let Expr::Borrow {
+                        is_mut: true,
+                        target,
+                        ..
+                    } = a
+                        && let Some(path) = borrow_mut_root(target)
+                    {
+                        ctx.havoc_prefix(&path);
+                    }
                 }
             }
             Expr::MethodCall { receiver, args, .. } => {
                 self.walk_expr(ctx, receiver);
                 for a in args {
                     self.walk_expr(ctx, a);
+                }
+                if let Expr::Borrow {
+                    is_mut: true,
+                    target,
+                    ..
+                } = receiver.as_ref()
+                    && let Some(path) = borrow_mut_root(target)
+                {
+                    ctx.havoc_prefix(&path);
+                }
+                for a in args {
+                    if let Expr::Borrow {
+                        is_mut: true,
+                        target,
+                        ..
+                    } = a
+                        && let Some(path) = borrow_mut_root(target)
+                    {
+                        ctx.havoc_prefix(&path);
+                    }
                 }
             }
             Expr::ArrayLit(items, _) => {
@@ -1077,6 +1141,14 @@ impl<'a> SmtEmitter<'a> {
                                 }
                             }
                         }
+                    } else if let Expr::Loop { body, .. } = expr {
+                        let mut mutated = BTreeSet::new();
+                        collect_mutated(body, &mut mutated);
+                        for m in &mutated {
+                            ctx.havoc_prefix(m);
+                        }
+                        let mut l_ctx = ctx.clone();
+                        let _ = self.walk_stmts(body, &mut l_ctx, false);
                     } else {
                         self.walk_expr(ctx, expr);
                         if check_tail_return && is_last && self.func.ret_ty != IrTy::Unit {
@@ -1270,27 +1342,40 @@ fn sanitize_filename(raw: &str) -> String {
     if out.is_empty() { "fn".to_owned() } else { out }
 }
 
+/// Per-function `SMT-LIB 2.6` emission result, tracking coordinates where any path was skipped.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FnSmt2Result {
+    pub obligations: Vec<Smt2Obligation>,
+    pub skipped_unsupported: usize,
+    pub skipped_coords: BTreeSet<(&'static str, usize, usize)>,
+}
+
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for one lowered function.
 pub(crate) fn emit_function_smt2(
     module: &ModuleIr,
     func: &FnIr,
     target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
-) -> (Vec<Smt2Obligation>, usize) {
+) -> FnSmt2Result {
     let mut emitter = SmtEmitter::new(module, func, target_unknown);
     emitter.run();
-    (emitter.obligations, emitter.skipped_unsupported)
+    FnSmt2Result {
+        obligations: emitter.obligations,
+        skipped_unsupported: emitter.skipped_unsupported,
+        skipped_coords: emitter.skipped_coords,
+    }
 }
 
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for a lowered [`ModuleIr`].
 pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport {
     let mut report = Smt2EmitReport::default();
+    let summaries = only_unknown.then(|| build_module_summaries(module));
     for func in &module.functions {
         if is_opaque_secret_fn(func) {
             report.skipped_secret_fns = report.skipped_secret_fns.saturating_add(1);
             continue;
         }
-        let target_unknown = if only_unknown {
-            let analysis = analyze_function(module, func);
+        let target_unknown = if let Some(ref mod_sum) = summaries {
+            let analysis = analyze_function_with_summaries(module, func, mod_sum);
             let unk: BTreeSet<(&'static str, usize, usize)> = analysis
                 .obligations
                 .into_iter()
@@ -1304,11 +1389,11 @@ pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport
         } else {
             None
         };
-        let (obligations, skipped) = emit_function_smt2(module, func, target_unknown);
-        report.obligations.extend(obligations);
+        let fn_res = emit_function_smt2(module, func, target_unknown);
+        report.obligations.extend(fn_res.obligations);
         report.skipped_unsupported_obligations = report
             .skipped_unsupported_obligations
-            .saturating_add(skipped);
+            .saturating_add(fn_res.skipped_unsupported);
     }
     report
 }

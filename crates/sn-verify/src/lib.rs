@@ -202,6 +202,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
         None
     };
 
+    let mut summaries: Option<analyzer::ModuleSummaries> = None;
     let mut reports = Vec::with_capacity(module.functions.len());
     for (idx, func) in module.functions.iter().enumerate() {
         let start = Instant::now();
@@ -245,7 +246,9 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                     });
                     continue;
                 }
-                let v1 = analyzer::analyze_function(module, func);
+                let mod_sum =
+                    summaries.get_or_insert_with(|| analyzer::build_module_summaries(module));
+                let v1 = analyzer::analyze_function_with_summaries(module, func, mod_sum);
                 let res = cvc5::refine_function_with_v2(
                     module,
                     func,
@@ -282,7 +285,9 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
                 });
             } else {
                 // Graceful degradation: keep V1 verdicts, mark V1-unknown as unavailable (uncached).
-                let mut res = analyzer::analyze_function(module, func);
+                let mod_sum =
+                    summaries.get_or_insert_with(|| analyzer::build_module_summaries(module));
+                let mut res = analyzer::analyze_function_with_summaries(module, func, mod_sum);
                 if res.verdict == VerifyVerdict::Unknown {
                     res.verdict = VerifyVerdict::Unavailable;
                 }
@@ -335,7 +340,8 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
             continue;
         }
 
-        let res = analyzer::analyze_function(module, func);
+        let mod_sum = summaries.get_or_insert_with(|| analyzer::build_module_summaries(module));
+        let res = analyzer::analyze_function_with_summaries(module, func, mod_sum);
         if let Some(dir) = &config.cache_dir {
             let entry = cache::CachedVerdict {
                 is_no_trap,

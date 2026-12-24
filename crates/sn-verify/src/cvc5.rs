@@ -289,7 +289,8 @@ pub fn refine_function_with_v2(
         return v1;
     }
 
-    let (queries, _skipped) = emit_function_smt2(module, func, Some(unknown_coords));
+    let smt_res = emit_function_smt2(module, func, Some(unknown_coords));
+    let queries = smt_res.obligations;
     if queries.is_empty() {
         return v1;
     }
@@ -343,6 +344,7 @@ pub fn refine_function_with_v2(
             (total_per_coord.get(&coord), unsat_per_coord.get(&coord))
             && total > 0
             && unsat == total
+            && !smt_res.skipped_coords.contains(&coord)
         {
             obl.status = ObligationStatus::Proved;
             obl.detail = "proved by cvc5 QF_BV (unsat)".to_owned();
