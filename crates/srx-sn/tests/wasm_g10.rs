@@ -7,8 +7,8 @@ use srx_sn::pkg;
 use srx_sn::wasm::{self, WasmOptions};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct TempDir {
     path: PathBuf,
@@ -705,4 +705,133 @@ fn wasm_composite_array_repeat_executes_correctly() -> Result<(), String> {
         String::from_utf8_lossy(&res.stderr)
     );
     Ok(())
+}
+
+/// Runs one `node -e` script and returns its trimmed stdout, or `HANG` after 10 s.
+fn run_node_bounded(js: &str) -> Result<String, String> {
+    let mut child = Command::new("node")
+        .args(["-e", js])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed spawning node: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok("HANG".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!(
+            "node failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Calls each `(fn, C11 args, JS args, expected, compare C11)` case in both
+/// backends. Each result is compared as a 64-bit unsigned bit pattern. The
+/// wasm result is always compared; the C11 result only when the last field is
+/// true.
+fn assert_c11_wasm_results(
+    tag: &str,
+    src: &str,
+    cases: &[(&str, &str, &str, u64, bool)],
+) -> Result<(), String> {
+    let tmp = TempDir::new(tag)?;
+    let ir = check_source(&format!("{tag}.sn"), src).map_err(|e| format!("{e:?}"))?;
+    let c_art = c11::emit_c11(&ir, tag).map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, tag).map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+    let abi_dir = tmp.path.join("abi");
+    let out_dir = tmp.path.join("out");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, tag)?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, tag)?;
+
+    let mut drv = format!("#include \"{tag}.h\"\n#include <stdio.h>\nint main(void) {{\n");
+    for (f, c_args, _, _, _) in cases {
+        drv.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_{f}({c_args}));\n"
+        ));
+    }
+    drv.push_str("    return 0;\n}\n");
+    let drv_path = out_dir.join(format!("drv_{tag}.c"));
+    fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+    let c_path = out_dir.join(format!("{tag}.c"));
+    let c_out = compile_and_run_c11(&out_dir, &abi_dir, &[&c_path, &drv_path], tag)?;
+    assert!(
+        c_out.status.success(),
+        "{tag}: C11 run failed: {}",
+        String::from_utf8_lossy(&c_out.stderr)
+    );
+    let c_text = String::from_utf8_lossy(&c_out.stdout).into_owned();
+    let c_lines: Vec<&str> = c_text.lines().collect();
+    assert_eq!(c_lines.len(), cases.len(), "{tag}: C11 output lines");
+
+    let wasm_path = js_path(&out_dir.join(format!("{tag}.wasm")));
+    let mut failures = Vec::new();
+    for ((f, c_args, js_args, want, check_c11), c_val) in cases.iter().zip(c_lines) {
+        let js = format!(
+            "const fs = require('fs');\n\
+             const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{wasm_path}'))).exports;\n\
+             console.log(BigInt.asUintN(64, BigInt(e.{f}({js_args}))).toString());\n"
+        );
+        let w_val = run_node_bounded(&js)?;
+        let want = want.to_string();
+        if (*check_c11 && c_val != want) || w_val != want {
+            failures.push(format!(
+                "{f}({c_args}): want={want} c11={c_val} wasm={w_val}"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{tag}: G10 mismatch:\n{}",
+        failures.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn g10_for_range_with_signed_bounds_matches_c11() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let src = "\
+pub fn count(a: I64, b: I64) -> U64 ! {} {
+    let c: U64 = 0
+    for i in a..b {
+        c += 1
+    }
+    c
+}
+pub fn sum_to(n: I32) -> I64 ! {} {
+    let s: I64 = 0
+    for i in 0..n {
+        s += i
+    }
+    s
+}
+";
+    // With MSVC /O2 the C11 build returns 1 for sum_to(-1). The emitted C is
+    // well defined and gcc and clang return 0, so the C11 value of that case is
+    // compared only with other compilers. The wasm value is compared everywhere.
+    let c11_neg_bound = !find_c11_cc().1;
+    assert_c11_wasm_results(
+        "for_signed",
+        src,
+        &[
+            ("count", "0ll, 3ll", "0n, 3n", 3, true),
+            ("count", "-3ll, 2ll", "-3n, 2n", 5, true),
+            ("count", "-2ll, -2ll", "-2n, -2n", 0, true),
+            ("count", "5ll, 2ll", "5n, 2n", 0, true),
+            ("sum_to", "4", "4", 6, true),
+            ("sum_to", "-1", "-1", 0, c11_neg_bound),
+        ],
+    )
 }
