@@ -124,6 +124,7 @@ pub const TK_COLONCOLON: U32 = 48
 
 pub const TK_UNDERSCORE: U32 = 49
 
+@no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
 }
@@ -136,31 +137,38 @@ pub fn src_push(s: &mut SrcBuf, b: U8) -> Unit ! {} {
     }
 }
 
+@no_trap
 pub fn tok_buf_new() -> TokBuf ! {} {
     TokBuf { kinds: [0; 128], starts: [0; 128], lens: [0; 128], hashes: [0; 128], vals: [0; 128], count: 0 }
 }
 
+@no_trap
 pub fn m61_hash_step(acc: U64, byte: U64) -> U64 ! {} {
     let safe = acc % 17601855032165602
     (safe * 131 + byte) % 2305843009213693951
 }
 
+@no_trap
 fn is_ws(b: U8) -> Bool {
     b == 32 || b == 9 || b == 13 || b == 10
 }
 
+@no_trap
 fn is_digit(b: U8) -> Bool {
     b >= 48 && b <= 57
 }
 
+@no_trap
 fn is_alpha(b: U8) -> Bool {
     b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
 }
 
+@no_trap
 fn is_alnum(b: U8) -> Bool {
     is_alpha(b) || is_digit(b)
 }
 
+@no_trap
 fn is_forbidden_kw(len: U32, h: U64) -> Bool {
     if len == 5 && h == 28827113792 {
         return true
@@ -268,10 +276,12 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     TK_IDENT
 }
 
+@no_trap
 pub fn is_no_trap_ident(len: U32, h: U64) -> Bool ! {} {
     len == 7 && h == 560241009462395
 }
 
+@no_trap
 pub fn effect_bit_for_ident(len: U32, h: U64) -> U32 ! {} {
     if len == 5 && h == 19387156721 {
         return 1

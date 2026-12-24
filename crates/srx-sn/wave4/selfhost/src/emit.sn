@@ -49,6 +49,7 @@ pub const OUT_CAP: U32 = 4096
 
 pub const ERR_EMIT_OVERFLOW: U32 = 30
 
+@no_trap
 pub fn out_new() -> OutBuf ! {} {
     OutBuf { bytes: [0; 4096], len: 0, overflow: false }
 }

@@ -249,6 +249,7 @@ const BK_WHILE: U32 = 4
 
 const BK_FOR: U32 = 5
 
+@no_trap
 pub fn ast_new() -> AstBuf ! {} {
     AstBuf { en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_count: 0, ev_name_st: [0; 16], ev_name_ln: [0; 16], ev_name_h: [0; 16], ev_count: 0, ma_pat_kind: [0; 16], ma_pat_val: [0; 16], ma_en_st: [0; 16], ma_en_ln: [0; 16], ma_en_h: [0; 16], ma_va_st: [0; 16], ma_va_ln: [0; 16], ma_expr: [0; 16], ma_count: 0, cn_name_st: [0; 8], cn_name_ln: [0; 8], cn_name_h: [0; 8], cn_val: [0; 8], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_count: 0, sf_name_st: [0; 16], sf_name_ln: [0; 16], sf_name_h: [0; 16], sf_count: 0, si_name_st: [0; 32], si_name_ln: [0; 32], si_name_h: [0; 32], si_expr: [0; 32], si_count: 0, fn_name_st: [0; 8], fn_name_ln: [0; 8], fn_name_h: [0; 8], fn_is_pub: [false; 8], fn_is_no_trap: [false; 8], fn_has_ret: [false; 8], fn_ret_ty_st: [0; 8], fn_ret_ty_ln: [0; 8], fn_ret_ty_h: [0; 8], fn_has_eff: [false; 8], fn_eff_mask: [0; 8], fn_p_st: [0; 8], fn_p_cnt: [0; 8], fn_req_st: [0; 8], fn_req_cnt: [0; 8], fn_s_st: [0; 8], fn_s_cnt: [0; 8], fn_count: 0, req_cond: [0; 16], req_else: [0; 16], req_has_else: [false; 16], req_count: 0, p_name_st: [0; 16], p_name_ln: [0; 16], p_name_h: [0; 16], p_ty_st: [0; 16], p_ty_ln: [0; 16], p_ty_h: [0; 16], p_count: 0, st_kind: [0; 48], st_name_st: [0; 48], st_name_ln: [0; 48], st_name_h: [0; 48], st_ty_st: [0; 48], st_ty_ln: [0; 48], st_ty_h: [0; 48], st_arr_len: [0; 48], st_expr: [0; 48], st_expr2: [0; 48], st_count: 0, ex_kind: [0; 96], ex_op: [0; 96], ex_lhs: [0; 96], ex_rhs: [0; 96], ex_name_st: [0; 96], ex_name_ln: [0; 96], ex_name_h: [0; 96], ex_val: [0; 96], ex_argc: [0; 96], ex_count: 0, pos: 0 }
 }
@@ -314,6 +315,7 @@ fn push_stmt(a: &mut AstBuf, kind: U32, nst: U32, nln: U32, nh: U64, ex: U32) ->
     push_stmt_full(a, kind, nst, nln, nh, 0, 0, 0, ex, 0)
 }
 
+@no_trap
 fn bin_prec(k: U32) -> U32 {
     if k == TK_OROR {
         return 1
@@ -333,6 +335,7 @@ fn bin_prec(k: U32) -> U32 {
     0
 }
 
+@no_trap
 fn is_err_u32(r: Result<U32, U32>) -> Bool {
     match r {
         Ok(_v) => false,
@@ -340,6 +343,7 @@ fn is_err_u32(r: Result<U32, U32>) -> Bool {
     }
 }
 
+@no_trap
 fn unwrap_u32(r: Result<U32, U32>) -> U32 {
     match r {
         Ok(v) => v,
@@ -347,6 +351,7 @@ fn unwrap_u32(r: Result<U32, U32>) -> U32 {
     }
 }
 
+@no_trap
 fn err_of(r: Result<U32, U32>) -> U32 {
     match r {
         Ok(_v) => 0,

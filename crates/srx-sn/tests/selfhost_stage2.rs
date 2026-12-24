@@ -126,6 +126,11 @@ fn selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity() -> Re
         srx_sn::ir::TargetProfile::McuStaticVault,
     )
     .map_err(|e| format!("check stage2_core mcu: {e:?}"))?;
+    assert!(
+        ir_mod.no_trap_fns >= 16,
+        "stage2_core expected >= 16 @no_trap functions, got {}",
+        ir_mod.no_trap_fns
+    );
     for f in &ir_mod.functions {
         assert!(
             !f.inferred_effects.contains(srx_sn::frontend::Effect::Alloc),
