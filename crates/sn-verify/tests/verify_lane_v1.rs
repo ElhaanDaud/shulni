@@ -811,3 +811,87 @@ pub fn caller_ignores_mutated_callee_param(arr: [U64; 16], lease: Handle<U64>, o
     }
     Ok(())
 }
+
+#[test]
+fn integer_narrowing_and_wraparound_never_prove_false_contracts() -> Result<(), String> {
+    let src = "\
+pub fn narrow_disjoint(x: U64) -> U64 ! {} requires x >= 256 && x <= 300 ensures result >= 256 {
+    let s: U8 = x
+    let r: U64 = s
+    r
+}
+
+pub fn narrow_partial(x: U64) -> U64 ! {} requires x >= 200 && x <= 300 ensures result >= 200 {
+    let s: U8 = x
+    let r: U64 = s
+    r
+}
+
+pub fn narrow_return(x: U64) -> U8 ! {} requires x >= 256 && x <= 300 ensures result >= 250 {
+    x
+}
+
+pub fn narrow_assign(x: U64) -> U64 ! {} requires x >= 256 && x <= 300 ensures result >= 256 {
+    let s: U8 = 0
+    s = x
+    let r: U64 = s
+    r
+}
+
+pub fn compound_wraps(x: U8) -> U64 ! {} requires x == 255 ensures result >= 1 {
+    let s: U8 = x
+    s += 1
+    let r: U64 = s
+    r
+}
+
+pub fn add_wraps(x: U64) -> U64 ! {} requires x >= 18446744073709551615 ensures result >= 1 {
+    let r: U64 = x + 1
+    r
+}
+
+pub fn narrow_exact_wrap(x: U64) -> U8 ! {} requires x >= 256 && x <= 300 ensures result <= 44 {
+    let s: U8 = x
+    s
+}
+
+pub fn narrow_in_range(x: U64) -> U64 ! {} requires x >= 10 && x <= 200 ensures result >= 10 && result <= 200 {
+    let s: U8 = x
+    let r: U64 = s
+    r
+}
+";
+    let report = verify_source("narrowing.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "narrow_disjoint",
+        "narrow_partial",
+        "narrow_return",
+        "narrow_assign",
+        "compound_wraps",
+        "add_wraps",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "unsound proof on '{name}': {rep:#?}"
+        );
+    }
+
+    for name in ["narrow_exact_wrap", "narrow_in_range"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' proved, got {rep:#?}"
+        );
+        assert!(rep.proved > 0, "expected proved obligations in {rep:#?}");
+    }
+    Ok(())
+}
