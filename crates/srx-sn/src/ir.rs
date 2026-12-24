@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod float_check;
 mod int_narrow;
 mod int_range;
+mod names;
 
 /// Typed basic-block index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -993,6 +994,11 @@ pub fn lower_and_check_with_config(
     if !pre_errs.is_empty() {
         return Err(pre_errs);
     }
+    let imports: BTreeSet<String> = module
+        .uses
+        .iter()
+        .filter_map(|u| u.alias.clone().or_else(|| u.path.last().cloned()))
+        .collect();
     let mono_module = crate::mono::monomorphize_module(module)?;
     let module = &mono_module;
     let mut errs = Vec::new();
@@ -1491,6 +1497,15 @@ pub fn lower_and_check_with_config(
 
     // Check const initializer expressions for secret taint (SN-INV-01).
     for c in &consts {
+        names::NameCheck {
+            ty_ctx: &ty_ctx,
+            imports: &imports,
+            file: &module.file,
+            fn_name: &c.name,
+            scopes: Vec::new(),
+            errs: &mut errs,
+        }
+        .check_const(&c.value);
         float_check::FloatCheck {
             ty_ctx: &ty_ctx,
             file: &module.file,
@@ -2273,6 +2288,15 @@ pub fn lower_and_check_with_config(
             bindings: vec![BTreeMap::new()],
             errs: &mut errs,
             warns: &mut warnings,
+        }
+        .check_body(&f.body);
+        names::NameCheck {
+            ty_ctx: &ty_ctx,
+            imports: &imports,
+            file: &module.file,
+            fn_name: &f.name,
+            scopes: vec![params.iter().map(|(name, _, _)| name.clone()).collect()],
+            errs: &mut errs,
         }
         .check_body(&f.body);
 

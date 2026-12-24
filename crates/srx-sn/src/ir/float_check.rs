@@ -28,10 +28,16 @@
 //!
 //! The same walk runs the integer narrowing check (`int_narrow.rs`) at each
 //! sink: `IR_INT_RANGE` (error) and `IR_INT_NARROW` (warning).
+//!
+//! It also reports `IR_BOOL_TO_INT`: a `Bool` value that flows into an
+//! integer type at one of these sinks, or a `Bool` operand of `+`, `-`, `*`,
+//! `/`, `%`, `<<`, `>>`, or a compound assignment with one of these operators.
+//! Both backends store a `Bool` as the integer 0 or 1, so the implicit
+//! conversion gave no diagnostic.
 
 use super::int_narrow::{Binding, Env, Narrowing};
 use super::{
-    IrTy, IrTypeCtx, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_signed_ir_int,
+    IrTy, IrTypeCtx, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int, is_signed_ir_int,
     lookup_local_ty, make_diag,
 };
 use crate::frontend::{AssignOp, BinOp, Diagnostic, Expr, FixKind, MatchArm, Span, Stmt, UnOp};
@@ -63,6 +69,30 @@ fn rejects_float(op: BinOp) -> bool {
         | BinOp::Sub
         | BinOp::Mul
         | BinOp::Div
+        | BinOp::Eq
+        | BinOp::Ne
+        | BinOp::Lt
+        | BinOp::Le
+        | BinOp::Gt
+        | BinOp::Ge => false,
+    }
+}
+
+/// Arithmetic operators that convert a `Bool` operand to an integer.
+fn rejects_bool(op: BinOp) -> bool {
+    match op {
+        BinOp::Add
+        | BinOp::Sub
+        | BinOp::Mul
+        | BinOp::Div
+        | BinOp::Rem
+        | BinOp::Shl
+        | BinOp::Shr => true,
+        BinOp::BitAnd
+        | BinOp::BitOr
+        | BinOp::BitXor
+        | BinOp::And
+        | BinOp::Or
         | BinOp::Eq
         | BinOp::Ne
         | BinOp::Lt
@@ -162,6 +192,28 @@ impl<'a> FloatCheck<'a> {
         );
     }
 
+    fn bool_to_int(&mut self, to: &IrTy, span: Span) {
+        self.diag(
+            "IR_BOOL_TO_INT",
+            span,
+            format!(
+                "Implicit conversion from Bool to {to:?} is forbidden. Use 'if' to select an integer value."
+            ),
+        );
+    }
+
+    fn bool_operands(&mut self, sym: &str, operands: [&IrTy; 2], span: Span) {
+        if operands.into_iter().any(|t| matches!(t, IrTy::Bool)) {
+            self.diag(
+                "IR_BOOL_TO_INT",
+                span,
+                format!(
+                    "Operator '{sym}' does not accept a Bool operand. Use 'if' to select an integer value."
+                ),
+            );
+        }
+    }
+
     fn binary_operands(&mut self, sym: &str, operands: [&IrTy; 2], span: Span) {
         if let Some(float_ty) = operands.into_iter().find(|t| is_ir_float(t)) {
             self.float_op(sym, float_ty, span);
@@ -214,6 +266,9 @@ impl<'a> FloatCheck<'a> {
             return;
         };
         let value_ty = self.ty(value);
+        if rejects_bool(bin_op) {
+            self.bool_operands(op.as_str(), [target, &value_ty], value.span());
+        }
         if rejects_float(bin_op) {
             self.binary_operands(op.as_str(), [target, &value_ty], value.span());
         } else if is_ir_float(&value_ty)
@@ -395,6 +450,11 @@ impl<'a> FloatCheck<'a> {
             Expr::Bin { op, lhs, rhs, span } => {
                 self.expr(lhs, None);
                 self.expr(rhs, None);
+                if rejects_bool(*op) {
+                    let lhs_ty = self.ty(lhs);
+                    let rhs_ty = self.ty(rhs);
+                    self.bool_operands(op.as_str(), [&lhs_ty, &rhs_ty], *span);
+                }
                 if rejects_float(*op) {
                     let lhs_ty = self.ty(lhs);
                     let rhs_ty = self.ty(rhs);
@@ -445,6 +505,14 @@ impl<'a> FloatCheck<'a> {
             if is_ir_float(&value_ty) {
                 self.float_to_int(&value_ty, target, e.span());
             }
+        }
+        let operator_reports_bool = matches!(e, Expr::Bin { op, .. } if rejects_bool(*op));
+        if let Some(target) = expected
+            && is_ir_int(target)
+            && !operator_reports_bool
+            && matches!(self.ty(e), IrTy::Bool)
+        {
+            self.bool_to_int(target, e.span());
         }
         if let Some(target) = expected
             && let Some(fault) = self.env().narrowing(e, target)
