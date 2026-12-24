@@ -9302,3 +9302,63 @@ fn r(x: I32) -> I32 {
     );
     Ok(())
 }
+
+#[test]
+fn fmt_keeps_parentheses_that_group_operands() -> Result<(), String> {
+    let src = "\
+interface Inc {
+    fn inc(self: I32) -> I32
+}
+
+fn mulrem(a: I32, b: I32, c: I32) -> I32 {
+    a * (b % c)
+}
+
+fn muldiv(a: I32, b: I32, c: I32) -> I32 {
+    a * (b / c)
+}
+
+fn addsub(a: I32, b: I32, c: I32) -> I32 {
+    a + (b - c)
+}
+
+fn fsum(x: F64, y: F64, z: F64) -> F64 {
+    x + (y + z)
+}
+
+fn recv(y: I32) -> I32 {
+    (y + 1).inc()
+}
+
+impl Inc for I32 {
+    fn inc(self: I32) -> I32 {
+        self + 1
+    }
+}
+";
+    let before = check_source("parens.sn", src).map_err(|e| format!("before fmt: {e:?}"))?;
+    let ast = parse_module("parens.sn", src).map_err(|e| format!("{e:?}"))?;
+    let formatted = format_module(&ast);
+    let after = check_source("parens.sn", &formatted)
+        .map_err(|e| format!("after fmt: {e:?}\n{formatted}"))?;
+    // The body hash is span-free, so equal hashes mean fmt kept each AST.
+    let hashes = |m: &srx_sn::ir::ModuleIr| {
+        m.functions
+            .iter()
+            .map(|f| (f.name.clone(), f.body_hash.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        hashes(&before),
+        hashes(&after),
+        "fmt regrouped:\n{formatted}"
+    );
+    let ast2 = parse_module("parens.sn", &formatted).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+
+    // Prefix and binary operands of a postfix form, and a borrowed sum.
+    let src = "fn f(x: I64, p: P) -> Unit {\n    let r = &(a + b)\n    (-x).m()\n    (a + b).f\n    (-x)?\n}\n";
+    let ast = parse_module("postfix.sn", src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(format_module(&ast), src);
+    Ok(())
+}
