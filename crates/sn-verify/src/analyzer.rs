@@ -1394,14 +1394,14 @@ fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {
     }
 }
 
-fn unwrap_ref_ty(ty: &IrTy) -> &IrTy {
+pub(crate) fn unwrap_ref_ty(ty: &IrTy) -> &IrTy {
     match ty {
         IrTy::Ref { inner, .. } => inner.as_ref(),
         other => other,
     }
 }
 
-fn eval_const_i128(expr: &Expr, known: &BTreeMap<String, i128>) -> Option<i128> {
+pub(crate) fn eval_const_i128(expr: &Expr, known: &BTreeMap<String, i128>) -> Option<i128> {
     match expr {
         Expr::Int(v, _) => Some(i128::from(*v)),
         Expr::Bool(b, _) => Some(i128::from(*b)),
@@ -1420,7 +1420,7 @@ fn eval_const_i128(expr: &Expr, known: &BTreeMap<String, i128>) -> Option<i128> 
     }
 }
 
-fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
+pub(crate) fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
     for stmt in stmts {
         match stmt {
             Stmt::Assign { name, fields, .. } | Stmt::IndexAssign { name, fields, .. } => {
@@ -1504,7 +1504,7 @@ fn subst_expr(
     }
 }
 
-fn is_opaque_secret_fn(func: &FnIr) -> bool {
+pub(crate) fn is_opaque_secret_fn(func: &FnIr) -> bool {
     func.attrs.is_crypto_leaf
         || func.ret_is_secret
         || matches!(func.ret_ty, IrTy::SecretHandle)

@@ -6,8 +6,13 @@ pub mod analyzer;
 pub mod cache;
 pub mod domain;
 pub mod falsify;
+pub mod smt2;
 
 pub use analyzer::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
+pub use smt2::{
+    Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,
+    write_smt2_report,
+};
 
 use srx_sn::frontend::Diagnostic;
 use srx_sn::inspect::scrub_secret_text;
@@ -182,7 +187,7 @@ fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn json_escape(input: &str) -> String {
+pub(crate) fn json_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {

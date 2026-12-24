@@ -1,0 +1,291 @@
+//! Integration and golden tests for `Verify Lane V2` Phase 1 (`SMT-LIB 2.6` `QF_BV` emitter).
+
+use sn_verify::{ObligationKind, emit_source_smt2, write_smt2_report};
+use srx_sn::ir::TargetProfile;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shulni-sn-verify-v2-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn assert_valid_smt2(script: &str) {
+    let mut depth: i64 = 0;
+    for line in script.lines() {
+        let code = line.split(';').next().unwrap_or("");
+        for ch in code.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    assert!(depth >= 0, "unbalanced ')' in:\n{script}");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(depth, 0, "unbalanced '(' in:\n{script}");
+    assert!(
+        script.contains("(set-logic QF_BV)"),
+        "missing logic:\n{script}"
+    );
+    assert!(
+        script.contains("(set-option :produce-models true)"),
+        "missing produce-models:\n{script}"
+    );
+    assert!(
+        script.contains("(check-sat)"),
+        "missing check-sat:\n{script}"
+    );
+    assert!(
+        script.contains("(get-model)"),
+        "missing get-model:\n{script}"
+    );
+    assert!(
+        !script.contains("/Users/") && !script.contains("/home/") && !script.contains("/tmp/"),
+        "host path leaked in:\n{script}"
+    );
+}
+
+#[test]
+fn emits_bit_exact_qf_bv_obligations_for_bounds_div_shift_and_ensures() -> Result<(), String> {
+    let src = "\
+pub fn bounds_u32(a: [U64; 8], i: U32) -> U64 ! {} {
+    a[i]
+}
+
+pub fn bounds_i32(a: [U64; 8], i: I32) -> U64 ! {} {
+    a[i]
+}
+
+pub fn div_i64(a: I64, b: I64) -> I64 ! {} {
+    a / b
+}
+
+pub fn shift_u32(x: U32, s: U32) -> U32 ! {} {
+    x << s
+}
+
+pub fn post_add(x: U32, y: U32) -> U32 ! {} requires x <= 10 && y <= 10 ensures result <= 20 {
+    x + y
+}
+";
+    let report = emit_source_smt2("ops.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    assert_eq!(report.skipped_secret_fns, 0);
+    assert_eq!(report.skipped_unsupported_obligations, 0);
+
+    for obl in &report.obligations {
+        assert_valid_smt2(&obl.script);
+    }
+
+    let bu = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bounds_u32" && o.kind == ObligationKind::Bounds)
+        .ok_or("missing bounds_u32")?;
+    assert!(bu.script.contains("(_ BitVec 32)"), "got:\n{}", bu.script);
+    assert!(bu.script.contains("(bvuge "), "got:\n{}", bu.script);
+
+    let bi = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bounds_i32" && o.kind == ObligationKind::Bounds)
+        .ok_or("missing bounds_i32")?;
+    assert!(bi.script.contains("(bvslt "), "got:\n{}", bi.script);
+    assert!(bi.script.contains("(bvsge "), "got:\n{}", bi.script);
+
+    let di = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "div_i64" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing div_i64")?;
+    assert!(di.script.contains("(_ BitVec 64)"), "got:\n{}", di.script);
+    assert!(
+        di.script.contains("9223372036854775808"),
+        "expected signed I64 MIN overflow guard in:\n{}",
+        di.script
+    );
+
+    let sh = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "shift_u32" && o.kind == ObligationKind::ShiftRange)
+        .ok_or("missing shift_u32")?;
+    assert!(sh.script.contains("(_ bv32 32)"), "got:\n{}", sh.script);
+
+    let ens = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "post_add" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing post_add")?;
+    assert!(ens.script.contains("(bvadd "), "got:\n{}", ens.script);
+    assert!(ens.script.contains("(not "), "got:\n{}", ens.script);
+    Ok(())
+}
+
+#[test]
+fn requires_else_skips_ensures_and_handle_and_struct_fields_flatten() -> Result<(), String> {
+    let src = "\
+pub struct MiniArena {
+    cursor: U32,
+    buf: [U8; 16],
+}
+
+pub fn guarded(a: &MiniArena, h: Handle<U64>, b: U64) -> Option<U64> ! {} requires b != 0 else None {
+    let idx = h.index()
+    if idx < a.cursor {
+        let _x = a.buf[idx]
+    }
+    Some(a.cursor / b)
+}
+";
+    let report = emit_source_smt2("seam.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    assert!(
+        !report.obligations.is_empty(),
+        "expected obligations in guarded"
+    );
+    for obl in &report.obligations {
+        assert_valid_smt2(&obl.script);
+        assert!(obl.script.contains("a_cursor"), "got:\n{}", obl.script);
+        assert!(obl.script.contains("h___idx"), "got:\n{}", obl.script);
+        assert!(obl.script.contains("h___gen"), "got:\n{}", obl.script);
+        assert_ne!(obl.kind, ObligationKind::Ensures);
+    }
+    Ok(())
+}
+
+#[test]
+fn sn_inv_01_skips_crypto_leaf_and_secret_and_default_filters_v1_proved() -> Result<(), String> {
+    let src = "\
+@crypto_leaf
+pub fn leaf(x: U64, y: U64) -> U64 ! {} {
+    x / y
+}
+
+pub fn touch_secret(k: Secret<Bytes>, y: U64) -> U64 ! {} {
+    10 / y
+}
+
+pub fn v1_proved(a: [U64; 4], i: U32) -> U64 ! {} requires i < 4 {
+    a[i]
+}
+";
+    let unk_only = emit_source_smt2("sec.sn", src, TargetProfile::default(), true)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    assert_eq!(unk_only.skipped_secret_fns, 2);
+    assert!(
+        unk_only.obligations.is_empty(),
+        "expected V1-proved function skipped in default unknown-only mode: {unk_only:#?}"
+    );
+
+    let all = emit_source_smt2("sec.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    assert_eq!(all.skipped_secret_fns, 2);
+    assert_eq!(all.obligations.len(), 1);
+    assert_eq!(all.obligations[0].fn_name, "v1_proved");
+    assert_valid_smt2(&all.obligations[0].script);
+    Ok(())
+}
+
+#[test]
+fn cli_emit_smt2_file_and_stdlib_package() -> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+    let tmp = TempDir::new("cli")?;
+    let sample = tmp.path.join("sample.sn");
+    let out_file_dir = tmp.path.join("out_file");
+    fs::write(
+        &sample,
+        "pub fn idx(a: [U64; 4], i: U32) -> U64 ! {} requires i < 4 {\n    a[i]\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    let out = Command::new(bin)
+        .args(["emit-smt2"])
+        .arg(&sample)
+        .arg("--out-dir")
+        .arg(&out_file_dir)
+        .args(["--all", "--json"])
+        .output()
+        .map_err(|e| format!("failed spawning sn-verify emit-smt2: {e}"))?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"kind\":\"OBL_BOUNDS\""), "got: {stdout}");
+    assert!(!stdout.contains("/Users/"), "path leaked: {stdout}");
+
+    let written_paths: Vec<_> = fs::read_dir(&out_file_dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(written_paths.len(), 1);
+    assert_valid_smt2(&fs::read_to_string(written_paths[0].path()).map_err(|e| e.to_string())?);
+
+    // Default unknown-only export on real stdlib/sn-base package.
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/sn.toml");
+    let out_pkg_dir = tmp.path.join("out_pkg");
+    let pkg_out = Command::new(bin)
+        .args(["emit-smt2"])
+        .arg(&manifest)
+        .arg("--out-dir")
+        .arg(&out_pkg_dir)
+        .output()
+        .map_err(|e| format!("failed spawning sn-verify emit-smt2 pkg: {e}"))?;
+    assert!(
+        pkg_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pkg_out.stderr)
+    );
+    let pkg_files: Vec<_> = fs::read_dir(&out_pkg_dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        !pkg_files.is_empty(),
+        "expected unknown-only .smt2 files for stdlib/sn-base"
+    );
+    for entry in pkg_files {
+        let text = fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;
+        assert_valid_smt2(&text);
+    }
+
+    // Smoke-test write_smt2_report helper directly too (`--all`, since `V1` refutes `a / b`).
+    let rep = emit_source_smt2(
+        "h.sn",
+        "pub fn d(a: U64, b: U64) -> U64 ! {} { a / b }\n",
+        TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("{d:?}"))?;
+    let direct_dir = tmp.path.join("direct");
+    let paths = write_smt2_report(&rep, &direct_dir)?;
+    assert_eq!(paths.len(), 1);
+    Ok(())
+}

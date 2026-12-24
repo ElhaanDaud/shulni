@@ -1,0 +1,1340 @@
+//! Zero-dependency `SMT-LIB 2.6` (`QF_BV`) obligation encoder for `Verify Lane V2` Phase 1.
+//!
+//! Default mode emits `.smt2` scripts only for obligations left `unknown` by `Verify Lane V1`.
+//! No solver binary is required and `@crypto_leaf` / `Secret<T>` functions are skipped (`SN-INV-01`).
+
+use crate::analyzer::{
+    ObligationKind, ObligationStatus, analyze_function, collect_mutated, eval_const_i128,
+    is_opaque_secret_fn, unwrap_ref_ty,
+};
+use crate::domain::expr_to_path;
+use crate::json_escape;
+use srx_sn::frontend::{BinOp, Diagnostic, Expr, Stmt, UnOp};
+use srx_sn::inspect::scrub_secret_text;
+use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_STRUCT_DEPTH: usize = 8;
+
+/// One exported `SMT-LIB 2.6` (`QF_BV`) obligation query.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Smt2Obligation {
+    pub fn_name: String,
+    pub kind: ObligationKind,
+    pub line: usize,
+    pub col: usize,
+    pub filename: String,
+    pub script: String,
+}
+
+impl Smt2Obligation {
+    /// Emits a single `K-INV-12`-scrubbed JSONL summary line.
+    pub fn to_jsonl(&self) -> String {
+        let safe_fn = scrub_secret_text(&self.fn_name).replace(['\n', '\r', '\t'], " ");
+        let safe_file = scrub_secret_text(&self.filename).replace(['\n', '\r', '\t'], " ");
+        format!(
+            "{{\"fn\":\"{}\",\"kind\":\"{}\",\"line\":{},\"col\":{},\"file\":\"{}\"}}",
+            json_escape(&safe_fn),
+            self.kind.as_str(),
+            self.line,
+            self.col,
+            json_escape(&safe_file),
+        )
+    }
+}
+
+/// Summary report produced by `emit-smt2`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Smt2EmitReport {
+    pub obligations: Vec<Smt2Obligation>,
+    pub skipped_secret_fns: usize,
+    pub skipped_unsupported_obligations: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SmtSort {
+    Bool,
+    Bv { bits: u32, signed: bool },
+}
+
+impl SmtSort {
+    fn from_ir_ty(ty: &IrTy) -> Option<Self> {
+        match unwrap_ref_ty(ty) {
+            IrTy::Bool => Some(Self::Bool),
+            IrTy::U8 => Some(Self::Bv {
+                bits: 8,
+                signed: false,
+            }),
+            IrTy::I8 => Some(Self::Bv {
+                bits: 8,
+                signed: true,
+            }),
+            IrTy::U16 => Some(Self::Bv {
+                bits: 16,
+                signed: false,
+            }),
+            IrTy::I16 => Some(Self::Bv {
+                bits: 16,
+                signed: true,
+            }),
+            IrTy::U32 => Some(Self::Bv {
+                bits: 32,
+                signed: false,
+            }),
+            IrTy::I32 => Some(Self::Bv {
+                bits: 32,
+                signed: true,
+            }),
+            IrTy::U64 => Some(Self::Bv {
+                bits: 64,
+                signed: false,
+            }),
+            IrTy::I64 => Some(Self::Bv {
+                bits: 64,
+                signed: true,
+            }),
+            _ => None,
+        }
+    }
+
+    fn smt_type(self) -> String {
+        match self {
+            Self::Bool => "Bool".to_owned(),
+            Self::Bv { bits, .. } => format!("(_ BitVec {bits})"),
+        }
+    }
+
+    fn bits(self) -> Option<u32> {
+        match self {
+            Self::Bool => None,
+            Self::Bv { bits, .. } => Some(bits),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct EncTerm {
+    expr: String,
+    sort: SmtSort,
+    is_lit: Option<i128>,
+}
+
+#[derive(Clone, Debug)]
+struct FnCtx {
+    decls: Vec<String>,
+    asserts: Vec<String>,
+    ssa: BTreeMap<String, (String, SmtSort)>,
+    var_tys: BTreeMap<String, IrTy>,
+    next_ssa: u32,
+    next_fresh: u32,
+}
+
+impl FnCtx {
+    fn new() -> Self {
+        Self {
+            decls: Vec::new(),
+            asserts: Vec::new(),
+            ssa: BTreeMap::new(),
+            var_tys: BTreeMap::new(),
+            next_ssa: 0,
+            next_fresh: 0,
+        }
+    }
+
+    fn fresh_sym(&mut self, base: &str, sort: SmtSort) -> String {
+        let idx = self.next_ssa;
+        self.next_ssa = self.next_ssa.saturating_add(1);
+        let sym = format!("{}__v{idx}", smt_ident(base));
+        self.decls
+            .push(format!("(declare-const {sym} {})", sort.smt_type()));
+        sym
+    }
+
+    fn fresh_anon(&mut self, prefix: &str, sort: SmtSort) -> String {
+        let idx = self.next_fresh;
+        self.next_fresh = self.next_fresh.saturating_add(1);
+        let sym = format!("sn_{prefix}_{idx}");
+        self.decls
+            .push(format!("(declare-const {sym} {})", sort.smt_type()));
+        sym
+    }
+
+    fn declare_initial(&mut self, path: &str, sort: SmtSort) {
+        let sym = smt_ident(path);
+        self.decls
+            .push(format!("(declare-const {sym} {})", sort.smt_type()));
+        self.ssa.insert(path.to_owned(), (sym, sort));
+    }
+
+    fn havoc_prefix(&mut self, prefix: &str) {
+        let dot_prefix = format!("{prefix}.");
+        let keys: Vec<(String, SmtSort)> = self
+            .ssa
+            .iter()
+            .filter(|(k, _)| *k == prefix || k.starts_with(&dot_prefix))
+            .map(|(k, (_, s))| (k.clone(), *s))
+            .collect();
+        for (k, sort) in keys {
+            let sym = self.fresh_sym(&k, sort);
+            self.ssa.insert(k, (sym, sort));
+        }
+    }
+}
+
+struct SmtEmitter<'a> {
+    module: &'a ModuleIr,
+    func: &'a FnIr,
+    consts: BTreeMap<String, i128>,
+    target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
+    obligations: Vec<Smt2Obligation>,
+    skipped_unsupported: usize,
+    used_filenames: BTreeMap<String, usize>,
+}
+
+impl<'a> SmtEmitter<'a> {
+    fn new(
+        module: &'a ModuleIr,
+        func: &'a FnIr,
+        target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
+    ) -> Self {
+        let mut consts = BTreeMap::new();
+        for c in &module.consts {
+            if let Some(v) = eval_const_i128(&c.value, &consts) {
+                consts.insert(c.name.clone(), v);
+            }
+        }
+        Self {
+            module,
+            func,
+            consts,
+            target_unknown,
+            obligations: Vec::new(),
+            skipped_unsupported: 0,
+            used_filenames: BTreeMap::new(),
+        }
+    }
+
+    fn should_emit(&self, kind: ObligationKind, line: usize, col: usize) -> bool {
+        match &self.target_unknown {
+            None => true,
+            Some(set) => set.contains(&(kind.as_str(), line, col)),
+        }
+    }
+
+    fn unique_filename(&mut self, kind: ObligationKind, line: usize, col: usize) -> String {
+        let base = format!(
+            "{}__{}__L{}_C{}",
+            sanitize_filename(&self.func.name),
+            kind.as_str(),
+            line,
+            col
+        );
+        let count = self.used_filenames.entry(base.clone()).or_insert(0);
+        let name = if *count == 0 {
+            format!("{base}.smt2")
+        } else {
+            format!("{base}__{}.smt2", *count)
+        };
+        *count = count.saturating_add(1);
+        name
+    }
+
+    fn emit_query(
+        &mut self,
+        ctx: &FnCtx,
+        kind: ObligationKind,
+        line: usize,
+        col: usize,
+        negated: &str,
+    ) {
+        if !self.should_emit(kind, line, col) {
+            return;
+        }
+        let filename = self.unique_filename(kind, line, col);
+        let safe_fn = scrub_secret_text(&self.func.name).replace(['\n', '\r'], " ");
+        let mut script = String::new();
+        script.push_str("; Shulni Verify Lane V2 (QF_BV) obligation export\n");
+        script.push_str(&format!(
+            "; fn: {safe_fn} | kind: {} | line: {line} col: {col}\n",
+            kind.as_str()
+        ));
+        script.push_str("(set-logic QF_BV)\n");
+        script.push_str("(set-option :produce-models true)\n");
+        for decl in &ctx.decls {
+            script.push_str(decl);
+            script.push('\n');
+        }
+        for asrt in &ctx.asserts {
+            script.push_str("(assert ");
+            script.push_str(asrt);
+            script.push_str(")\n");
+        }
+        script.push_str("; Negated obligation (unsat proves safety)\n");
+        script.push_str("(assert ");
+        script.push_str(negated);
+        script.push_str(")\n");
+        script.push_str("(check-sat)\n");
+        script.push_str("(get-model)\n");
+
+        self.obligations.push(Smt2Obligation {
+            fn_name: self.func.name.clone(),
+            kind,
+            line,
+            col,
+            filename,
+            script,
+        });
+    }
+
+    fn declare_ty(&self, ctx: &mut FnCtx, path: &str, ty: &IrTy, depth: usize) {
+        if depth > MAX_STRUCT_DEPTH {
+            return;
+        }
+        ctx.var_tys.insert(path.to_owned(), ty.clone());
+        let inner = unwrap_ref_ty(ty);
+        if let Some(sort) = SmtSort::from_ir_ty(inner) {
+            ctx.declare_initial(path, sort);
+            return;
+        }
+        match inner {
+            IrTy::Handle(_) => {
+                let u32_sort = SmtSort::Bv {
+                    bits: 32,
+                    signed: false,
+                };
+                ctx.declare_initial(&format!("{path}.__idx"), u32_sort);
+                ctx.declare_initial(&format!("{path}.__gen"), u32_sort);
+            }
+            IrTy::Named(sname) => {
+                if let Some(st) = self.module.structs.iter().find(|s| &s.name == sname) {
+                    for f in &st.fields {
+                        let fpath = format!("{path}.{}", f.name);
+                        self.declare_ty(ctx, &fpath, &f.ty, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve_ty(&self, ctx: &FnCtx, expr: &Expr) -> Option<IrTy> {
+        let path = expr_to_path(expr)?;
+        if let Some(ty) = ctx.var_tys.get(&path) {
+            return Some(ty.clone());
+        }
+        let mut parts = path.split('.');
+        let root = parts.next()?;
+        let mut cur = ctx.var_tys.get(root)?.clone();
+        for field in parts {
+            cur = unwrap_ref_ty(&cur).clone();
+            let IrTy::Named(sname) = cur else {
+                return None;
+            };
+            let st = self.module.structs.iter().find(|s| s.name == sname)?;
+            let sf = st.fields.iter().find(|f| f.name == field)?;
+            cur = sf.ty.clone();
+        }
+        Some(cur)
+    }
+
+    fn resolve_path_array_len(&self, ctx: &FnCtx, root: &str, fields: &[String]) -> Option<usize> {
+        let mut cur = ctx.var_tys.get(root)?.clone();
+        for field in fields {
+            cur = unwrap_ref_ty(&cur).clone();
+            let IrTy::Named(sname) = cur else {
+                return None;
+            };
+            let st = self.module.structs.iter().find(|s| s.name == sname)?;
+            let sf = st.fields.iter().find(|f| f.name == *field)?;
+            cur = sf.ty.clone();
+        }
+        match unwrap_ref_ty(&cur) {
+            IrTy::Array(_, len) => Some(*len),
+            _ => None,
+        }
+    }
+
+    fn infer_expr_sort(&self, ctx: &FnCtx, expr: &Expr) -> Option<SmtSort> {
+        match expr {
+            Expr::Bool(_, _) => Some(SmtSort::Bool),
+            Expr::Int(_, _) => Some(SmtSort::Bv {
+                bits: 64,
+                signed: false,
+            }),
+            Expr::Ident(n, _) => {
+                if let Some((_sym, sort)) = ctx.ssa.get(n) {
+                    Some(*sort)
+                } else if self.consts.contains_key(n) {
+                    Some(SmtSort::Bv {
+                        bits: 64,
+                        signed: self.consts.get(n).is_some_and(|v| *v < 0),
+                    })
+                } else {
+                    None
+                }
+            }
+            Expr::Field { .. } => {
+                let p = expr_to_path(expr)?;
+                ctx.ssa.get(&p).map(|(_, s)| *s)
+            }
+            Expr::MethodCall {
+                receiver, method, ..
+            } if matches!(method.as_str(), "index" | "generation")
+                && self
+                    .resolve_ty(ctx, receiver)
+                    .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_))) =>
+            {
+                Some(SmtSort::Bv {
+                    bits: 32,
+                    signed: false,
+                })
+            }
+            Expr::Index { target, .. } => {
+                let tgt = self.resolve_ty(ctx, target)?;
+                match unwrap_ref_ty(&tgt) {
+                    IrTy::Array(elem, _) => SmtSort::from_ir_ty(elem),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn encode_expr(&self, ctx: &mut FnCtx, expr: &Expr) -> Option<EncTerm> {
+        match expr {
+            Expr::Bool(b, _) => Some(EncTerm {
+                expr: if *b {
+                    "true".to_owned()
+                } else {
+                    "false".to_owned()
+                },
+                sort: SmtSort::Bool,
+                is_lit: Some(i128::from(*b)),
+            }),
+            Expr::Int(v, _) => Some(EncTerm {
+                expr: bv_lit_i128(i128::from(*v), 64),
+                sort: SmtSort::Bv {
+                    bits: 64,
+                    signed: false,
+                },
+                is_lit: Some(i128::from(*v)),
+            }),
+            Expr::Ident(name, _) => {
+                if let Some((sym, sort)) = ctx.ssa.get(name) {
+                    Some(EncTerm {
+                        expr: sym.clone(),
+                        sort: *sort,
+                        is_lit: None,
+                    })
+                } else if let Some(&cval) = self.consts.get(name) {
+                    Some(EncTerm {
+                        expr: bv_lit_i128(cval, 64),
+                        sort: SmtSort::Bv {
+                            bits: 64,
+                            signed: cval < 0,
+                        },
+                        is_lit: Some(cval),
+                    })
+                } else {
+                    None
+                }
+            }
+            Expr::Field { .. } => {
+                let p = expr_to_path(expr)?;
+                let (sym, sort) = ctx.ssa.get(&p)?;
+                Some(EncTerm {
+                    expr: sym.clone(),
+                    sort: *sort,
+                    is_lit: None,
+                })
+            }
+            Expr::MethodCall {
+                receiver, method, ..
+            } if matches!(method.as_str(), "index" | "generation")
+                && self
+                    .resolve_ty(ctx, receiver)
+                    .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_))) =>
+            {
+                let p = expr_to_path(receiver)?;
+                let key = if method == "index" {
+                    format!("{p}.__idx")
+                } else {
+                    format!("{p}.__gen")
+                };
+                let (sym, sort) = ctx.ssa.get(&key)?;
+                Some(EncTerm {
+                    expr: sym.clone(),
+                    sort: *sort,
+                    is_lit: None,
+                })
+            }
+            Expr::Index { target, .. } => {
+                let tgt = self.resolve_ty(ctx, target)?;
+                let IrTy::Array(elem, _) = unwrap_ref_ty(&tgt) else {
+                    return None;
+                };
+                let sort = SmtSort::from_ir_ty(elem)?;
+                let sym = ctx.fresh_anon("arr_elem", sort);
+                Some(EncTerm {
+                    expr: sym,
+                    sort,
+                    is_lit: None,
+                })
+            }
+            Expr::Unary {
+                op, expr: inner, ..
+            } => {
+                let t = self.encode_expr(ctx, inner)?;
+                match op {
+                    UnOp::Not if t.sort == SmtSort::Bool => Some(EncTerm {
+                        expr: format!("(not {})", t.expr),
+                        sort: SmtSort::Bool,
+                        is_lit: None,
+                    }),
+                    UnOp::Neg => {
+                        let bits = t.sort.bits()?;
+                        if let Some(v) = t.is_lit {
+                            let neg_v = v.wrapping_neg();
+                            return Some(EncTerm {
+                                expr: bv_lit_i128(neg_v, bits),
+                                sort: SmtSort::Bv { bits, signed: true },
+                                is_lit: Some(neg_v),
+                            });
+                        }
+                        Some(EncTerm {
+                            expr: format!("(bvneg {})", t.expr),
+                            sort: t.sort,
+                            is_lit: None,
+                        })
+                    }
+                    UnOp::BitNot => {
+                        let _bits = t.sort.bits()?;
+                        Some(EncTerm {
+                            expr: format!("(bvnot {})", t.expr),
+                            sort: t.sort,
+                            is_lit: None,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            Expr::Bin { op, lhs, rhs, .. } => {
+                let lt = self.encode_expr(ctx, lhs)?;
+                let rt = self.encode_expr(ctx, rhs)?;
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    if lt.sort != SmtSort::Bool || rt.sort != SmtSort::Bool {
+                        return None;
+                    }
+                    let smt_op = if *op == BinOp::And { "and" } else { "or" };
+                    return Some(EncTerm {
+                        expr: format!("({smt_op} {} {})", lt.expr, rt.expr),
+                        sort: SmtSort::Bool,
+                        is_lit: None,
+                    });
+                }
+                if lt.sort == SmtSort::Bool && rt.sort == SmtSort::Bool {
+                    return match op {
+                        BinOp::Eq => Some(EncTerm {
+                            expr: format!("(= {} {})", lt.expr, rt.expr),
+                            sort: SmtSort::Bool,
+                            is_lit: None,
+                        }),
+                        BinOp::Ne => Some(EncTerm {
+                            expr: format!("(distinct {} {})", lt.expr, rt.expr),
+                            sort: SmtSort::Bool,
+                            is_lit: None,
+                        }),
+                        _ => None,
+                    };
+                }
+                let (le, re, common_sort) = unify_bv_pair(&lt, &rt)?;
+                let signed = matches!(common_sort, SmtSort::Bv { signed: true, .. });
+                let (expr, sort) = match op {
+                    BinOp::Add => (format!("(bvadd {le} {re})"), common_sort),
+                    BinOp::Sub => (format!("(bvsub {le} {re})"), common_sort),
+                    BinOp::Mul => (format!("(bvmul {le} {re})"), common_sort),
+                    BinOp::BitAnd => (format!("(bvand {le} {re})"), common_sort),
+                    BinOp::BitOr => (format!("(bvor {le} {re})"), common_sort),
+                    BinOp::BitXor => (format!("(bvxor {le} {re})"), common_sort),
+                    BinOp::Shl => (format!("(bvshl {le} {re})"), common_sort),
+                    BinOp::Shr => {
+                        let s = if signed { "bvashr" } else { "bvlshr" };
+                        (format!("({s} {le} {re})"), common_sort)
+                    }
+                    BinOp::Div => {
+                        let s = if signed { "bvsdiv" } else { "bvudiv" };
+                        (format!("({s} {le} {re})"), common_sort)
+                    }
+                    BinOp::Rem => {
+                        let s = if signed { "bvsrem" } else { "bvurem" };
+                        (format!("({s} {le} {re})"), common_sort)
+                    }
+                    BinOp::Eq => (format!("(= {le} {re})"), SmtSort::Bool),
+                    BinOp::Ne => (format!("(distinct {le} {re})"), SmtSort::Bool),
+                    BinOp::Lt => {
+                        let s = if signed { "bvslt" } else { "bvult" };
+                        (format!("({s} {le} {re})"), SmtSort::Bool)
+                    }
+                    BinOp::Le => {
+                        let s = if signed { "bvsle" } else { "bvule" };
+                        (format!("({s} {le} {re})"), SmtSort::Bool)
+                    }
+                    BinOp::Gt => {
+                        let s = if signed { "bvsgt" } else { "bvugt" };
+                        (format!("({s} {le} {re})"), SmtSort::Bool)
+                    }
+                    BinOp::Ge => {
+                        let s = if signed { "bvsge" } else { "bvuge" };
+                        (format!("({s} {le} {re})"), SmtSort::Bool)
+                    }
+                    BinOp::And | BinOp::Or => return None,
+                };
+                Some(EncTerm {
+                    expr,
+                    sort,
+                    is_lit: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn emit_bounds(
+        &mut self,
+        ctx: &mut FnCtx,
+        len: Option<usize>,
+        idx_expr: &Expr,
+        line: usize,
+        col: usize,
+    ) {
+        if !self.should_emit(ObligationKind::Bounds, line, col) {
+            return;
+        }
+        let Some(n) = len else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let Some(idx_t) = self.encode_expr(ctx, idx_expr) else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let SmtSort::Bv { bits, signed } = idx_t.sort else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let len_u128 = u128::try_from(n).unwrap_or(u128::MAX);
+        let neg = if signed {
+            let signed_max = 1u128 << (bits - 1);
+            let zero = bv_lit_i128(0, bits);
+            if len_u128 >= signed_max {
+                format!("(bvslt {} {zero})", idx_t.expr)
+            } else {
+                let len_bv = bv_lit_u128(len_u128, bits);
+                format!(
+                    "(or (bvslt {} {zero}) (bvsge {} {len_bv}))",
+                    idx_t.expr, idx_t.expr
+                )
+            }
+        } else if bits < 128 && len_u128 >= (1u128 << bits) {
+            "false".to_owned()
+        } else {
+            let len_bv = bv_lit_u128(len_u128, bits);
+            format!("(bvuge {} {len_bv})", idx_t.expr)
+        };
+        self.emit_query(ctx, ObligationKind::Bounds, line, col, &neg);
+    }
+
+    fn emit_div(&mut self, ctx: &mut FnCtx, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
+        if !self.should_emit(ObligationKind::DivZero, line, col) {
+            return;
+        }
+        let (Some(lt), Some(rt)) = (self.encode_expr(ctx, lhs), self.encode_expr(ctx, rhs)) else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let Some((le, re, common_sort)) = unify_bv_pair(&lt, &rt) else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let SmtSort::Bv { bits, signed } = common_sort else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let zero = bv_lit_i128(0, bits);
+        let neg = if signed {
+            let min_bv = bv_signed_min(bits);
+            let neg_one = bv_all_ones(bits);
+            format!("(or (= {re} {zero}) (and (= {le} {min_bv}) (= {re} {neg_one})))")
+        } else {
+            format!("(= {re} {zero})")
+        };
+        self.emit_query(ctx, ObligationKind::DivZero, line, col, &neg);
+    }
+
+    fn emit_shift(&mut self, ctx: &mut FnCtx, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
+        if !self.should_emit(ObligationKind::ShiftRange, line, col) {
+            return;
+        }
+        let Some(rt) = self.encode_expr(ctx, rhs) else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let SmtSort::Bv {
+            bits: rhs_bits,
+            signed: rhs_signed,
+        } = rt.sort
+        else {
+            self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+            return;
+        };
+        let lhs_bits = self
+            .infer_expr_sort(ctx, lhs)
+            .and_then(SmtSort::bits)
+            .unwrap_or(64);
+        let width_bv = bv_lit_u128(u128::from(lhs_bits), rhs_bits);
+        let neg = if rhs_signed {
+            let zero = bv_lit_i128(0, rhs_bits);
+            format!(
+                "(or (bvslt {} {zero}) (bvsge {} {width_bv}))",
+                rt.expr, rt.expr
+            )
+        } else {
+            format!("(bvuge {} {width_bv})", rt.expr)
+        };
+        self.emit_query(ctx, ObligationKind::ShiftRange, line, col, &neg);
+    }
+
+    fn emit_ensures(&mut self, ctx: &FnCtx, ret_expr: Option<&Expr>) {
+        if !self
+            .func
+            .contracts
+            .iter()
+            .any(|c| c.kind == ContractKind::Ensures)
+        {
+            return;
+        }
+        let mut r_ctx = ctx.clone();
+        if let Some(re) = ret_expr
+            && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
+            && let Some(rt) = self.encode_expr(&mut r_ctx, re)
+            && let Some(coerced) = coerce_term_to_sort(&rt, ret_sort)
+        {
+            let sym = r_ctx.fresh_sym("result", ret_sort);
+            r_ctx.asserts.push(format!("(= {sym} {coerced})"));
+            r_ctx.ssa.insert("result".to_owned(), (sym, ret_sort));
+        }
+        for ct in &self.func.contracts {
+            if ct.kind != ContractKind::Ensures {
+                continue;
+            }
+            if !self.should_emit(ObligationKind::Ensures, ct.span.line, ct.span.col) {
+                continue;
+            }
+            match self.encode_expr(&mut r_ctx, &ct.expr) {
+                Some(et) if et.sort == SmtSort::Bool => {
+                    let neg = format!("(not {})", et.expr);
+                    self.emit_query(
+                        &r_ctx,
+                        ObligationKind::Ensures,
+                        ct.span.line,
+                        ct.span.col,
+                        &neg,
+                    );
+                }
+                _ => {
+                    self.skipped_unsupported = self.skipped_unsupported.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn walk_expr(&mut self, ctx: &mut FnCtx, expr: &Expr) {
+        match expr {
+            Expr::Index {
+                target,
+                index,
+                span,
+            } => {
+                self.walk_expr(ctx, target);
+                self.walk_expr(ctx, index);
+                let len = self
+                    .resolve_ty(ctx, target)
+                    .and_then(|t| match unwrap_ref_ty(&t) {
+                        IrTy::Array(_, n) => Some(*n),
+                        _ => None,
+                    });
+                self.emit_bounds(ctx, len, index, span.line, span.col);
+            }
+            Expr::Bin { op, lhs, rhs, span } => {
+                self.walk_expr(ctx, lhs);
+                match op {
+                    BinOp::And => {
+                        let mut refined = ctx.clone();
+                        if let Some(lt) = self.encode_expr(&mut refined, lhs)
+                            && lt.sort == SmtSort::Bool
+                        {
+                            refined.asserts.push(lt.expr);
+                        }
+                        self.walk_expr(&mut refined, rhs);
+                    }
+                    BinOp::Or => {
+                        let mut refined = ctx.clone();
+                        if let Some(lt) = self.encode_expr(&mut refined, lhs)
+                            && lt.sort == SmtSort::Bool
+                        {
+                            refined.asserts.push(format!("(not {})", lt.expr));
+                        }
+                        self.walk_expr(&mut refined, rhs);
+                    }
+                    BinOp::Div | BinOp::Rem => {
+                        self.walk_expr(ctx, rhs);
+                        self.emit_div(ctx, lhs, rhs, span.line, span.col);
+                    }
+                    BinOp::Shl | BinOp::Shr => {
+                        self.walk_expr(ctx, rhs);
+                        self.emit_shift(ctx, lhs, rhs, span.line, span.col);
+                    }
+                    _ => {
+                        self.walk_expr(ctx, rhs);
+                    }
+                }
+            }
+            Expr::Unary { expr: inner, .. }
+            | Expr::Borrow { target: inner, .. }
+            | Expr::Field { target: inner, .. }
+            | Expr::Try(inner, _)
+            | Expr::ArrayRepeat { value: inner, .. } => self.walk_expr(ctx, inner),
+            Expr::Call { args, .. } => {
+                for a in args {
+                    self.walk_expr(ctx, a);
+                }
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                self.walk_expr(ctx, receiver);
+                for a in args {
+                    self.walk_expr(ctx, a);
+                }
+            }
+            Expr::ArrayLit(items, _) => {
+                for it in items {
+                    self.walk_expr(ctx, it);
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for (_, fe) in fields {
+                    self.walk_expr(ctx, fe);
+                }
+            }
+            Expr::Match {
+                scrutinee, arms, ..
+            } => {
+                self.walk_expr(ctx, scrutinee);
+                for arm in arms {
+                    let mut arm_ctx = ctx.clone();
+                    self.walk_expr(&mut arm_ctx, &arm.expr);
+                }
+            }
+            Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.walk_expr(ctx, cond);
+                let c_smt = self
+                    .encode_expr(ctx, cond)
+                    .filter(|t| t.sort == SmtSort::Bool)
+                    .map(|t| t.expr);
+                let mut t_ctx = ctx.clone();
+                if let Some(ref c) = c_smt {
+                    t_ctx.asserts.push(c.clone());
+                }
+                let mut e_ctx = ctx.clone();
+                if let Some(ref c) = c_smt {
+                    e_ctx.asserts.push(format!("(not {c})"));
+                }
+                let _ = self.walk_stmts(then_body, &mut t_ctx, false);
+                let _ = self.walk_stmts(else_body, &mut e_ctx, false);
+            }
+            Expr::Loop { body, .. } => {
+                let mut mutated = BTreeSet::new();
+                collect_mutated(body, &mut mutated);
+                for m in &mutated {
+                    ctx.havoc_prefix(m);
+                }
+                let mut l_ctx = ctx.clone();
+                let _ = self.walk_stmts(body, &mut l_ctx, false);
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_stmts(&mut self, stmts: &[Stmt], ctx: &mut FnCtx, check_tail_return: bool) -> bool {
+        let mut always_exits = false;
+        for (idx, stmt) in stmts.iter().enumerate() {
+            let is_last = idx + 1 == stmts.len();
+            match stmt {
+                Stmt::Let {
+                    name, ty, value, ..
+                } => {
+                    self.walk_expr(ctx, value);
+                    let enc = self.encode_expr(ctx, value);
+                    let declared_ty = ty.as_ref().map(IrTy::from_surface);
+                    if let Some(ref ir_ty) = declared_ty {
+                        ctx.var_tys.insert(name.clone(), ir_ty.clone());
+                    }
+                    let target_sort = declared_ty
+                        .as_ref()
+                        .and_then(SmtSort::from_ir_ty)
+                        .or_else(|| enc.as_ref().map(|e| e.sort));
+                    if let Some(sort) = target_sort {
+                        let sym = ctx.fresh_sym(name, sort);
+                        if let Some(ref et) = enc
+                            && let Some(coerced) = coerce_term_to_sort(et, sort)
+                        {
+                            ctx.asserts.push(format!("(= {sym} {coerced})"));
+                        }
+                        ctx.ssa.insert(name.clone(), (sym, sort));
+                    }
+                }
+                Stmt::Assign {
+                    name,
+                    fields,
+                    op,
+                    value,
+                    span,
+                } => {
+                    self.walk_expr(ctx, value);
+                    let path = if fields.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name}.{}", fields.join("."))
+                    };
+                    if let Some(bop) = op.to_bin_op() {
+                        let lhs_fake = Expr::Ident(path.clone(), *span);
+                        match bop {
+                            BinOp::Div | BinOp::Rem => {
+                                self.emit_div(ctx, &lhs_fake, value, span.line, span.col);
+                            }
+                            BinOp::Shl | BinOp::Shr => {
+                                self.emit_shift(ctx, &lhs_fake, value, span.line, span.col);
+                            }
+                            _ => {}
+                        }
+                        let compound = Expr::Bin {
+                            op: bop,
+                            lhs: Box::new(lhs_fake),
+                            rhs: Box::new(value.clone()),
+                            span: *span,
+                        };
+                        let enc = self.encode_expr(ctx, &compound);
+                        if let Some(sort) = ctx.ssa.get(&path).map(|(_, s)| *s) {
+                            let sym = ctx.fresh_sym(&path, sort);
+                            if let Some(ref et) = enc
+                                && let Some(coerced) = coerce_term_to_sort(et, sort)
+                            {
+                                ctx.asserts.push(format!("(= {sym} {coerced})"));
+                            }
+                            ctx.ssa.insert(path, (sym, sort));
+                        }
+                    } else {
+                        let enc = self.encode_expr(ctx, value);
+                        if let Some(sort) = ctx.ssa.get(&path).map(|(_, s)| *s) {
+                            let sym = ctx.fresh_sym(&path, sort);
+                            if let Some(ref et) = enc
+                                && let Some(coerced) = coerce_term_to_sort(et, sort)
+                            {
+                                ctx.asserts.push(format!("(= {sym} {coerced})"));
+                            }
+                            ctx.ssa.insert(path, (sym, sort));
+                        } else {
+                            ctx.havoc_prefix(&path);
+                        }
+                    }
+                }
+                Stmt::IndexAssign {
+                    name,
+                    fields,
+                    index,
+                    value,
+                    span,
+                    ..
+                } => {
+                    self.walk_expr(ctx, index);
+                    self.walk_expr(ctx, value);
+                    let len = self.resolve_path_array_len(ctx, name, fields);
+                    self.emit_bounds(ctx, len, index, span.line, span.col);
+                }
+                Stmt::Return { value, .. } => {
+                    if let Some(rv) = value {
+                        self.walk_expr(ctx, rv);
+                    }
+                    self.emit_ensures(ctx, value.as_ref());
+                    always_exits = true;
+                    break;
+                }
+                Stmt::Break(_) | Stmt::Continue(_) => {
+                    always_exits = true;
+                    break;
+                }
+                Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    body,
+                    ..
+                } => {
+                    self.walk_expr(ctx, start);
+                    self.walk_expr(ctx, end);
+                    let s_enc = self.encode_expr(ctx, start);
+                    let e_enc = self.encode_expr(ctx, end);
+                    let mut mutated = BTreeSet::new();
+                    collect_mutated(body, &mut mutated);
+                    for m in &mutated {
+                        ctx.havoc_prefix(m);
+                    }
+                    let mut b_ctx = ctx.clone();
+                    let u64_sort = SmtSort::Bv {
+                        bits: 64,
+                        signed: false,
+                    };
+                    let iv_sym = b_ctx.fresh_sym(var, u64_sort);
+                    b_ctx.var_tys.insert(var.clone(), IrTy::U64);
+                    b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), u64_sort));
+                    if let Some(ref st) = s_enc
+                        && let Some(sc) = coerce_term_to_sort(st, u64_sort)
+                    {
+                        b_ctx.asserts.push(format!("(bvuge {iv_sym} {sc})"));
+                    }
+                    if let Some(ref et) = e_enc
+                        && let Some(ec) = coerce_term_to_sort(et, u64_sort)
+                    {
+                        b_ctx.asserts.push(format!("(bvult {iv_sym} {ec})"));
+                    }
+                    let _ = self.walk_stmts(body, &mut b_ctx, false);
+                }
+                Stmt::While { cond, body, .. } => {
+                    // Sound over-approximation: havoc mutated vars, never unroll unbounded loops.
+                    let mut mutated = BTreeSet::new();
+                    collect_mutated(body, &mut mutated);
+                    for m in &mutated {
+                        ctx.havoc_prefix(m);
+                    }
+                    self.walk_expr(ctx, cond);
+                    let c_smt = self
+                        .encode_expr(ctx, cond)
+                        .filter(|t| t.sort == SmtSort::Bool)
+                        .map(|t| t.expr);
+                    let mut b_ctx = ctx.clone();
+                    if let Some(ref c) = c_smt {
+                        b_ctx.asserts.push(c.clone());
+                    }
+                    let _ = self.walk_stmts(body, &mut b_ctx, false);
+                    if let Some(c) = c_smt {
+                        ctx.asserts.push(format!("(not {c})"));
+                    }
+                }
+                Stmt::Expr(expr) => {
+                    if let Expr::If {
+                        cond,
+                        then_body,
+                        else_body,
+                        ..
+                    } = expr
+                    {
+                        self.walk_expr(ctx, cond);
+                        let c_smt = self
+                            .encode_expr(ctx, cond)
+                            .filter(|t| t.sort == SmtSort::Bool)
+                            .map(|t| t.expr);
+                        let mut t_ctx = ctx.clone();
+                        if let Some(ref c) = c_smt {
+                            t_ctx.asserts.push(c.clone());
+                        }
+                        let mut e_ctx = ctx.clone();
+                        if let Some(ref c) = c_smt {
+                            e_ctx.asserts.push(format!("(not {c})"));
+                        }
+                        let t_exit =
+                            self.walk_stmts(then_body, &mut t_ctx, check_tail_return && is_last);
+                        let e_exit =
+                            self.walk_stmts(else_body, &mut e_ctx, check_tail_return && is_last);
+                        match (t_exit, e_exit) {
+                            (true, true) => {
+                                always_exits = true;
+                                break;
+                            }
+                            (true, false) => *ctx = e_ctx,
+                            (false, true) => *ctx = t_ctx,
+                            (false, false) => {
+                                let mut mutated = BTreeSet::new();
+                                collect_mutated(then_body, &mut mutated);
+                                collect_mutated(else_body, &mut mutated);
+                                for m in &mutated {
+                                    ctx.havoc_prefix(m);
+                                }
+                            }
+                        }
+                    } else {
+                        self.walk_expr(ctx, expr);
+                        if check_tail_return && is_last && self.func.ret_ty != IrTy::Unit {
+                            self.emit_ensures(ctx, Some(expr));
+                            always_exits = true;
+                        }
+                    }
+                }
+            }
+        }
+        always_exits
+    }
+
+    fn run(&mut self) {
+        let mut ctx = FnCtx::new();
+        for (pname, pty, _) in &self.func.params {
+            self.declare_ty(&mut ctx, pname, pty, 0);
+        }
+        for ct in &self.func.contracts {
+            if ct.kind != ContractKind::Requires {
+                continue;
+            }
+            if let Some(ref fb) = ct.fallback {
+                self.walk_expr(&mut ctx, &ct.expr);
+                let g_smt = self
+                    .encode_expr(&mut ctx, &ct.expr)
+                    .filter(|t| t.sort == SmtSort::Bool)
+                    .map(|t| t.expr);
+                let mut fail_ctx = ctx.clone();
+                if let Some(ref g) = g_smt {
+                    fail_ctx.asserts.push(format!("(not {g})"));
+                }
+                // Per rfc-seam-contracts.md: `ensures` skips on `requires ... else <err>` fallback.
+                self.walk_expr(&mut fail_ctx, fb);
+                if let Some(g) = g_smt {
+                    ctx.asserts.push(g);
+                }
+            } else if let Some(req_t) = self.encode_expr(&mut ctx, &ct.expr)
+                && req_t.sort == SmtSort::Bool
+            {
+                ctx.asserts.push(req_t.expr);
+            }
+        }
+        let _ = self.walk_stmts(&self.func.body, &mut ctx, true);
+    }
+}
+
+fn bv_lit_u128(val: u128, bits: u32) -> String {
+    let masked = if bits >= 128 {
+        val
+    } else {
+        val & ((1u128 << bits) - 1)
+    };
+    format!("(_ bv{masked} {bits})")
+}
+
+fn bv_lit_i128(val: i128, bits: u32) -> String {
+    let bits_u128 = u128::from_le_bytes(val.to_le_bytes());
+    bv_lit_u128(bits_u128, bits)
+}
+
+fn bv_signed_min(bits: u32) -> String {
+    bv_lit_u128(1u128 << (bits - 1), bits)
+}
+
+fn bv_all_ones(bits: u32) -> String {
+    let mask = if bits >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << bits) - 1
+    };
+    bv_lit_u128(mask, bits)
+}
+
+fn coerce_term_to_sort(term: &EncTerm, target: SmtSort) -> Option<String> {
+    if term.sort == target {
+        return Some(term.expr.clone());
+    }
+    let SmtSort::Bv {
+        bits: target_bits, ..
+    } = target
+    else {
+        return None;
+    };
+    if let Some(v) = term.is_lit {
+        return Some(bv_lit_i128(v, target_bits));
+    }
+    let SmtSort::Bv { bits, signed } = term.sort else {
+        return None;
+    };
+    if bits == target_bits {
+        Some(term.expr.clone())
+    } else if bits < target_bits {
+        let diff = target_bits - bits;
+        let ext = if signed { "sign_extend" } else { "zero_extend" };
+        Some(format!("((_ {ext} {diff}) {})", term.expr))
+    } else {
+        Some(format!("((_ extract {} 0) {})", target_bits - 1, term.expr))
+    }
+}
+
+fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)> {
+    let SmtSort::Bv {
+        bits: lb,
+        signed: ls,
+    } = lt.sort
+    else {
+        return None;
+    };
+    let SmtSort::Bv {
+        bits: rb,
+        signed: rs,
+    } = rt.sort
+    else {
+        return None;
+    };
+    // Match integer literals directly to their peer's width and signedness.
+    if lt.is_lit.is_some() && rt.is_lit.is_none() {
+        let lval = lt.is_lit?;
+        return Some((bv_lit_i128(lval, rb), rt.expr.clone(), rt.sort));
+    }
+    if rt.is_lit.is_some() && lt.is_lit.is_none() {
+        let rval = rt.is_lit?;
+        return Some((lt.expr.clone(), bv_lit_i128(rval, lb), lt.sort));
+    }
+    let target_bits = lb.max(rb);
+    let target_signed = if lb > rb {
+        ls
+    } else if rb > lb {
+        rs
+    } else {
+        ls || rs
+    };
+    let target_sort = SmtSort::Bv {
+        bits: target_bits,
+        signed: target_signed,
+    };
+    let le = coerce_term_to_sort(lt, target_sort)?;
+    let re = coerce_term_to_sort(rt, target_sort)?;
+    Some((le, re, target_sort))
+}
+
+fn smt_ident(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    let reserved = matches!(
+        out.as_str(),
+        "let"
+            | "and"
+            | "or"
+            | "not"
+            | "bvadd"
+            | "bvsub"
+            | "bvmul"
+            | "ite"
+            | "true"
+            | "false"
+            | "assert"
+            | "exists"
+            | "forall"
+            | "as"
+            | "par"
+            | "match"
+            | "result"
+            | "div"
+            | "mod"
+            | "check-sat"
+    );
+    if out.is_empty() || reserved || out.as_bytes()[0].is_ascii_digit() {
+        format!("sn_{out}")
+    } else {
+        out
+    }
+}
+
+fn sanitize_filename(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() { "fn".to_owned() } else { out }
+}
+
+/// Emits `SMT-LIB 2.6` (`QF_BV`) queries for a lowered [`ModuleIr`].
+pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport {
+    let mut report = Smt2EmitReport::default();
+    for func in &module.functions {
+        if is_opaque_secret_fn(func) {
+            report.skipped_secret_fns = report.skipped_secret_fns.saturating_add(1);
+            continue;
+        }
+        let target_unknown = if only_unknown {
+            let analysis = analyze_function(module, func);
+            let unk: BTreeSet<(&'static str, usize, usize)> = analysis
+                .obligations
+                .into_iter()
+                .filter(|o| o.status == ObligationStatus::Unknown)
+                .map(|o| (o.kind.as_str(), o.line, o.col))
+                .collect();
+            if unk.is_empty() {
+                continue;
+            }
+            Some(unk)
+        } else {
+            None
+        };
+        let mut emitter = SmtEmitter::new(module, func, target_unknown);
+        emitter.run();
+        report.obligations.extend(emitter.obligations);
+        report.skipped_unsupported_obligations = report
+            .skipped_unsupported_obligations
+            .saturating_add(emitter.skipped_unsupported);
+    }
+    report
+}
+
+/// Emits `SMT-LIB 2.6` (`QF_BV`) queries for one `.sn` source buffer.
+pub fn emit_source_smt2(
+    file: &str,
+    src: &str,
+    profile: TargetProfile,
+    only_unknown: bool,
+) -> Result<Smt2EmitReport, Vec<Diagnostic>> {
+    let module = srx_sn::check_source_with_profile(file, src, profile)?;
+    Ok(emit_module_smt2(&module, only_unknown))
+}
+
+/// Emits `SMT-LIB 2.6` (`QF_BV`) queries for a `sn.toml` package.
+pub fn emit_package_smt2(
+    manifest_path: &Path,
+    profile: TargetProfile,
+    only_unknown: bool,
+) -> Result<Smt2EmitReport, Vec<Diagnostic>> {
+    let (_pkg, module) = srx_sn::pkg::check_package_with_profile(manifest_path, profile)?;
+    Ok(emit_module_smt2(&module, only_unknown))
+}
+
+/// Writes emitted `.smt2` scripts into `out_dir` in deterministic order.
+pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("failed creating smt2 out dir '{}': {e}", out_dir.display()))?;
+    let mut written = Vec::with_capacity(report.obligations.len());
+    for obl in &report.obligations {
+        let path = out_dir.join(&obl.filename);
+        fs::write(&path, &obl.script)
+            .map_err(|e| format!("failed writing '{}': {e}", path.display()))?;
+        written.push(path);
+    }
+    written.sort();
+    Ok(written)
+}
