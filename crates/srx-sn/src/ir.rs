@@ -11,6 +11,7 @@ mod float_check;
 mod int_narrow;
 mod int_range;
 mod names;
+mod variant_paths;
 
 /// Typed basic-block index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -999,7 +1000,9 @@ pub fn lower_and_check_with_config(
         .iter()
         .filter_map(|u| u.alias.clone().or_else(|| u.path.last().cloned()))
         .collect();
-    let mono_module = crate::mono::monomorphize_module(module)?;
+    let mut resolved = module.clone();
+    variant_paths::resolve(&mut resolved);
+    let mono_module = crate::mono::monomorphize_module(&resolved)?;
     let module = &mono_module;
     let mut errs = Vec::new();
     let mut warnings = Vec::new();

@@ -1630,3 +1630,119 @@ fn g10_ten_thousand_expanded_multitype_c11_vs_wasm_differential_parity() -> Resu
     );
     Ok(())
 }
+
+const QUALIFIED_VARIANT_SRC: &str = "\
+enum Mode { Off, Low, High }
+enum Shape { Empty, Circle(I64) }
+enum E { A, B(I64) }
+fn rank(m: Mode) -> U64 ! {} {
+    match m { Off => 10, Low => 20, High => 30 }
+}
+pub fn high_rank(x: U64) -> U64 ! {} {
+    rank(Mode::High)
+}
+pub fn is_high(x: U64) -> U64 ! {} {
+    let m: Mode = Mode::High
+    if m == High { 1 } else { 0 }
+}
+pub fn pattern_rank(x: U64) -> U64 ! {} {
+    let m: Mode = Mode::Low
+    match m { Mode::Off => 10, Mode::Low => 20, Mode::High => 30 }
+}
+pub fn radius(r: I64) -> I64 ! {} {
+    let s = Shape::Circle(r)
+    match s { Empty => -1, Circle(v) => v }
+}
+pub fn pick(x: I64) -> I64 ! {} {
+    let e = if x > 0 { E::A } else { B(x) }
+    match e { A => 7, B(v) => v }
+}
+";
+
+/// `(function, argument, expected result)` for [`QUALIFIED_VARIANT_SRC`].
+const QUALIFIED_VARIANT_CASES: [(&str, i64, i64); 6] = [
+    ("high_rank", 0, 30),
+    ("is_high", 0, 1),
+    ("pattern_rank", 0, 20),
+    ("radius", 5, 5),
+    ("pick", 3, 7),
+    ("pick", -4, -4),
+];
+
+#[test]
+fn qualified_enum_variant_paths_lower_to_their_variant_in_file_mode() -> Result<(), String> {
+    // Given: one file that uses `Enum::Variant` values, constructors, and patterns.
+    let tmp = TempDir::new("qualified")?;
+    let ir = check_source("qualified.sn", QUALIFIED_VARIANT_SRC).map_err(|e| format!("{e:?}"))?;
+
+    // When: both backends emit the file and run each case.
+    let c_art = c11::emit_c11(&ir, "qualified").map_err(|e| format!("{e:?}"))?;
+    let (c_dir, abi_dir) = (tmp.path.join("c"), tmp.path.join("abi"));
+    c11::write_artifacts(&c_art, &c_dir, &abi_dir, "qualified")?;
+    let calls: String = QUALIFIED_VARIANT_CASES
+        .iter()
+        .map(|(f, arg, _)| {
+            let ty = if *f == "radius" || *f == "pick" {
+                "int64_t"
+            } else {
+                "uint64_t"
+            };
+            format!("    printf(\"%lld\\n\", (long long)sn_{f}(({ty})({arg}LL)));\n")
+        })
+        .collect();
+    let driver = c_dir.join("driver.c");
+    fs::write(
+        &driver,
+        format!("#include <stdio.h>\n#include \"qualified.h\"\nint main(void) {{\n{calls}    return 0;\n}}\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    let c_src = c_dir.join("qualified.c");
+    let c_out = compile_and_run_c11(&c_dir, &abi_dir, &[&c_src, &driver], "qualified")?;
+
+    // Then: every case returns the value of the named variant in C11.
+    let want: Vec<String> = QUALIFIED_VARIANT_CASES
+        .iter()
+        .map(|(_, _, want)| want.to_string())
+        .collect();
+    let got: Vec<String> = String::from_utf8_lossy(&c_out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(got, want, "C11 results");
+
+    // Then: wasm emits the file and gives the same results.
+    let w_art = wasm::emit_wasm(&ir, "qualified").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+    if !has_node() {
+        eprintln!("NOTICE: node absent; skipping wasm execution.");
+        return Ok(());
+    }
+    let w_dir = tmp.path.join("w");
+    wasm::write_wasm_artifacts(&w_art, &w_dir, "qualified")?;
+    let js_calls: String = QUALIFIED_VARIANT_CASES
+        .iter()
+        .map(|(f, arg, _)| format!("out.push(BigInt.asIntN(64, e.{f}({arg}n)).toString());\n"))
+        .collect();
+    let js = format!(
+        "const fs = require('fs');\n\
+         const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n\
+         const out = [];\n{js_calls}\
+         process.stdout.write(out.join('\\n') + '\\n');\n",
+        js_path(&w_dir.join("qualified.wasm"))
+    );
+    let w_out = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let w_got: Vec<String> = String::from_utf8_lossy(&w_out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        w_got,
+        want,
+        "wasm results: {}",
+        String::from_utf8_lossy(&w_out.stderr)
+    );
+    Ok(())
+}
