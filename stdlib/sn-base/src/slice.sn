@@ -35,11 +35,14 @@ pub fn arena_reset(a: &mut FrameArena256) -> Unit ! {} {
     a.cursor = 0
 }
 
+@no_trap
 pub fn arena_alloc_zeroed(a: &mut FrameArena256, len: U32) -> Result<ArenaSlice, SliceError> ! {} requires len <= FRAME_ARENA_256_CAP else Err(SliceError::OutOfMemory) requires a.cursor <= FRAME_ARENA_256_CAP - len else Err(SliceError::OutOfMemory) {
     let start = a.cursor
     let end = start + len
-    for i in start..end {
-        a.buf[i] = 0
+    for i in 0..256 {
+        if i >= start && i < end {
+            a.buf[i] = 0
+        }
     }
     a.cursor = end
     Ok(ArenaSlice { arena_id: a.arena_id, offset: start, len: len, reserved: 0 })

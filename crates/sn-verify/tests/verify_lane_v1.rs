@@ -98,9 +98,11 @@ fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String>
     }
 
     for needle in [
-        "inline_buf_push",
-        "inline_str_push_ascii",
-        "inline_str_push_utf8",
+        "inline_buf_set",
+        "inline_buf_get",
+        "inline_str_set",
+        "inline_str_read_raw",
+        "inline_str_byte_at",
     ] {
         let matches: Vec<_> = report
             .functions
@@ -117,6 +119,33 @@ fn stdlib_sn_base_proves_math_arena_and_slab_obligations() -> Result<(), String>
             assert!(
                 fn_rep.proved > 0,
                 "expected at least one proved obligation in '{}', got {fn_rep:#?}",
+                fn_rep.name
+            );
+        }
+    }
+    for needle in [
+        "inline_buf_push",
+        "inline_buf_get",
+        "inline_str_push_ascii",
+        "inline_str_push_utf8",
+        "inline_str_is_valid_utf8",
+        "inline_str_byte_at",
+    ] {
+        let matches: Vec<_> = report
+            .functions
+            .iter()
+            .filter(|f| f.name.contains(needle))
+            .collect();
+        for fn_rep in matches {
+            assert!(
+                fn_rep.is_no_trap,
+                "expected monomorphized '{}' to be @no_trap, got {fn_rep:#?}",
+                fn_rep.name
+            );
+            assert_eq!(
+                fn_rep.verdict,
+                VerifyVerdict::Proved,
+                "expected monomorphized '{}' to be proved, got {fn_rep:#?}",
                 fn_rep.name
             );
         }
@@ -158,6 +187,15 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 .filter(|f| f.is_no_trap && f.verdict != VerifyVerdict::Proved)
                 .collect::<Vec<_>>()
         );
+        let unproved: Vec<_> = report
+            .functions
+            .iter()
+            .filter(|f| f.verdict != VerifyVerdict::Proved)
+            .collect();
+        assert!(
+            unproved.is_empty(),
+            "expected 100% proved functions in {rel}, got {unproved:#?}"
+        );
         if rel.contains("sn-base") {
             let arena_read = report
                 .find_fn("arena_read_byte")
@@ -181,10 +219,15 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                 "expected monomorphized inline_buf_get in stdlib/sn-base"
             );
             for fn_rep in buf_gets {
+                assert!(
+                    fn_rep.is_no_trap,
+                    "expected '{}' to be annotated @no_trap, got {fn_rep:#?}",
+                    fn_rep.name
+                );
                 assert_eq!(
                     fn_rep.verdict,
-                    VerifyVerdict::Unknown,
-                    "expected unannotated '{}' to stay unknown, got {fn_rep:#?}",
+                    VerifyVerdict::Proved,
+                    "expected '{}' to be proved, got {fn_rep:#?}",
                     fn_rep.name
                 );
             }

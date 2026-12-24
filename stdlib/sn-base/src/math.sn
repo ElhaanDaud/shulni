@@ -22,8 +22,9 @@ pub fn trap_sub_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires a >= 
     Ok(a - b)
 }
 
-pub fn trap_mul_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} {
-    if b != 0 && a > U64_MAX / b {
+@no_trap
+pub fn trap_mul_u64(a: U64, b: U64) -> Result<U64, TrapKind> ! {} requires b != 0 else Ok(0) {
+    if a > U64_MAX / b {
         return Err(TrapKind::MulOverflow)
     }
     Ok(a * b)

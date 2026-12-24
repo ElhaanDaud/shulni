@@ -226,12 +226,54 @@ fn sarif_multi_merges_multiple_packages_with_repo_relative_uris() -> Result<(), 
     assert_balanced_json(&stdout);
     assert!(stdout.contains("\"version\":\"2.1.0\""), "got:\n{stdout}");
     assert!(
-        stdout.contains("\"uri\":\"stdlib/sn-base/sn.toml\""),
-        "expected repo-relative URI in:\n{stdout}"
+        stdout.contains("\"results\":[]"),
+        "expected empty SARIF results for 100%-proved stdlib packages, got:\n{stdout}"
     );
     assert!(
         !stdout.contains("/Users/") && !stdout.contains("/home/"),
         "host path leaked in multi-pkg SARIF:\n{stdout}"
+    );
+
+    // Also verify multi-package SARIF emits sanitized relative URIs when findings exist.
+    let tmp = TempDir::new("sarif-multi")?;
+    let src_dir = tmp.path.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    let manifest = tmp.path.join("sn.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"unk_pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        src_dir.join("lib.sn"),
+        "pub struct B {\n    n: U32,\n    d: [U64; 4],\n}\npub fn get(b: &B, i: U32) -> U64 ! {} requires i < b.n {\n    b.d[i]\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let out2 = Command::new(bin)
+        .args(["pkg-check"])
+        .arg(&m1)
+        .arg(&manifest)
+        .args(["--sarif", "--strict-no-trap"])
+        .output()
+        .map_err(|e| format!("failed running multi-pkg sarif with finding: {e}"))?;
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let stdout2 = String::from_utf8_lossy(&out2.stdout);
+    assert_balanced_json(&stdout2);
+    assert!(
+        stdout2.contains("\"ruleId\":\"OBL_BOUNDS\""),
+        "expected OBL_BOUNDS finding in:\n{stdout2}"
+    );
+    assert!(
+        stdout2.contains("\"uri\":\"sn.toml\""),
+        "expected sanitized relative URI in:\n{stdout2}"
+    );
+    assert!(
+        !stdout2.contains("/Users/") && !stdout2.contains("/home/"),
+        "host path leaked in multi-pkg SARIF:\n{stdout2}"
     );
     Ok(())
 }

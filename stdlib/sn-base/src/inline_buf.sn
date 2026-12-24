@@ -26,14 +26,22 @@ pub fn inline_buf_capacity<T, const N: U32>(_b: &InlineBuf<T, N>) -> U32 ! {} {
     N
 }
 
+@no_trap
+fn inline_buf_set<T, const N: U32>(b: &mut InlineBuf<T, N>, idx: U32, value: T) -> Result<U32, CapacityError> ! {} requires idx < N else Err(CapacityError::Full) {
+    b.data[idx] = value
+    Ok(idx)
+}
+
+@no_trap
 pub fn inline_buf_push<T, const N: U32>(b: &mut InlineBuf<T, N>, value: T) -> Result<U32, CapacityError> ! {} requires b.len < N else Err(CapacityError::Full) {
     let idx = b.len
-    b.data[idx] = value
+    let _w = inline_buf_set(b, idx, value)?
     b.len = idx + 1
     Ok(idx)
 }
 
-pub fn inline_buf_get<T, const N: U32>(b: &InlineBuf<T, N>, idx: U32) -> Result<T, CapacityError> ! {} requires idx < b.len else Err(CapacityError::OutOfBounds) {
+@no_trap
+pub fn inline_buf_get<T, const N: U32>(b: &InlineBuf<T, N>, idx: U32) -> Result<T, CapacityError> ! {} requires idx < b.len && idx < N else Err(CapacityError::OutOfBounds) {
     Ok(b.data[idx])
 }
 

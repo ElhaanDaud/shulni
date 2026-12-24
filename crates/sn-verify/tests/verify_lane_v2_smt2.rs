@@ -248,16 +248,45 @@ fn cli_emit_smt2_file_and_stdlib_package() -> Result<(), String> {
     assert_eq!(written_paths.len(), 1);
     assert_valid_smt2(&fs::read_to_string(written_paths[0].path()).map_err(|e| e.to_string())?);
 
-    // Default unknown-only export on real stdlib/sn-base package.
+    // Default unknown-only export on 100%-proved stdlib/sn-base emits zero files;
+    // --all exports valid QF_BV SMT-LIB 2.6 files for every obligation.
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/sn.toml");
-    let out_pkg_dir = tmp.path.join("out_pkg");
+    let out_pkg_unk_dir = tmp.path.join("out_pkg_unk");
+    let pkg_unk_out = Command::new(bin)
+        .args(["emit-smt2"])
+        .arg(&manifest)
+        .arg("--out-dir")
+        .arg(&out_pkg_unk_dir)
+        .output()
+        .map_err(|e| format!("failed spawning sn-verify emit-smt2 pkg: {e}"))?;
+    assert!(
+        pkg_unk_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pkg_unk_out.stderr)
+    );
+    let pkg_unk_files: Vec<_> = if out_pkg_unk_dir.exists() {
+        fs::read_dir(&out_pkg_unk_dir)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    assert!(
+        pkg_unk_files.is_empty(),
+        "expected zero unknown-only .smt2 files for 100%-proved stdlib/sn-base, got {}",
+        pkg_unk_files.len()
+    );
+
+    let out_pkg_dir = tmp.path.join("out_pkg_all");
     let pkg_out = Command::new(bin)
         .args(["emit-smt2"])
         .arg(&manifest)
         .arg("--out-dir")
         .arg(&out_pkg_dir)
+        .arg("--all")
         .output()
-        .map_err(|e| format!("failed spawning sn-verify emit-smt2 pkg: {e}"))?;
+        .map_err(|e| format!("failed spawning sn-verify emit-smt2 pkg --all: {e}"))?;
     assert!(
         pkg_out.status.success(),
         "stderr: {}",
@@ -269,7 +298,7 @@ fn cli_emit_smt2_file_and_stdlib_package() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     assert!(
         !pkg_files.is_empty(),
-        "expected unknown-only .smt2 files for stdlib/sn-base"
+        "expected --all .smt2 files for stdlib/sn-base"
     );
     for entry in pkg_files {
         let text = fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;

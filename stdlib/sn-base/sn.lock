@@ -12,13 +12,13 @@ imports = []
 [[module]]
 name = "inline_buf"
 path = "src/inline_buf.sn"
-sha256 = "0efdecd7a396345fe755854c98ec98810b5816ef75d78373a902143d1f784be4"
+sha256 = "90ef81ada8033ff622fbca39c45ecab86a2611fdecd85d0672cb6e7a6099b53f"
 imports = ["slice"]
 
 [[module]]
 name = "inline_str"
 path = "src/inline_str.sn"
-sha256 = "71407d9463b1a984560854b52bc06761ba3f5435a23b84dae7b816eb1ee23ef6"
+sha256 = "4aa1db4e5dc695668c585fafa68b39949d943a942cdf16fc152236ceb23a51d4"
 imports = ["inline_buf", "slice"]
 
 [[module]]
@@ -30,13 +30,13 @@ imports = []
 [[module]]
 name = "math"
 path = "src/math.sn"
-sha256 = "7a126f72133a590f34a5f18eb5cff8c5a5cd0c7ec8208046bffe39922956b759"
+sha256 = "3dd9276f50283b73b81fe4c5fae97a932ab4750634df979d38878aa63b6d8b80"
 imports = []
 
 [[module]]
 name = "slice"
 path = "src/slice.sn"
-sha256 = "a5a47f7564179a5c278b7468850e77d10e4153bbc3f8a5263fefaceec89a22ac"
+sha256 = "1113485ce08f7144ebbea649d84ee92a25dbfea34dd61c3e137a2a2fda119ce0"
 imports = []
 
 [[module]]
