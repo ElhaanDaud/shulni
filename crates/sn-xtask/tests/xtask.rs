@@ -172,5 +172,42 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
         "got: {pkg_stdout}"
     );
     assert!(pkg_stdout.contains("\"no_trap\":"), "got: {pkg_stdout}");
+
+    let smt_dir =
+        std::env::temp_dir().join(format!("shulni-xtask-smt2-{}-{nanos}", std::process::id()));
+    let _ = std::fs::create_dir_all(&smt_dir);
+    let smt_in = smt_dir.join("q.sn");
+    let smt_out_dir = smt_dir.join("out");
+    std::fs::write(
+        &smt_in,
+        "pub fn idx_u32(a: [U64; 4], i: U32) -> U64 ! {} {\n    a[i]\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let smt_res = std::process::Command::new(bin)
+        .args(["verify", "emit-smt2"])
+        .arg(&smt_in)
+        .arg("--out-dir")
+        .arg(&smt_out_dir)
+        .args(["--all", "--json"])
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify emit-smt2: {e}"))?;
+    assert!(
+        smt_res.status.success(),
+        "expected exit 0 from verify emit-smt2: {}",
+        String::from_utf8_lossy(&smt_res.stderr)
+    );
+    let smt_stdout = String::from_utf8_lossy(&smt_res.stdout);
+    assert!(
+        smt_stdout.contains("\"kind\":\"OBL_BOUNDS\""),
+        "got: {smt_stdout}"
+    );
+    let entries: Vec<_> = std::fs::read_dir(&smt_out_dir)
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    assert!(!entries.is_empty(), "expected at least one .smt2 file");
+    let content = std::fs::read_to_string(entries[0].path()).map_err(|e| e.to_string())?;
+    assert!(content.contains("(set-logic QF_BV)"), "got:\n{content}");
+    let _ = std::fs::remove_dir_all(&smt_dir);
     Ok(())
 }

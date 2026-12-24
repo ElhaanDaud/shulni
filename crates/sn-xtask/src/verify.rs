@@ -13,9 +13,18 @@ const STDLIB_MANIFESTS: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerifyAction {
     Help,
-    Check { path: PathBuf },
-    PkgCheck { path: PathBuf },
+    Check {
+        path: PathBuf,
+    },
+    PkgCheck {
+        path: PathBuf,
+    },
     Stdlib,
+    EmitSmt2 {
+        path: PathBuf,
+        out_dir: PathBuf,
+        all: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +40,8 @@ pub fn print_usage() {
     println!("  check <file.sn>         Run Verify Lane V1 on a single .sn file");
     println!("  pkg-check <sn.toml>     Run Verify Lane V1 on a sn.toml package");
     println!("  stdlib                  Run Verify Lane V1 on all 4 stdlib/ packages");
+    println!("  emit-smt2 <file|sn.toml> --out-dir <dir> [--all]");
+    println!("                          Export QF_BV SMT-LIB 2.6 queries (Verify Lane V2 Phase 1)");
     println!("  --json                  Emit K-INV-12 scrubbed JSONL lines");
     println!("  --cache-dir <dir>       Enable opt-in SHA-256 verdict cache");
     println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
@@ -50,13 +61,16 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     }
 
     let mut json = false;
+    let mut all = false;
     let mut cache_dir: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
     let mut strict_no_trap = false;
     let mut target: Option<PathBuf> = None;
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
+            "--all" => all = true,
             "--strict-no-trap" => strict_no_trap = true,
             "--cache-dir" => {
                 i += 1;
@@ -64,6 +78,13 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                     return Err("Missing value for --cache-dir.".to_owned());
                 };
                 cache_dir = Some(PathBuf::from(val));
+            }
+            "--out-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --out-dir.".to_owned());
+                };
+                out_dir = Some(PathBuf::from(val));
             }
             "-h" | "--help" => {
                 return Ok(VerifyArgs {
@@ -107,6 +128,15 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 ));
             }
             VerifyAction::Stdlib
+        }
+        "emit-smt2" => {
+            let Some(path) = target else {
+                return Err("Missing <file.sn|sn.toml> path for 'verify emit-smt2'.".to_owned());
+            };
+            let Some(out_dir) = out_dir else {
+                return Err("Missing --out-dir <dir> for 'verify emit-smt2'.".to_owned());
+            };
+            VerifyAction::EmitSmt2 { path, out_dir, all }
         }
         other => return Err(format!("Unknown verify subcommand: '{other}'.")),
     };
@@ -225,6 +255,34 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        VerifyAction::EmitSmt2 { path, out_dir, all } => {
+            let manifest = build_sn_verify(repo_root)?;
+            let mut cmd = Command::new("cargo");
+            cmd.args(["run", "--quiet", "--manifest-path"])
+                .arg(&manifest)
+                .args(["--", "emit-smt2"])
+                .arg(path)
+                .arg("--out-dir")
+                .arg(out_dir);
+            if *all {
+                cmd.arg("--all");
+            }
+            if parsed.json {
+                cmd.arg("--json");
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("Failed spawning sn-verify emit-smt2: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "sn-verify emit-smt2 '{}' failed with exit {:?}.",
+                    path.display(),
+                    status.code()
+                ))
+            }
+        }
     }
 }
 
@@ -278,6 +336,23 @@ mod tests {
             help.as_ref().ok().map(|a| &a.action),
             Some(&VerifyAction::Help)
         );
+
+        let smt = parse_args(&strs(&[
+            "emit-smt2",
+            "foo.sn",
+            "--out-dir",
+            "out",
+            "--all",
+            "--json",
+        ]));
+        assert_eq!(
+            smt.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::EmitSmt2 {
+                path: PathBuf::from("foo.sn"),
+                out_dir: PathBuf::from("out"),
+                all: true,
+            })
+        );
     }
 
     #[test]
@@ -286,6 +361,9 @@ mod tests {
         assert!(parse_args(&strs(&["check"])).is_err());
         assert!(parse_args(&strs(&["pkg-check"])).is_err());
         assert!(parse_args(&strs(&["stdlib", "extra.toml"])).is_err());
+        assert!(parse_args(&strs(&["emit-smt2"])).is_err());
+        assert!(parse_args(&strs(&["emit-smt2", "a.sn"])).is_err());
+        assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--bogus"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir"])).is_err());
         assert!(parse_args(&strs(&["unknown", "a.sn"])).is_err());
