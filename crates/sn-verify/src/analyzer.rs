@@ -645,7 +645,11 @@ impl<'a> Analyzer<'a> {
         let mut r_env = env.clone();
         if let Some(re) = ret_expr {
             let (iv, form) = r_env.eval_interval(re, &self.consts);
-            r_env.set_var("result", iv, form);
+            match convert_to_ty(iv, &self.func.ret_ty) {
+                Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
+                Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
+                None => r_env.set_var("result", iv, form),
+            }
         }
         for ct in &self.func.contracts {
             if ct.kind == ContractKind::Ensures {
@@ -682,7 +686,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::Let {
                     name, ty, value, ..
                 } => {
-                    let (mut iv, form) = self.eval_expr(&env, value);
+                    let (mut iv, mut form) = self.eval_expr(&env, value);
                     let resolved_ty = if let Some(st) = ty {
                         Some(IrTy::from_surface(st))
                     } else {
@@ -692,7 +696,12 @@ impl<'a> Analyzer<'a> {
                         self.var_tys.insert(name.clone(), ir_ty.clone());
                         if let Some(t_iv) = Interval::from_ir_ty(&ir_ty) {
                             env.set_ty_bound(name, t_iv);
-                            iv = iv.intersect(t_iv);
+                        }
+                        if let Some((conv_iv, kept)) = convert_to_ty(iv, &ir_ty) {
+                            iv = conv_iv;
+                            if !kept {
+                                form = None;
+                            }
                         }
                     }
                     env.set_var(name, iv, form);
@@ -784,17 +793,22 @@ impl<'a> Analyzer<'a> {
                             BinOp::Shr => cur.iv_shr(rhs_iv),
                             _ => Interval::top(),
                         };
-                        if let Some(ty_iv) = self.var_tys.get(&path).and_then(Interval::from_ir_ty)
+                        if let Some((conv_iv, _)) =
+                            self.var_tys.get(&path).and_then(|t| convert_to_ty(next, t))
                         {
-                            next = next.intersect(ty_iv);
+                            next = conv_iv;
                         }
                         env.set_var(&path, next, None);
                     } else {
-                        let next = match self.var_tys.get(&path).and_then(Interval::from_ir_ty) {
-                            Some(t_iv) => rhs_iv.intersect(t_iv),
-                            None => rhs_iv,
-                        };
-                        env.set_var(&path, next, rhs_form);
+                        match self
+                            .var_tys
+                            .get(&path)
+                            .and_then(|t| convert_to_ty(rhs_iv, t))
+                        {
+                            Some((conv_iv, true)) => env.set_var(&path, conv_iv, rhs_form),
+                            Some((conv_iv, false)) => env.set_var(&path, conv_iv, None),
+                            None => env.set_var(&path, rhs_iv, rhs_form),
+                        }
                     }
                 }
                 Stmt::IndexAssign {
@@ -1425,6 +1439,38 @@ pub(crate) fn collect_mutated(stmts: &[Stmt], out: &mut BTreeSet<String>) {
             _ => {}
         }
     }
+}
+
+/// Models the implicit conversion of a value in `iv` to the scalar type `ty`.
+///
+/// Backend Tier 1 lowers integer arithmetic with 64-bit wraparound and lowers a
+/// narrowing or sign change as a truncating cast. Both reduce the value modulo
+/// `2^N` of the destination type. Returns the converted interval and `true` when
+/// every value in `iv` already fits `ty`, so the value (and its linear form) is
+/// unchanged. Returns `None` when `ty` is not an interval-tracked scalar type.
+fn convert_to_ty(iv: Interval, ty: &IrTy) -> Option<(Interval, bool)> {
+    let ty_iv = Interval::from_ir_ty(ty)?;
+    if !iv.is_empty() && iv.lo >= ty_iv.lo && iv.hi <= ty_iv.hi {
+        return Some((iv, true));
+    }
+    if iv.is_empty() || matches!(ty, IrTy::Bool) {
+        return Some((ty_iv, false));
+    }
+    Some((wrap_into(iv, ty_iv).unwrap_or(ty_iv), false))
+}
+
+fn wrap_into(iv: Interval, ty_iv: Interval) -> Option<Interval> {
+    let modulus = ty_iv.hi.checked_sub(ty_iv.lo)?.checked_add(1)?;
+    if iv.hi.checked_sub(iv.lo)? >= modulus {
+        return None;
+    }
+    let wrap = |v: i128| -> Option<i128> {
+        ty_iv
+            .lo
+            .checked_add(v.checked_sub(ty_iv.lo)?.rem_euclid(modulus))
+    };
+    let (lo, hi) = (wrap(iv.lo)?, wrap(iv.hi)?);
+    (lo <= hi).then_some(Interval::new(lo, hi))
 }
 
 fn widen_if_wraps(iv: Interval, scalar_ty: &IrTy) -> Option<Interval> {
