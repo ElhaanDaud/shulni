@@ -18,5 +18,5 @@ satisfies_gates = ["G0", "G2", "G5", "G14"]
 
 Run pinned 3-arm `7B`–`14B` `G2` evaluation, Pi Zero 2 W `G14` probe, and `RP2350` `G5` static `.su`/`.stack_sizes` closure.
 
-* **Completed (`G0`, `G2`, `G5`):** ARM64 `G0`/`G1` (`+0.00%` vs C11 `switch`, `p99 = 55.478 ms`), `RP2350` `G5` SRAM (`36,904 / 262,144 B`, `arm-none-eabi-gcc 16.2.0`, zero heap symbols), and `7B`/`14B` `G2` Runs 1–4 in `crates/srx-sn/bench/blood/RESULTS.md` and `G2_RESULTS.md`.
-* **Remaining (`G14`):** Physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe run and optional `raw_rust` baseline arm.
+* **Completed (`G0`, `G2`, `G5`):** ARM64 `G0`/`G1` (`+0.00%` vs C11 `switch`, `p99 = 55.478 ms`), `RP2350` `G5` SRAM (`36,904 / 262,144 B`, `arm-none-eabi-gcc 16.2.0`, zero heap symbols), all `5` `eval.yaml` arms (including `raw_rust`, `constrained_rust`, `shulni_minimal`, `shulni_with_guide_pull`, `blood_with_guide`), and GBNF-constrained `shulni_with_guide_pull` on `7B` and `14B` in `crates/srx-sn/bench/blood/RESULTS.md` and `G2_RESULTS.md`.
+* **Remaining (`G14`):** Physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe run.

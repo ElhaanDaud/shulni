@@ -142,6 +142,24 @@ This run adds explicit `bindings_rule`, `imports_rule`, and clean `else 0` synta
 * **`14B` `[SYN_EXPECTED]` drop:** `[SYN_EXPECTED]` fell from `44` (Run 3) to `28` (Run 4, `-36.4%`). `[SYN_EFFECT]` stayed near zero (`1` on `14B`, `14` on `7B`).
 * **Top Run 4 diagnostics:** Shulni `14B`: `55` `[SYN_IDENT]`, `28` `[SYN_EXPECTED]`, `18` `[SYN_ITEM]`, `12` `[IR_UNKNOWN_TYPE]`, `10` `[IR_BAD_METHOD]`. Blood `14B`: `49` `syntax_error`, `10` `unbound_name`, `5` `old_syntax`, `3` `type_mismatch`. Blood `7B`: `60` `syntax_error`, `5` `unbound_name`, `1` `type_mismatch`, `1` `old_syntax`.
 
-## 9. Follow-Up Actions
+## 9. Run 5: Complete 5-Arm Baseline (`raw_rust`) and GBNF Grammar-Constrained Shulni
 
-* Re-run `shulni_with_guide_pull` with `llguidance` EBNF masking to eliminate remaining `[SYN_IDENT]` and `[SYN_EXPECTED]` errors.
+This run measures `raw_rust` via Ollama (`rustc` graded) to complete all `5` `eval.yaml` arms and all `3` protected `tasks.yaml` arms on `7B` and `14B`. It also evaluates `shulni_with_guide_pull` under `srx-sn grammar-ebnf --gbnf` with `llama-server 1.2.0` (`build 13368`) on the local `qwen2.5-coder:7b` and `14b` GGUF blobs.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `7B` `raw_rust` (`rustc`, Ollama) | `90` | `57.78%` | `57.69%` / `57.69%` | `40.00%` `[23.33%, 56.67%]` | `44.44%` `[27.78%, 61.11%]` | `6.67%` / `6.67%` | `255.6 s` |
+| `14B` `raw_rust` (`rustc`, Ollama) | `90` | `56.67%` | `55.13%` / `70.51%` | `38.89%` `[22.22%, 54.44%]` | `56.67%` `[38.89%, 73.33%]` | `13.33%` / `13.33%` | `518.0 s` |
+| `7B` `shulni_with_guide_pull` (`srx-sn`, GBNF) | `90` | `80.00%` | `39.74%` / `41.03%` | `37.78%` `[21.11%, 55.56%]` | `40.00%` `[23.33%, 57.78%]` | `73.33%` / `73.33%` | `317.2 s` |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF) | `90` | `83.33%` | `37.18%` / `57.69%` | `37.78%` `[23.33%, 53.33%]` | `51.11%` `[35.56%, 67.78%]` | `73.33%` / `100.00%` | `732.8 s` |
+
+* **GBNF syntax elimination (`7B` and `14B`):** `[SYN_IDENT]` dropped from `43` to `0` on `7B` and from `55` to `0` on `14B`. `[SYN_EFFECT]` dropped to `0` on both tiers.
+* **GBNF `pass@repair` lift:** On `7B`, `shulni_with_guide_pull` rose from `31.11%` to `40.00%` (`+8.89 pp`). On `14B`, it rose from `35.56%` to `51.11%` (`+15.55 pp`), with `compiler_pass_repair` rising from `33.33%` to `57.69%`.
+* **GBNF vs other arms (`14B`):** Grammar-constrained `shulni_with_guide_pull` (`51.11%`) beats `blood_with_guide` (`14.44%`) by `+36.67 pp`, trails `constrained_rust` (`54.44%`) by `3.33 pp`, and trails `raw_rust` (`56.67%`) by `5.56 pp`.
+* **`pqc_opacity` (`T-21` to `T-25`):** `14B` GBNF `shulni_with_guide_pull` hit `73.33%` `pass@1` and `100.00%` `pass@repair` (`15 / 15`), vs `raw_rust` `13.33%` and `blood_with_guide` `20.00%`.
+* **Run 5 top diagnostics:** `14B` GBNF: `18` `[SYN_EXPECTED]`, `10` `[IR_BAD_METHOD]`, `9` `[IR_UNKNOWN_TYPE]`, `5` `[GEN_UNRESOLVED_TYPE]`. `7B` GBNF: `55` `[SYN_ATTR]`, `20` `[SYN_EXPECTED]`, `14` `[IR_BAD_METHOD]`, `13` `[IR_UNKNOWN_TYPE]`. `raw_rust` `14B`: `12` `[E0432]`, `9` `[E0433]`, `6` `[E0658]`, `6` `[E0599]`. `raw_rust` `7B`: `9` `[E0432]`, `8` `[E0425]`, `3` `[E0599]`, `3` `[E0384]`.
+
+## 10. Follow-Up Actions
+
+* Refine `let` mutation rules in `LLAMA_GBNF` to close the remaining `18` `[SYN_EXPECTED]` errors on `14B` and prevent duplicate `@no_trap` attributes on `7B`.
+* Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
