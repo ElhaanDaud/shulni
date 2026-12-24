@@ -6,6 +6,7 @@ pub mod highlight;
 pub mod ingest;
 pub mod manifest;
 pub mod markdown;
+pub mod nx;
 pub mod pages_deploy;
 pub mod routes;
 pub mod showcase;

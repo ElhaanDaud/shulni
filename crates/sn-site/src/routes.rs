@@ -800,6 +800,192 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
     )
 }
 
+fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> String {
+    use crate::nx::{
+        NxAccordionItem, NxBadge, NxCompare, NxCompareRow, NxGauge, NxIslandCta, NxStep,
+        NxStepper, NxTone, render_accordion, render_compare, render_gauges, render_island_cta,
+        render_stepper,
+    };
+
+    let stepper = render_stepper(&NxStepper {
+        id: "sn-flow",
+        aria_label: "Shulni compilation flow",
+        steps: &[
+            NxStep {
+                label: "Source & Effects",
+                eyebrow: "Step 01 · Explicit Boundaries",
+                title: "Parse .sn With Declared Effect Rows",
+                body: "Every public function declares its exact IO, arena, and secret effects up front so silent side effects fail at compile time.",
+                code: Some("fn render(a: &Arena) ! {} -> Frame { ... }"),
+                badges: &[
+                    NxBadge { label: "Explicit Effects", tone: NxTone::Ok },
+                    NxBadge { label: "No Hidden IO", tone: NxTone::Info },
+                ],
+            },
+            NxStep {
+                label: "Typed SSA",
+                eyebrow: "Step 02 · Shared Graph",
+                title: "Lower Into Typed SSA and Lexical Arenas",
+                body: "One typed SSA intermediate graph checks arena lifetimes and Handle<T> slots without garbage collection or borrow-checker sprawl.",
+                code: Some("srx-sn check -> TypedSsa { arenas, sccs, max_frame_bytes }"),
+                badges: &[
+                    NxBadge { label: "Lexical Arenas", tone: NxTone::Ok },
+                    NxBadge { label: "0 GC Pauses", tone: NxTone::Accent },
+                ],
+            },
+            NxStep {
+                label: "edit-CAS",
+                eyebrow: "Step 03 · Contracts & Agent Patches",
+                title: "Verify Requires/Ensures and Function Leases",
+                body: "Opt-in contracts guard pure functions while @fn:k edit-CAS leases let local 7B-14B models patch one function safely.",
+                code: Some("sn-patch --lease @render:1 --diag jsonl"),
+                badges: &[
+                    NxBadge { label: "edit-CAS Epochs", tone: NxTone::Info },
+                    NxBadge { label: "JSONL Diags", tone: NxTone::Warn },
+                ],
+            },
+            NxStep {
+                label: "C11 & WASI",
+                eyebrow: "Step 04 · Dual Backends",
+                title: "Emit Strict ISO C11 and WASI 0.3 Modules",
+                body: "Compile to -std=c11 -pedantic-errors C11 with tracked abi/*.h parity alongside deterministic WASI 0.3 modules.",
+                code: Some("cc -std=c11 -pedantic-errors -Werror out.c -o app"),
+                badges: &[
+                    NxBadge { label: "ABI Parity", tone: NxTone::Ok },
+                    NxBadge { label: "WASI 0.3", tone: NxTone::Info },
+                ],
+            },
+        ],
+    });
+
+    let compare = render_compare(&NxCompare {
+        id: "sn-compare",
+        baseline_name: "Unsafe C / GC",
+        native_name: "Shulni Target",
+        rows: &[
+            NxCompareRow {
+                metric: "RP2350 Static SRAM Budget",
+                baseline_label: "Unbounded / GC heap",
+                baseline_pct: 90,
+                native_label: "<= 256 KiB",
+                native_pct: 15,
+                delta: "Target <= 256 KiB",
+                tone: NxTone::Ok,
+            },
+            NxCompareRow {
+                metric: "Unchecked Memory / GC Pauses",
+                baseline_label: "Manual free or STW",
+                baseline_pct: 85,
+                native_label: "Lexical Arenas",
+                native_pct: 5,
+                delta: "0 unsafe Blocks",
+                tone: NxTone::Ok,
+            },
+            NxCompareRow {
+                metric: "Silent Side-Effect Isolation",
+                baseline_label: "Ambient global IO",
+                baseline_pct: 80,
+                native_label: "Declared ! {} rows",
+                native_pct: 100,
+                delta: "Fail-Closed",
+                tone: NxTone::Info,
+            },
+            NxCompareRow {
+                metric: "Local LLM Patch Stability",
+                baseline_label: "Whole-file diffs",
+                baseline_pct: 75,
+                native_label: "@fn:k CAS leases",
+                native_pct: 95,
+                delta: "Epoch Guarded",
+                tone: NxTone::Accent,
+            },
+        ],
+        evidence_summary: Some("Methodology: Measured facts vs. Target budgets"),
+        evidence_body: Some("Zero unsafe blocks in the five core workspace crates and ABI header parity are verified during every site build. RP2350 SRAM (<=256 KiB), SBC RSS (<=32 MiB), and 10k LOC static check latency (p99 <=100 ms) are target engineering budgets tracked in /gates/."),
+    });
+
+    let gauges = render_gauges(&[
+        NxGauge {
+            value: "<=256K",
+            label: "RP2350 Static SRAM",
+            status: "Target",
+            pct: 20,
+            tone: NxTone::Ok,
+            aria_label: "256 KiB static SRAM target on RP2350",
+        },
+        NxGauge {
+            value: "0",
+            label: "unsafe Blocks (Core)",
+            status: "Measured",
+            pct: 100,
+            tone: NxTone::Accent,
+            aria_label: "Zero unsafe blocks in core Shulni workspace crates",
+        },
+        NxGauge {
+            value: "<=100ms",
+            label: "10k LOC Check p99",
+            status: "Target",
+            pct: 85,
+            tone: NxTone::Info,
+            aria_label: "p99 static check target at or below 100 milliseconds for 10k lines",
+        },
+    ]);
+
+    let faq = render_accordion(
+        "sn-faq",
+        &[
+            NxAccordionItem {
+                question: "Why arenas and Handle<T> instead of lifetimes or GC?",
+                answer: "Lexical arenas give deterministic memory bounds and instant bulk reclamation with zero GC pauses and concise signatures for both humans and small local models.",
+                open: true,
+            },
+            NxAccordionItem {
+                question: "How do explicit effect rows stop silent I/O?",
+                answer: "A pure function declared with ! {} cannot call network, filesystem, or secret helpers; the compiler rejects any undeclared transitive effect with EFF_LEAK.",
+                open: false,
+            },
+            NxAccordionItem {
+                question: "Why emit strict ISO C11 alongside WASI 0.3?",
+                answer: "Strict ISO C11 runs directly on constrained MCUs, embedded boards, and existing C toolchains with verified abi/*.h headers, while WASI 0.3 serves portable sandboxes.",
+                open: false,
+            },
+            NxAccordionItem {
+                question: "How do local 7B-14B models patch Shulni safely?",
+                answer: "The compiler attaches @fn:k edit-CAS leases and emits compact JSONL diagnostics so models modify one function inside strict grammar and contract gates.",
+                open: false,
+            },
+        ],
+    );
+
+    let lab_label = format!("Open {drill_count} Interactive Labs");
+    let island = render_island_cta(&NxIslandCta {
+        eyebrow: "Airlocked Compiler Labs",
+        title: "Test Effect, Arena, and Secret Rules Live",
+        body: "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the SRI-pinned interactive compiler labs under /learn/ or inspect build-time C11 lowering in the Wave Gallery.",
+        primary_href: &resolver.href("/learn/"),
+        primary_label: &lab_label,
+        secondary_href: Some(&resolver.href("/waves/")),
+        secondary_label: Some("Inspect Wave Gallery"),
+        badges: &[
+            NxBadge { label: "SHA-256 SRI", tone: NxTone::Ok },
+            NxBadge { label: "0 Hz Idle", tone: NxTone::Info },
+            NxBadge { label: "Zero Royalties", tone: NxTone::Accent },
+        ],
+    });
+
+    format!(
+        "<section class=\"reveal-card nx-section\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">STANDARDIZED COMPILATION FLOW</div><h2>Trace One .sn Module From Effects to C11 and WASI</h2><p class=\"muted\">Shared Trinity next-gen stepper across sharbh.dev, prangri.dev, and shulni.dev — zero JavaScript.</p></div></div>\n\
+{stepper}\n</section>\n\
+<section class=\"reveal-card nx-section\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">HEAD-TO-HEAD COMPARISON</div><h2>Unsafe C / GC Runtime vs. Shulni</h2><p class=\"muted\">Toggle Split, Unsafe C / GC, or Shulni Target to compare SRAM, isolation, and patch stability.</p></div></div>\n\
+{compare}\n{gauges}\n</section>\n\
+<section class=\"reveal-card nx-section\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">PLAIN-ENGLISH FAQ</div><h2>Key Language Questions</h2></div></div>\n\
+{faq}\n{island}\n</section>\n"
+    )
+}
+
 fn render_home(
     data: &SiteData,
     bundle: &WaveBundle,
@@ -971,6 +1157,7 @@ fn render_home(
 </div>\n\
 </section>\n\
 {pitch_section}\
+{nx_sections}\
 <section id=\"quick-start\" class=\"repro-section\"><div class=\"card\"><h2>Quick Start</h2>\
 <p class=\"muted\">Build the compiler workspace and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
@@ -1008,6 +1195,7 @@ fn render_home(
         html_escape(&m.trinity_prangri),
         icon("arrow-right"),
         html_escape(&m.trinity_shulni),
+        nx_sections = render_shulni_nx_sections(drill_count, resolver),
     )
 }
 
