@@ -1,14 +1,16 @@
-//! Isolated `Verify Lane V1` pure-Rust static verifier for Shulni (`.sn`).
+//! Isolated `Verify Lane V1` and `Verify Lane V2` pure-Rust verifier for Shulni (`.sn`).
 //!
 //! Zero external crates, `#![forbid(unsafe_code)]`, zero proof-guided C11 trap elision.
 
 pub mod analyzer;
 pub mod cache;
+pub mod cvc5;
 pub mod domain;
 pub mod falsify;
 pub mod smt2;
 
 pub use analyzer::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
+pub use cvc5::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, SolverAnswer};
 pub use smt2::{
     Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,
     write_smt2_report,
@@ -20,12 +22,47 @@ use srx_sn::ir::{ModuleIr, TargetProfile};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Configuration for `Verify Lane V1` runs.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Verification lane selector (`V1` pure-Rust default, `V2` optional out-of-process `cvc5`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VerifyLane {
+    #[default]
+    V1,
+    V2,
+}
+
+impl VerifyLane {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::V1 => "v1",
+            Self::V2 => "v2",
+        }
+    }
+}
+
+/// Configuration for `Verify Lane V1` and `Verify Lane V2` runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifyConfig {
     pub cache_dir: Option<PathBuf>,
     pub profile: TargetProfile,
     pub strict_no_trap: bool,
+    pub lane: VerifyLane,
+    pub cvc5_path: Option<PathBuf>,
+    pub rlimit: u64,
+    pub timeout_ms: u64,
+}
+
+impl Default for VerifyConfig {
+    fn default() -> Self {
+        Self {
+            cache_dir: None,
+            profile: TargetProfile::default(),
+            strict_no_trap: false,
+            lane: VerifyLane::V1,
+            cvc5_path: None,
+            rlimit: cvc5::DEFAULT_RLIMIT,
+            timeout_ms: cvc5::DEFAULT_TIMEOUT_MS,
+        }
+    }
 }
 
 /// Per-function verification report.
@@ -33,6 +70,8 @@ pub struct VerifyConfig {
 pub struct FnVerifyReport {
     pub handle: String,
     pub name: String,
+    pub lane: VerifyLane,
+    pub solver_rlimit: u64,
     pub is_no_trap: bool,
     pub verdict: VerifyVerdict,
     pub proved: usize,
@@ -48,19 +87,36 @@ impl FnVerifyReport {
     /// Emits a single `K-INV-12`-scrubbed JSONL line.
     pub fn to_jsonl(&self) -> String {
         let safe_cex = scrub_secret_text(&self.cex).replace(['\n', '\r', '\t'], " ");
-        format!(
-            "{{\"h\":\"{}\",\"fn\":\"{}\",\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
-            json_escape(&self.handle),
-            json_escape(&self.name),
-            self.is_no_trap,
-            self.verdict.as_str(),
-            self.proved,
-            self.refuted,
-            self.unknown,
-            self.verify_ms,
-            self.cache_hit,
-            json_escape(&safe_cex),
-        )
+        if self.lane == VerifyLane::V2 {
+            format!(
+                "{{\"h\":\"{}\",\"fn\":\"{}\",\"lane\":\"v2\",\"solver_rlimit\":{},\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
+                json_escape(&self.handle),
+                json_escape(&self.name),
+                self.solver_rlimit,
+                self.is_no_trap,
+                self.verdict.as_str(),
+                self.proved,
+                self.refuted,
+                self.unknown,
+                self.verify_ms,
+                self.cache_hit,
+                json_escape(&safe_cex),
+            )
+        } else {
+            format!(
+                "{{\"h\":\"{}\",\"fn\":\"{}\",\"no_trap\":{},\"verdict\":\"{}\",\"proved\":{},\"refuted\":{},\"unknown\":{},\"verify_ms\":{},\"cache_hit\":{},\"cex\":\"{}\"}}",
+                json_escape(&self.handle),
+                json_escape(&self.name),
+                self.is_no_trap,
+                self.verdict.as_str(),
+                self.proved,
+                self.refuted,
+                self.unknown,
+                self.verify_ms,
+                self.cache_hit,
+                json_escape(&safe_cex),
+            )
+        }
     }
 }
 
@@ -113,13 +169,132 @@ pub fn verify_package(
     Ok(verify_module_ir(&module, config))
 }
 
+fn parse_cached_verdict(s: &str) -> VerifyVerdict {
+    match s {
+        "proved" => VerifyVerdict::Proved,
+        "refuted" => VerifyVerdict::Refuted,
+        "unsupported" => VerifyVerdict::Unsupported,
+        "unavailable" => VerifyVerdict::Unavailable,
+        _ => VerifyVerdict::Unknown,
+    }
+}
+
 /// Verifies every function in an already lowered [`ModuleIr`].
 pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerifyReport {
+    let eff_rlimit = cvc5::clamp_rlimit(config.rlimit);
+    let cvc5_bin = config
+        .cvc5_path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("cvc5"));
+    let cvc5_version = if config.lane == VerifyLane::V2 {
+        cvc5::probe_cvc5_version(&cvc5_bin)
+    } else {
+        None
+    };
+
     let mut reports = Vec::with_capacity(module.functions.len());
     for (idx, func) in module.functions.iter().enumerate() {
         let start = Instant::now();
         let handle = format!("@fn:{idx}");
         let is_no_trap = func.attrs.is_no_trap;
+        let report_rlimit = if config.lane == VerifyLane::V2 {
+            eff_rlimit
+        } else {
+            0
+        };
+
+        if config.lane == VerifyLane::V2 {
+            if let Some(ref solver_ver) = cvc5_version {
+                let key = cache::provenance_key_v2(
+                    solver_ver,
+                    eff_rlimit,
+                    &module.source_hash,
+                    &func.sig_hash,
+                    &func.contract_hash,
+                    &func.body_hash,
+                    &func.dep_env_hash,
+                    is_no_trap,
+                );
+                if let Some(dir) = &config.cache_dir
+                    && let Some(hit) = cache::load_v2(dir, &key)
+                {
+                    reports.push(FnVerifyReport {
+                        handle,
+                        name: func.name.clone(),
+                        lane: VerifyLane::V2,
+                        solver_rlimit: eff_rlimit,
+                        is_no_trap: hit.is_no_trap,
+                        verdict: parse_cached_verdict(&hit.verdict),
+                        proved: hit.proved,
+                        refuted: hit.refuted,
+                        unknown: hit.unknown,
+                        verify_ms: elapsed_ms(start),
+                        cache_hit: true,
+                        cex: hit.cex,
+                        obligations: Vec::new(),
+                    });
+                    continue;
+                }
+                let v1 = analyzer::analyze_function(module, func);
+                let res = cvc5::refine_function_with_v2(
+                    module,
+                    func,
+                    v1,
+                    &cvc5_bin,
+                    eff_rlimit,
+                    config.timeout_ms,
+                );
+                if let Some(dir) = &config.cache_dir {
+                    let entry = cache::CachedVerdict {
+                        is_no_trap,
+                        verdict: res.verdict.as_str().to_owned(),
+                        proved: res.proved,
+                        refuted: res.refuted,
+                        unknown: res.unknown,
+                        cex: res.cex.clone(),
+                    };
+                    let _ = cache::store_v2(dir, &key, &entry);
+                }
+                reports.push(FnVerifyReport {
+                    handle,
+                    name: func.name.clone(),
+                    lane: VerifyLane::V2,
+                    solver_rlimit: eff_rlimit,
+                    is_no_trap,
+                    verdict: res.verdict,
+                    proved: res.proved,
+                    refuted: res.refuted,
+                    unknown: res.unknown,
+                    verify_ms: elapsed_ms(start),
+                    cache_hit: false,
+                    cex: res.cex,
+                    obligations: res.obligations,
+                });
+            } else {
+                // Graceful degradation: keep V1 verdicts, mark V1-unknown as unavailable (uncached).
+                let mut res = analyzer::analyze_function(module, func);
+                if res.verdict == VerifyVerdict::Unknown {
+                    res.verdict = VerifyVerdict::Unavailable;
+                }
+                reports.push(FnVerifyReport {
+                    handle,
+                    name: func.name.clone(),
+                    lane: VerifyLane::V2,
+                    solver_rlimit: eff_rlimit,
+                    is_no_trap,
+                    verdict: res.verdict,
+                    proved: res.proved,
+                    refuted: res.refuted,
+                    unknown: res.unknown,
+                    verify_ms: elapsed_ms(start),
+                    cache_hit: false,
+                    cex: res.cex,
+                    obligations: res.obligations,
+                });
+            }
+            continue;
+        }
+
         let key = cache::provenance_key(
             &module.source_hash,
             &func.sig_hash,
@@ -132,17 +307,13 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
         if let Some(dir) = &config.cache_dir
             && let Some(hit) = cache::load(dir, &key)
         {
-            let verdict = match hit.verdict.as_str() {
-                "proved" => VerifyVerdict::Proved,
-                "refuted" => VerifyVerdict::Refuted,
-                "unsupported" => VerifyVerdict::Unsupported,
-                _ => VerifyVerdict::Unknown,
-            };
             reports.push(FnVerifyReport {
                 handle,
                 name: func.name.clone(),
+                lane: VerifyLane::V1,
+                solver_rlimit: report_rlimit,
                 is_no_trap: hit.is_no_trap,
-                verdict,
+                verdict: parse_cached_verdict(&hit.verdict),
                 proved: hit.proved,
                 refuted: hit.refuted,
                 unknown: hit.unknown,
@@ -169,6 +340,8 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
         reports.push(FnVerifyReport {
             handle,
             name: func.name.clone(),
+            lane: VerifyLane::V1,
+            solver_rlimit: report_rlimit,
             is_no_trap,
             verdict: res.verdict,
             proved: res.proved,

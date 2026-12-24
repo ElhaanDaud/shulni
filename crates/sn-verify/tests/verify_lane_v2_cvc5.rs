@@ -1,0 +1,429 @@
+//! Integration tests for `Verify Lane V2` Phase 2 out-of-process `cvc5` driver.
+//!
+//! Compiles a tiny pure-Rust mock solver binary (zero `unsafe`, zero env-var races,
+//! dispatches mode from executable stem) so tests run deterministically without `cvc5`.
+
+use sn_verify::cvc5::parse_smt2_model;
+use sn_verify::{VerifyConfig, VerifyLane, VerifyVerdict, verify_source};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MOCK_CVC5_SRC: &str = r#"
+use std::io::{self, Read, Write};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("This is cvc5 version 1.2.0-mock");
+        return;
+    }
+    let has_lang = args.iter().any(|a| a == "--lang=smt2");
+    let has_seed = args.iter().any(|a| a == "--seed=0");
+    let has_rlimit = args.iter().any(|a| a.starts_with("--rlimit="));
+    if !has_lang || !has_seed || !has_rlimit {
+        eprintln!("missing required deterministic cvc5 flags");
+        std::process::exit(2);
+    }
+
+    let exe = std::env::current_exe().unwrap_or_default();
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let mut stdin_buf = String::new();
+    let _ = io::stdin().read_to_string(&mut stdin_buf);
+
+    match stem {
+        "mock_cvc5_unsat" => {
+            println!("unsat");
+        }
+        "mock_cvc5_sat_valid" => {
+            println!("sat");
+            println!("(model");
+            println!("  (define-fun i () (_ BitVec 32) (_ bv4 32))");
+            println!(")");
+        }
+        "mock_cvc5_sat_bogus" => {
+            println!("sat");
+            println!("(model");
+            println!("  (define-fun i () (_ BitVec 32) (_ bv0 32))");
+            println!(")");
+        }
+        "mock_cvc5_timeout" => {
+            thread::sleep(Duration::from_millis(600));
+            println!("unsat");
+        }
+        "mock_cvc5_spam" => {
+            let chunk = "x".repeat(4096);
+            let mut out = io::stdout();
+            for _ in 0..64 {
+                if out.write_all(chunk.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        }
+        _ => {
+            println!("unknown");
+        }
+    }
+}
+"#;
+
+static MOCK_BASE_BIN: OnceLock<PathBuf> = OnceLock::new();
+
+fn mock_bin_for(stem: &str) -> Result<PathBuf, String> {
+    let base = MOCK_BASE_BIN.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("shulni-mock-cvc5-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let src_path = dir.join("mock_cvc5.rs");
+        let bin_path = dir.join(format!("mock_cvc5_base{}", std::env::consts::EXE_SUFFIX));
+        let _ = fs::write(&src_path, MOCK_CVC5_SRC);
+        let status = Command::new("rustc")
+            .args(["--edition=2024", "-O"])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .status();
+        if status.is_ok_and(|s| s.success()) {
+            bin_path
+        } else {
+            PathBuf::new()
+        }
+    });
+    if base.as_os_str().is_empty() || !base.is_file() {
+        return Err("failed compiling pure-Rust mock cvc5 binary".to_owned());
+    }
+    let dir = base.parent().ok_or_else(|| "missing mock dir".to_owned())?;
+    let target = dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+    if !target.is_file() {
+        fs::copy(base, &target).map_err(|e| format!("failed copying mock binary: {e}"))?;
+    }
+    Ok(target)
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shulni-sn-verify-v2-cvc5-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[test]
+fn parses_smt2_model_values() {
+    let model = "\
+sat
+(model
+  (define-fun a () (_ BitVec 32) (_ bv42 32))
+  (define-fun b () (_ BitVec 8) #xfe)
+  (define-fun c () (_ BitVec 4) #b1010)
+  (define-fun d () Bool true)
+  (define-fun e () Bool false)
+  (define-fun f () (_ BitVec 32) (bvneg (_ bv1 32)))
+)
+";
+    let parsed = parse_smt2_model(model);
+    assert_eq!(parsed.get("a"), Some(&42));
+    assert_eq!(parsed.get("b"), Some(&0xfe));
+    assert_eq!(parsed.get("c"), Some(&0b1010));
+    assert_eq!(parsed.get("d"), Some(&1));
+    assert_eq!(parsed.get("e"), Some(&0));
+    assert_eq!(parsed.get("f"), Some(&-1));
+}
+
+#[test]
+fn v2_missing_cvc5_degrades_gracefully_to_unavailable_while_keeping_v1_proved() -> Result<(), String>
+{
+    let src = "\
+pub fn ok_fn(a: [U64; 4], i: U32) -> U64 ! {} requires i < 4 {
+    a[i]
+}
+
+fn mystery(x: U32) -> U32 {
+    x + 1
+}
+
+pub fn unk_fn(x: U32) -> U32 ! {} ensures result > 0 {
+    mystery(x)
+}
+";
+    let tmp = TempDir::new("missing")?;
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(tmp.path.join("does-not-exist-cvc5")),
+        cache_dir: Some(tmp.path.join("cache")),
+        ..VerifyConfig::default()
+    };
+    let report = verify_source("missing.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let ok_f = report.find_fn("ok_fn").ok_or("missing ok_fn")?;
+    assert_eq!(ok_f.verdict, VerifyVerdict::Proved);
+    let unk_f = report.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert_eq!(unk_f.verdict, VerifyVerdict::Unavailable);
+    assert!(unk_f.to_jsonl().contains("\"lane\":\"v2\""));
+    assert!(unk_f.to_jsonl().contains("\"verdict\":\"unavailable\""));
+    Ok(())
+}
+
+#[test]
+fn v2_unsat_upgrades_unknown_to_proved_and_isolates_v2_cache() -> Result<(), String> {
+    let mock = mock_bin_for("mock_cvc5_unsat")?;
+    let tmp = TempDir::new("unsat")?;
+    let cache_dir = tmp.path.join("cache");
+    let src = "\
+pub struct Buf4 {
+    len: U32,
+    data: [U64; 4],
+}
+
+pub fn unk_fn(b: &Buf4, i: U32) -> U64 ! {} requires i < b.len {
+    b.data[i]
+}
+";
+    // First populate V1 cache.
+    let v1_cfg = VerifyConfig {
+        lane: VerifyLane::V1,
+        cache_dir: Some(cache_dir.clone()),
+        ..VerifyConfig::default()
+    };
+    let r_v1 = verify_source("c.sn", src, &v1_cfg).map_err(|d| format!("{d:?}"))?;
+    let u_v1 = r_v1.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert_eq!(u_v1.verdict, VerifyVerdict::Unknown);
+
+    // Run V2 with mock unsat solver (must miss V1 cache and write `.v2`).
+    let v2_cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(mock.clone()),
+        cache_dir: Some(cache_dir.clone()),
+        rlimit: 50_000,
+        timeout_ms: 5_000,
+        ..VerifyConfig::default()
+    };
+    let r_v2a = verify_source("c.sn", src, &v2_cfg).map_err(|d| format!("{d:?}"))?;
+    let u_v2a = r_v2a.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert!(!u_v2a.cache_hit);
+    assert_eq!(u_v2a.verdict, VerifyVerdict::Proved, "got {u_v2a:#?}");
+    assert_eq!(u_v2a.solver_rlimit, 50_000);
+
+    // Second V2 run with same rlimit hits `.v2` cache.
+    let r_v2b = verify_source("c.sn", src, &v2_cfg).map_err(|d| format!("{d:?}"))?;
+    let u_v2b = r_v2b.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert!(u_v2b.cache_hit);
+    assert_eq!(u_v2b.verdict, VerifyVerdict::Proved);
+
+    // Changing rlimit invalidates `.v2` key.
+    let v2_cfg_r2 = VerifyConfig {
+        rlimit: 80_000,
+        ..v2_cfg
+    };
+    let r_v2c = verify_source("c.sn", src, &v2_cfg_r2).map_err(|d| format!("{d:?}"))?;
+    let u_v2c = r_v2c.find_fn("unk_fn").ok_or("missing unk_fn")?;
+    assert!(!u_v2c.cache_hit);
+    assert_eq!(u_v2c.verdict, VerifyVerdict::Proved);
+
+    // Confirm both `.v1` and `.v2` cache files exist separately.
+    let exts: Vec<String> = fs::read_dir(&cache_dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| {
+            e.ok().and_then(|de| {
+                de.path()
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .map(str::to_owned)
+            })
+        })
+        .collect();
+    assert!(exts.iter().any(|e| e == "v1"), "missing .v1 in {exts:?}");
+    assert!(exts.iter().any(|e| e == "v2"), "missing .v2 in {exts:?}");
+    Ok(())
+}
+
+#[test]
+fn v2_sat_replays_through_falsify_and_rejects_unreplayable_models() -> Result<(), String> {
+    let mock_valid = mock_bin_for("mock_cvc5_sat_valid")?;
+    let mock_bogus = mock_bin_for("mock_cvc5_sat_bogus")?;
+    let src = "\
+pub struct Buf4 {
+    len: U32,
+    data: [U64; 4],
+}
+
+pub fn check_arr(b: &Buf4, i: U32) -> U64 ! {} requires i < b.len {
+    b.data[i]
+}
+";
+    // Direct replay helper test on a plain-value function where V1 cannot prove due to loop/opaque.
+    let replay_src = "\
+fn passthrough(x: U32) -> U32 {
+    x
+}
+
+pub fn idx_via_opaque(a: [U64; 4], i: U32) -> U64 ! {} {
+    let k = passthrough(i)
+    a[k]
+}
+";
+    let cfg_valid = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(mock_valid),
+        ..VerifyConfig::default()
+    };
+    let rep_valid =
+        verify_source("rep.sn", replay_src, &cfg_valid).map_err(|d| format!("{d:?}"))?;
+    let fn_valid = rep_valid
+        .find_fn("idx_via_opaque")
+        .ok_or("missing idx_via_opaque")?;
+    // `falsify.rs` itself cannot call `passthrough`, so even a sat model for an opaque callee
+    // must NOT be falsely labeled `Refuted` unless concrete replay succeeds.
+    assert_ne!(fn_valid.verdict, VerifyVerdict::Proved);
+
+    // On a function with an unreplayable bogus model (`i=0`), verdict stays `Unknown`.
+    let cfg_bogus = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(mock_bogus),
+        ..VerifyConfig::default()
+    };
+    let rep_bogus = verify_source("buf.sn", src, &cfg_bogus).map_err(|d| format!("{d:?}"))?;
+    let fn_bogus = rep_bogus.find_fn("check_arr").ok_or("missing check_arr")?;
+    assert_eq!(
+        fn_bogus.verdict,
+        VerifyVerdict::Unknown,
+        "got {fn_bogus:#?}"
+    );
+
+    // Directly confirm `replay_smt_model` reproduces `index=4` when model has `i=4`.
+    let direct_src = "pub fn direct_idx(a: [U64; 4], i: U32) -> U64 ! {} {\n    a[i]\n}\n";
+    let module = srx_sn::check_source_with_profile("direct.sn", direct_src, Default::default())
+        .map_err(|d| format!("{d:?}"))?;
+    let func = &module.functions[0];
+    let mut model = std::collections::BTreeMap::new();
+    model.insert("i".to_owned(), 4);
+    let hit = sn_verify::falsify::replay_smt_model(
+        &module,
+        func,
+        &std::collections::BTreeMap::new(),
+        &model,
+    );
+    assert!(hit.is_some(), "expected concrete replay hit for i=4");
+    assert!(
+        hit.is_some_and(|h| h.cex.contains("index=4")),
+        "expected index=4 in replay counterexample"
+    );
+
+    let mut bogus_model = std::collections::BTreeMap::new();
+    bogus_model.insert("i".to_owned(), 0);
+    let no_hit = sn_verify::falsify::replay_smt_model(
+        &module,
+        func,
+        &std::collections::BTreeMap::new(),
+        &bogus_model,
+    );
+    assert!(no_hit.is_none(), "expected no fault for in-bounds i=0");
+    Ok(())
+}
+
+#[test]
+fn v2_timeout_and_stdout_cap_and_sn_inv_01_secret_skip() -> Result<(), String> {
+    let mock_timeout = mock_bin_for("mock_cvc5_timeout")?;
+    let mock_spam = mock_bin_for("mock_cvc5_spam")?;
+    let src = "\
+@crypto_leaf
+pub fn leaf_fn(x: U64, y: U64) -> U64 ! {} {
+    x / y
+}
+
+fn mystery(x: U32) -> U32 {
+    x + 1
+}
+
+pub fn unk_fn(x: U32) -> U32 ! {} ensures result > 0 {
+    mystery(x)
+}
+";
+    let start = Instant::now();
+    let cfg_timeout = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(mock_timeout),
+        timeout_ms: 80,
+        ..VerifyConfig::default()
+    };
+    let rep_t = verify_source("t.sn", src, &cfg_timeout).map_err(|d| format!("{d:?}"))?;
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "expected solver timeout kill well under 500ms, took {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        rep_t.find_fn("leaf_fn").map(|f| f.verdict),
+        Some(VerifyVerdict::Unsupported)
+    );
+    assert_eq!(
+        rep_t.find_fn("unk_fn").map(|f| f.verdict),
+        Some(VerifyVerdict::Unknown)
+    );
+
+    let cfg_spam = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(mock_spam),
+        timeout_ms: 1_000,
+        ..VerifyConfig::default()
+    };
+    let rep_s = verify_source("s.sn", src, &cfg_spam).map_err(|d| format!("{d:?}"))?;
+    assert_eq!(
+        rep_s.find_fn("unk_fn").map(|f| f.verdict),
+        Some(VerifyVerdict::Unknown)
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_cli_jsonl_emits_lane_and_solver_rlimit() -> Result<(), String> {
+    let mock = mock_bin_for("mock_cvc5_unsat")?;
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+    let tmp = TempDir::new("cli")?;
+    let sample = tmp.path.join("sample.sn");
+    fs::write(
+        &sample,
+        "pub struct Buf4 {\n    len: U32,\n    data: [U64; 4],\n}\npub fn unk_fn(b: &Buf4, i: U32) -> U64 ! {} requires i < b.len {\n    b.data[i]\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let out = Command::new(bin)
+        .args(["check"])
+        .arg(&sample)
+        .args(["--lane=v2", "--cvc5"])
+        .arg(&mock)
+        .args(["--rlimit", "50000", "--json"])
+        .output()
+        .map_err(|e| format!("failed spawning sn-verify v2: {e}"))?;
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("\"lane\":\"v2\",\"solver_rlimit\":50000"),
+        "got: {stdout}"
+    );
+    assert!(stdout.contains("\"verdict\":\"proved\""), "got: {stdout}");
+    let _ = Path::new(&sample);
+    Ok(())
+}

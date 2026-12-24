@@ -852,3 +852,119 @@ pub fn try_falsify(
     }
     None
 }
+
+fn interpret_model_int(raw: i128, ty: &IrTy) -> Option<Val> {
+    let u = u128::from_le_bytes(raw.to_le_bytes());
+    match ty {
+        IrTy::Bool => Some(Val::Bool(raw != 0)),
+        IrTy::U8 => Some(Val::Int(i128::from((u & 0xff) as u8))),
+        IrTy::U16 => Some(Val::Int(i128::from((u & 0xffff) as u16))),
+        IrTy::U32 => Some(Val::Int(i128::from((u & 0xffff_ffff) as u32))),
+        IrTy::U64 => Some(Val::Int(i128::from((u & 0xffff_ffff_ffff_ffff) as u64))),
+        IrTy::I8 => Some(Val::Int(i128::from((u & 0xff) as u8 as i8))),
+        IrTy::I16 => Some(Val::Int(i128::from((u & 0xffff) as u16 as i16))),
+        IrTy::I32 => Some(Val::Int(i128::from((u & 0xffff_ffff) as u32 as i32))),
+        IrTy::I64 => Some(Val::Int(i128::from(
+            (u & 0xffff_ffff_ffff_ffff) as u64 as i64,
+        ))),
+        _ => None,
+    }
+}
+
+fn default_val(module: &ModuleIr, ty: &IrTy, depth: usize) -> Option<Val> {
+    if depth >= 8 {
+        return None;
+    }
+    match ty {
+        IrTy::Bool => Some(Val::Bool(false)),
+        IrTy::U8
+        | IrTy::U16
+        | IrTy::U32
+        | IrTy::U64
+        | IrTy::I8
+        | IrTy::I16
+        | IrTy::I32
+        | IrTy::I64 => Some(Val::Int(0)),
+        IrTy::Array(inner, len) if *len <= 64 => {
+            let elem = default_val(module, inner, depth + 1)?;
+            Some(Val::Arr(vec![elem; *len]))
+        }
+        IrTy::Ref { inner, .. } => default_val(module, inner, depth + 1),
+        IrTy::Named(sname) => {
+            let st = module.structs.iter().find(|s| &s.name == sname)?;
+            let mut map = BTreeMap::new();
+            for f in &st.fields {
+                map.insert(f.name.clone(), default_val(module, &f.ty, depth + 1)?);
+            }
+            Some(Val::Struct(map))
+        }
+        _ => None,
+    }
+}
+
+fn build_val_from_model(
+    module: &ModuleIr,
+    ty: &IrTy,
+    path: &str,
+    assignments: &BTreeMap<String, i128>,
+    depth: usize,
+) -> Option<Val> {
+    if depth >= 8 {
+        return None;
+    }
+    match ty {
+        IrTy::Bool
+        | IrTy::U8
+        | IrTy::U16
+        | IrTy::U32
+        | IrTy::U64
+        | IrTy::I8
+        | IrTy::I16
+        | IrTy::I32
+        | IrTy::I64 => {
+            let key = crate::smt2::smt_ident(path);
+            let raw = assignments.get(&key).copied().unwrap_or(0);
+            interpret_model_int(raw, ty)
+        }
+        IrTy::Array(inner, len) if *len <= 64 => {
+            let elem = default_val(module, inner, depth + 1)?;
+            Some(Val::Arr(vec![elem; *len]))
+        }
+        IrTy::Ref { inner, .. } => {
+            build_val_from_model(module, inner, path, assignments, depth + 1)
+        }
+        IrTy::Named(sname) => {
+            let st = module.structs.iter().find(|s| &s.name == sname)?;
+            let mut map = BTreeMap::new();
+            for f in &st.fields {
+                let fpath = format!("{path}.{}", f.name);
+                map.insert(
+                    f.name.clone(),
+                    build_val_from_model(module, &f.ty, &fpath, assignments, depth + 1)?,
+                );
+            }
+            Some(Val::Struct(map))
+        }
+        _ => None,
+    }
+}
+
+/// Replays a `cvc5` `sat` model through the concrete interpreter.
+///
+/// Returns `Some(hit)` only when concrete execution reproduces a genuine fault.
+pub fn replay_smt_model(
+    module: &ModuleIr,
+    func: &FnIr,
+    consts: &BTreeMap<String, i128>,
+    assignments: &BTreeMap<String, i128>,
+) -> Option<FalsificationHit> {
+    if !func.declared_effects.is_empty() || !func.inferred_effects.is_empty() {
+        return None;
+    }
+    let mut env = BTreeMap::new();
+    for (pname, pty, _) in &func.params {
+        let val = build_val_from_model(module, pty, pname, assignments, 0)?;
+        env.insert(pname.clone(), val);
+    }
+    run_one_input(func, consts, &env)
+}

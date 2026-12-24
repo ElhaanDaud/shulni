@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const VERIFIER_VERSION: &str = "sn-verify-v1.2";
+pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.0";
 
 /// Multi-input provenance record stored per cached function verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +20,7 @@ pub struct CachedVerdict {
     pub cex: String,
 }
 
-/// Computes the deterministic SHA-256 provenance cache key for one function.
+/// Computes the deterministic SHA-256 provenance cache key for `Verify Lane V1`.
 pub fn provenance_key(
     source_hash: &str,
     sig_hash: &str,
@@ -34,8 +35,42 @@ pub fn provenance_key(
     sha256_hex(payload.as_bytes())
 }
 
+/// Computes the deterministic SHA-256 provenance cache key for `Verify Lane V2`.
+#[allow(clippy::too_many_arguments)]
+pub fn provenance_key_v2(
+    cvc5_version: &str,
+    rlimit: u64,
+    source_hash: &str,
+    sig_hash: &str,
+    contract_hash: &str,
+    body_hash: &str,
+    dep_env_hash: &str,
+    is_no_trap: bool,
+) -> String {
+    let payload = format!(
+        "{VERIFIER_VERSION_V2}\n{cvc5_version}\nrlimit={rlimit}\n{source_hash}\n{sig_hash}\n{contract_hash}\n{body_hash}\n{dep_env_hash}\nno_trap={is_no_trap}"
+    );
+    sha256_hex(payload.as_bytes())
+}
+
 pub fn load(cache_dir: &Path, key: &str) -> Option<CachedVerdict> {
-    let path = cache_dir.join(format!("{key}.v1"));
+    load_ext(cache_dir, key, "v1")
+}
+
+pub fn store(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<(), String> {
+    store_ext(cache_dir, key, "v1", entry)
+}
+
+pub fn load_v2(cache_dir: &Path, key: &str) -> Option<CachedVerdict> {
+    load_ext(cache_dir, key, "v2")
+}
+
+pub fn store_v2(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<(), String> {
+    store_ext(cache_dir, key, "v2", entry)
+}
+
+fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
+    let path = cache_dir.join(format!("{key}.{ext}"));
     let text = fs::read_to_string(path).ok()?;
     let mut is_no_trap: Option<bool> = None;
     let mut verdict: Option<String> = None;
@@ -72,7 +107,7 @@ pub fn load(cache_dir: &Path, key: &str) -> Option<CachedVerdict> {
     })
 }
 
-pub fn store(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<(), String> {
+fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> Result<(), String> {
     fs::create_dir_all(cache_dir)
         .map_err(|e| format!("failed creating cache dir '{}': {e}", cache_dir.display()))?;
     let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
@@ -84,8 +119,8 @@ pub fn store(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<(), S
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = cache_dir.join(format!("{key}.{}.{nanos}.tmp", std::process::id()));
-    let dst = cache_dir.join(format!("{key}.v1"));
+    let tmp = cache_dir.join(format!("{key}.{ext}.{}.{nanos}.tmp", std::process::id()));
+    let dst = cache_dir.join(format!("{key}.{ext}"));
     fs::write(&tmp, body).map_err(|e| format!("failed writing cache temp file: {e}"))?;
     fs::rename(&tmp, &dst).map_err(|e| format!("failed renaming cache file: {e}"))?;
     Ok(())

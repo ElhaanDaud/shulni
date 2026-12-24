@@ -48,6 +48,7 @@ pub enum VerifyVerdict {
     Refuted,
     Unknown,
     Unsupported,
+    Unavailable,
 }
 
 impl VerifyVerdict {
@@ -57,6 +58,7 @@ impl VerifyVerdict {
             Self::Refuted => "refuted",
             Self::Unknown => "unknown",
             Self::Unsupported => "unsupported",
+            Self::Unavailable => "unavailable",
         }
     }
 }

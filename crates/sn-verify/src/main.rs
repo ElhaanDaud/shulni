@@ -1,8 +1,8 @@
-//! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 Phase 1 `emit-smt2`.
+//! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 `cvc5` / `emit-smt2`.
 
 use sn_verify::{
-    VerifyConfig, emit_package_smt2, emit_source_smt2, verify_package, verify_source,
-    write_smt2_report,
+    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, VerifyConfig, VerifyLane, emit_package_smt2,
+    emit_source_smt2, verify_package, verify_source, write_smt2_report,
 };
 use std::env;
 use std::ffi::OsStr;
@@ -10,11 +10,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+fn parse_lane(raw: &str) -> Option<VerifyLane> {
+    match raw {
+        "v1" | "V1" => Some(VerifyLane::V1),
+        "v2" | "V2" => Some(VerifyLane::V2),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
-            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir>> [--json] [--cache-dir <dir>] [--strict-no-trap] [--all]"
+            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir>> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--cache-dir <dir>] [--strict-no-trap] [--all]"
         );
         return ExitCode::from(2);
     }
@@ -26,12 +34,68 @@ fn main() -> ExitCode {
     let mut all = false;
     let mut strict_no_trap = false;
     let mut cache_dir: Option<PathBuf> = None;
+    let mut lane = VerifyLane::V1;
+    let mut cvc5_path: Option<PathBuf> = None;
+    let mut rlimit = DEFAULT_RLIMIT;
+    let mut timeout_ms = DEFAULT_TIMEOUT_MS;
     let mut i = 1usize;
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
             "--all" => all = true,
             "--strict-no-trap" => strict_no_trap = true,
+            "--lane" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: missing value for --lane");
+                    return ExitCode::from(2);
+                };
+                let Some(parsed) = parse_lane(val) else {
+                    eprintln!("error: invalid --lane '{val}' (expected v1 or v2)");
+                    return ExitCode::from(2);
+                };
+                lane = parsed;
+            }
+            arg if arg.starts_with("--lane=") => {
+                let val = &arg["--lane=".len()..];
+                let Some(parsed) = parse_lane(val) else {
+                    eprintln!("error: invalid --lane '{val}' (expected v1 or v2)");
+                    return ExitCode::from(2);
+                };
+                lane = parsed;
+            }
+            "--cvc5" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: missing value for --cvc5");
+                    return ExitCode::from(2);
+                };
+                cvc5_path = Some(PathBuf::from(val));
+            }
+            "--rlimit" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: missing value for --rlimit");
+                    return ExitCode::from(2);
+                };
+                let Ok(n) = val.parse::<u64>() else {
+                    eprintln!("error: invalid --rlimit '{val}'");
+                    return ExitCode::from(2);
+                };
+                rlimit = n;
+            }
+            "--timeout-ms" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: missing value for --timeout-ms");
+                    return ExitCode::from(2);
+                };
+                let Ok(n) = val.parse::<u64>() else {
+                    eprintln!("error: invalid --timeout-ms '{val}'");
+                    return ExitCode::from(2);
+                };
+                timeout_ms = n;
+            }
             "--cache-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -64,6 +128,10 @@ fn main() -> ExitCode {
     let config = VerifyConfig {
         cache_dir,
         strict_no_trap,
+        lane,
+        cvc5_path,
+        rlimit,
+        timeout_ms,
         ..VerifyConfig::default()
     };
 

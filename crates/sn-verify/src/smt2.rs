@@ -1219,7 +1219,7 @@ fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)
     Some((le, re, target_sort))
 }
 
-fn smt_ident(raw: &str) -> String {
+pub(crate) fn smt_ident(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 4);
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
@@ -1270,6 +1270,17 @@ fn sanitize_filename(raw: &str) -> String {
     if out.is_empty() { "fn".to_owned() } else { out }
 }
 
+/// Emits `SMT-LIB 2.6` (`QF_BV`) queries for one lowered function.
+pub(crate) fn emit_function_smt2(
+    module: &ModuleIr,
+    func: &FnIr,
+    target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
+) -> (Vec<Smt2Obligation>, usize) {
+    let mut emitter = SmtEmitter::new(module, func, target_unknown);
+    emitter.run();
+    (emitter.obligations, emitter.skipped_unsupported)
+}
+
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for a lowered [`ModuleIr`].
 pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport {
     let mut report = Smt2EmitReport::default();
@@ -1293,12 +1304,11 @@ pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport
         } else {
             None
         };
-        let mut emitter = SmtEmitter::new(module, func, target_unknown);
-        emitter.run();
-        report.obligations.extend(emitter.obligations);
+        let (obligations, skipped) = emit_function_smt2(module, func, target_unknown);
+        report.obligations.extend(obligations);
         report.skipped_unsupported_obligations = report
             .skipped_unsupported_obligations
-            .saturating_add(emitter.skipped_unsupported);
+            .saturating_add(skipped);
     }
     report
 }
