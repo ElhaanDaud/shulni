@@ -1,6 +1,7 @@
 //! Workspace-wide `sn.toml` discovery, path-dependency traversal, and source merging.
 
 use crate::analysis::DocumentState;
+use crate::text_pos::PositionEncoding;
 use srx_sn::depot::{self, DepotIndex};
 use srx_sn::pkg;
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,6 +112,8 @@ pub struct WorkspaceScope<'a> {
     pub open_docs: &'a BTreeMap<String, DocumentState>,
     pub workspace_root: Option<&'a Path>,
     pub depot_dir: Option<&'a Path>,
+    /// Unit of every LSP `character` in results built from this scope.
+    pub position_encoding: PositionEncoding,
 }
 
 /// Returns `true` when normalized `path` lies strictly inside normalized `dir`.
@@ -304,6 +307,7 @@ pub fn collect_workspace_sources(
             open_docs,
             workspace_root,
             depot_dir: None,
+            position_encoding: PositionEncoding::default(),
         },
     )
 }
