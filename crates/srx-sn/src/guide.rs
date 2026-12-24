@@ -42,9 +42,11 @@ effects:
   yielding: [BlockFfi, Io, Task, Timer]
 rules:
   pure_fn: \"pub fn add(x: U32, y: U32) -> U32 ! {} { x + y }\"
-  effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 [else 0] ensures result >= 0 { fd }\"
+  effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
-  types_rule: \"Declare any custom struct/enum/const used in a standalone .sn file; no tuples; @allow_secret is valid ONLY on extern fn\"
+  bindings_rule: \"Variables are mutable by default: write let x: U64 = 0, NEVER let mut x = 0\"
+  imports_rule: \"Standalone .sn files need no use; NEVER write grouped imports use a::{b, c} (single-path use a::b only)\"
+  types_rule: \"Declare custom struct/enum/const locally; NEVER write &[T], [T], (), or tuples (use Bytes, ArenaSlice, [T; N], Unit); @allow_secret is valid ONLY on extern fn\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
   secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
   cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"

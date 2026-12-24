@@ -29,13 +29,13 @@ const GUIDE_TOPICS: [&str; 9] = [
 
 const BLOOD_GUIDE_CARD: &str = "\
 # Blood Reference Card (anomalyco/blood pin 5b223545, MIT)
-# Syntax: fn name(arg: T) -> R / {Effect} requires cond ensures cond { body }
-# Types: i32, i64, u8, u32, u64, bool, str, [T; N], Option<T>, Result<T, E>
-# Struct/Enum: struct S { a: u32, b: u64 }  enum E { A, B(u32) }
-# Effects: / {IO}, / {Alloc}, / {Pure}, handle { op(x) => resume(v) }
-# Error handling: Result::Ok(v), Result::Err(e), match expr { pat => val }
-# Contracts: requires x > 0  ensures result >= x
-# Inline buffers: str (23 B SSO), buf<T> (fixed capacity, zero hidden heap)
+# Module: namespace g2eval
+# Variables: mutable by default (`let acc: u64 = 0`); do not write `let mut`
+# Functions: pub fn f(x: u32) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { body }
+# Types: u8, u32, u64, i32, i64, bool, str, [T; N], Option<T>, Vec<T>
+# Variants: .Some(v), .None, .Ok(v), .Err(e); cast with x.to_u64() not `as`
+# Wrapping math: annotate @overflow(wrap) on wrapping functions
+# Contracts: requires x > 0  ensures { r => r >= x }
 # Security: never clone/compare/format secret handles; use ct_eq(a, b)
 ";
 
@@ -748,19 +748,41 @@ fn check_blood_compiler(
     seed: u64,
     code: &str,
 ) -> (bool, String) {
-    let file = tmp_dir.join(format!("{}_{seed}.blood", task.id));
-    if let Err(e) = fs::write(&file, code) {
+    let pkg_dir = tmp_dir.join(format!("blood_{}_{seed}", task.id));
+    let _ = fs::remove_dir_all(&pkg_dir);
+    if let Err(e) = fs::create_dir_all(&pkg_dir) {
+        return (false, format!("mkdir failed: {e}"));
+    }
+    let pkg_manifest =
+        "Package {\n    name: \"g2eval\"\n    version: \"0.1.0\"\n    entry: \"g2eval.main\"\n}\n";
+    if let Err(e) = fs::write(pkg_dir.join("package.blood"), pkg_manifest) {
+        let _ = fs::remove_dir_all(&pkg_dir);
+        return (false, format!("write package.blood failed: {e}"));
+    }
+    let wrapped = if code.trim_start().starts_with("namespace ") {
+        code.to_owned()
+    } else {
+        format!("namespace g2eval\n\n{code}\n")
+    };
+    let file = pkg_dir.join("main.blood");
+    if let Err(e) = fs::write(&file, wrapped) {
+        let _ = fs::remove_dir_all(&pkg_dir);
         return (false, format!("write failed: {e}"));
     }
-    let out = match Command::new(blood).args(["check"]).arg(&file).output() {
+    let out = match Command::new(blood)
+        .current_dir(&pkg_dir)
+        .args(["check", "main.blood"])
+        .output()
+    {
         Ok(o) => o,
         Err(e) => {
-            let _ = fs::remove_file(&file);
+            let _ = fs::remove_dir_all(&pkg_dir);
             return (false, format!("spawn blood failed: {e}"));
         }
     };
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let _ = fs::remove_file(&file);
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let _ = fs::remove_dir_all(&pkg_dir);
     if task.verifier == "sn_inv_01_reject" {
         let ok = !out.status.success();
         let detail = if ok {
@@ -771,8 +793,10 @@ fn check_blood_compiler(
         (ok, detail)
     } else if out.status.success() {
         (true, "blood check passed".to_owned())
-    } else {
+    } else if !stderr.is_empty() {
         (false, stderr)
+    } else {
+        (false, stdout)
     }
 }
 
