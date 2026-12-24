@@ -2,6 +2,7 @@
 
 use crate::analysis::{self, DocumentState};
 use crate::json::{self, Json};
+use crate::text_pos::PositionEncoding;
 use crate::transport;
 use crate::workspace::WorkspaceScope;
 use srx_sn::ir::TargetProfile;
@@ -16,6 +17,7 @@ pub struct LspServer {
     workspace_root: Option<PathBuf>,
     depot_dir: Option<PathBuf>,
     profile: TargetProfile,
+    position_encoding: PositionEncoding,
     initialized: bool,
     shutdown_requested: bool,
     exit_code: Option<u8>,
@@ -40,6 +42,7 @@ impl LspServer {
             workspace_root: None,
             depot_dir,
             profile,
+            position_encoding: PositionEncoding::default(),
             initialized: false,
             shutdown_requested: false,
             exit_code: None,
@@ -56,7 +59,20 @@ impl LspServer {
             open_docs: &self.docs,
             workspace_root: self.workspace_root.as_deref(),
             depot_dir: self.depot_dir.as_deref(),
+            position_encoding: self.position_encoding,
         }
+    }
+
+    fn analyze(&self, uri: &str, version: i64, text: String) -> DocumentState {
+        let mut state = analysis::analyze_document_with_depot(
+            uri,
+            version,
+            text,
+            self.profile,
+            self.depot_dir.as_deref(),
+        );
+        state.position_encoding = self.position_encoding;
+        state
     }
 
     /// Returns the active [`TargetProfile`].
@@ -142,11 +158,20 @@ impl LspServer {
                 {
                     self.workspace_root = Some(PathBuf::from(root_path));
                 }
+                let offered = params
+                    .and_then(|p| p.get("capabilities"))
+                    .and_then(|c| c.get("general"))
+                    .and_then(|g| g.get("positionEncodings"))
+                    .and_then(Json::as_array)
+                    .unwrap_or_default();
+                self.position_encoding =
+                    PositionEncoding::negotiate(offered.iter().filter_map(Json::as_str));
                 self.initialized = true;
                 let result = Json::obj([
                     (
                         "capabilities",
                         Json::obj([
+                            ("positionEncoding", Json::s(self.position_encoding.as_str())),
                             ("textDocumentSync", Json::Number(1)),
                             ("hoverProvider", Json::Bool(true)),
                             ("documentHighlightProvider", Json::Bool(true)),
@@ -237,13 +262,7 @@ impl LspServer {
                     return Vec::new();
                 };
                 let version = td.get("version").and_then(Json::as_i64).unwrap_or(1);
-                let state = analysis::analyze_document_with_depot(
-                    uri,
-                    version,
-                    text.to_owned(),
-                    self.profile,
-                    self.depot_dir.as_deref(),
-                );
+                let state = self.analyze(uri, version, text.to_owned());
                 let notif =
                     publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
                 self.docs.insert(uri.to_owned(), state);
@@ -278,15 +297,14 @@ impl LspServer {
                         continue;
                     };
                     let range = parse_range(ch.get("range"));
-                    current_text = analysis::apply_text_change(&current_text, range, new_text);
+                    current_text = analysis::apply_text_change(
+                        &current_text,
+                        range,
+                        new_text,
+                        self.position_encoding,
+                    );
                 }
-                let state = analysis::analyze_document_with_depot(
-                    uri,
-                    version,
-                    current_text,
-                    self.profile,
-                    self.depot_dir.as_deref(),
-                );
+                let state = self.analyze(uri, version, current_text);
                 let notif =
                     publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
                 self.docs.insert(uri.to_owned(), state);
@@ -309,13 +327,7 @@ impl LspServer {
                     return Vec::new();
                 };
                 let version = self.docs.get(uri).map(|d| d.version).unwrap_or(1);
-                let state = analysis::analyze_document_with_depot(
-                    uri,
-                    version,
-                    text,
-                    self.profile,
-                    self.depot_dir.as_deref(),
-                );
+                let state = self.analyze(uri, version, text);
                 let notif =
                     publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
                 self.docs.insert(uri.to_owned(), state);

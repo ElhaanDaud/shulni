@@ -1,0 +1,205 @@
+//! Regression tests: LSP `character` columns follow the negotiated position encoding.
+//!
+//! A client that offers no encoding gets `utf-16`. A client that offers `utf-8` gets byte
+//! columns. Non-ASCII text before a symbol on the same line must not move its range.
+
+use sn_lsp::LspServer;
+use sn_lsp::json::{self, Json};
+use srx_sn::ir::TargetProfile;
+
+const URI: &str = "file:///tmp/sn-lsp-position-encoding.sn";
+const TEXT: &str = "fn f(ab: I32) -> I32 {\n    let s: Str = \"é😀\"; ab + 1\n}\n";
+
+fn send(server: &mut LspServer, msg: &Json) -> Result<Vec<Json>, String> {
+    server
+        .handle_message(&json::to_json_string(msg))
+        .iter()
+        .map(|raw| json::parse_json(raw))
+        .collect()
+}
+
+fn request(id: i64, method: &str, params: Json) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(id)),
+        ("method", Json::s(method)),
+        ("params", params),
+    ])
+}
+
+fn position(line: i64, character: i64) -> Json {
+    Json::obj([
+        ("line", Json::Number(line)),
+        ("character", Json::Number(character)),
+    ])
+}
+
+/// Starts a session whose client offers `encodings`, opens [`TEXT`], and returns the
+/// advertised `positionEncoding`.
+fn start(server: &mut LspServer, encodings: &[&str]) -> Result<Option<String>, String> {
+    let capabilities = if encodings.is_empty() {
+        Json::obj([])
+    } else {
+        Json::obj([(
+            "general",
+            Json::obj([(
+                "positionEncodings",
+                Json::Array(encodings.iter().map(|e| Json::s(*e)).collect()),
+            )]),
+        )])
+    };
+    let init = send(
+        server,
+        &request(1, "initialize", Json::obj([("capabilities", capabilities)])),
+    )?;
+    let advertised = init
+        .first()
+        .and_then(|r| {
+            r.get("result")?
+                .get("capabilities")?
+                .get("positionEncoding")
+        })
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    send(
+        server,
+        &Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(URI)),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(TEXT)),
+                    ]),
+                )]),
+            ),
+        ]),
+    )?;
+    Ok(advertised)
+}
+
+/// Returns the rename edit ranges as `(line, start_character, end_character)`.
+fn rename_ranges(
+    server: &mut LspServer,
+    line: i64,
+    character: i64,
+) -> Result<Vec<(i64, i64, i64)>, String> {
+    let reply = send(
+        server,
+        &request(
+            2,
+            "textDocument/rename",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(URI))])),
+                ("position", position(line, character)),
+                ("newName", Json::s("value")),
+            ]),
+        ),
+    )?;
+    let edits = reply
+        .first()
+        .and_then(|r| r.get("result")?.get("changes")?.get(URI)?.as_array())
+        .ok_or("missing rename edits")?;
+    Ok(edits
+        .iter()
+        .filter_map(|e| {
+            let range = e.get("range")?;
+            let start = range.get("start")?;
+            let end = range.get("end")?;
+            Some((
+                start.get("line")?.as_i64()?,
+                start.get("character")?.as_i64()?,
+                end.get("character")?.as_i64()?,
+            ))
+        })
+        .collect())
+}
+
+#[test]
+fn rename_after_non_ascii_string_uses_utf16_columns_by_default() -> Result<(), String> {
+    // Given: a client that offers no position encoding.
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let advertised = start(&mut server, &[])?;
+
+    // When: the client renames `ab` from its use after "é😀" (UTF-16 column 25).
+    let ranges = rename_ranges(&mut server, 1, 25)?;
+
+    // Then: the server uses UTF-16, and the second edit covers `ab` at UTF-16 columns 24..26.
+    assert_eq!(ranges, vec![(0, 5, 7), (1, 24, 26)]);
+    assert_eq!(advertised.as_deref(), Some("utf-16"));
+    Ok(())
+}
+
+#[test]
+fn rename_after_non_ascii_string_uses_byte_columns_when_client_offers_utf8() -> Result<(), String> {
+    // Given: a client that offers `utf-8` after `utf-16`.
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let advertised = start(&mut server, &["utf-16", "utf-8"])?;
+
+    // When: the client renames `ab` from its use after "é😀" (byte column 28).
+    let ranges = rename_ranges(&mut server, 1, 28)?;
+
+    // Then: the server uses UTF-8, and the second edit covers `ab` at byte columns 27..29.
+    assert_eq!(advertised.as_deref(), Some("utf-8"));
+    assert_eq!(ranges, vec![(0, 5, 7), (1, 27, 29)]);
+    Ok(())
+}
+
+#[test]
+fn incremental_change_after_non_ascii_string_edits_utf16_range() -> Result<(), String> {
+    // Given: a default client and the open document.
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    start(&mut server, &[])?;
+
+    // When: the client replaces `ab` (UTF-16 columns 24..26 on line 1) with `$`.
+    let change = Json::obj([
+        (
+            "range",
+            Json::obj([("start", position(1, 24)), ("end", position(1, 26))]),
+        ),
+        ("text", Json::s("$")),
+    ]);
+    let published = send(
+        &mut server,
+        &Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didChange")),
+            (
+                "params",
+                Json::obj([
+                    (
+                        "textDocument",
+                        Json::obj([("uri", Json::s(URI)), ("version", Json::Number(2))]),
+                    ),
+                    ("contentChanges", Json::Array(vec![change])),
+                ]),
+            ),
+        ]),
+    )?;
+
+    // Then: the `$` replaces `ab`, and its lexer diagnostic starts at UTF-16 column 24.
+    let diags = published
+        .first()
+        .and_then(|n| n.get("params")?.get("diagnostics")?.as_array())
+        .ok_or("missing diagnostics")?;
+    let lex = diags
+        .iter()
+        .find(|d| d.get("code").and_then(Json::as_str) == Some("LEX_BAD_CHAR"))
+        .ok_or("missing LEX_BAD_CHAR")?;
+    let start = lex.get("range").and_then(|r| r.get("start"));
+    assert_eq!(
+        start.and_then(|s| s.get("line")).and_then(Json::as_i64),
+        Some(1)
+    );
+    assert_eq!(
+        start
+            .and_then(|s| s.get("character"))
+            .and_then(Json::as_i64),
+        Some(24)
+    );
+    Ok(())
+}

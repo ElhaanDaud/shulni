@@ -2,7 +2,7 @@
 //! definitions, formatting, completion, and `fix-plan` code actions.
 
 use crate::json::Json;
-use crate::text_pos::{LineIndex, Utf16Cursor};
+use crate::text_pos::{ColumnCursor, LineIndex, PositionEncoding};
 use crate::workspace::{self, WorkspaceScope};
 use srx_sn::frontend::{self, Diagnostic, Effect, FixKind, Module, Span, Ty};
 use srx_sn::guide;
@@ -85,6 +85,8 @@ pub struct DocumentState {
     pub ir: Option<ModuleIr>,
     pub diagnostics: Vec<Diagnostic>,
     pub repair_items: Vec<RepairItem>,
+    /// Unit of every LSP `character` that this document sends and receives.
+    pub position_encoding: PositionEncoding,
 }
 
 /// Converts a `file://` URI into a local path string with `%XX` decoding.
@@ -211,15 +213,20 @@ pub fn analyze_document_with_depot(
         ir,
         diagnostics,
         repair_items,
+        position_encoding: PositionEncoding::default(),
     }
 }
 
 /// Converts a 1-based `srx-sn` [`Span`] into a 0-based LSP range `(start_line, start_col, end_line, end_col)`.
 ///
-/// This builds a [`LineIndex`] for one span. Build one index and call
-/// [`LineIndex::range`] to convert many spans of the same text.
-pub fn span_to_lsp_range(text: &str, span: Span) -> (u32, u32, u32, u32) {
-    LineIndex::new(text).range(span)
+/// Columns are in `encoding` units. This builds a [`LineIndex`] for one span. Build one
+/// index and call [`LineIndex::range`] to convert many spans of the same text.
+pub fn span_to_lsp_range(
+    text: &str,
+    span: Span,
+    encoding: PositionEncoding,
+) -> (u32, u32, u32, u32) {
+    LineIndex::new(text, encoding).range(span)
 }
 
 fn lsp_range_json(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> Json {
@@ -241,13 +248,13 @@ fn lsp_range_json(start_line: u32, start_col: u32, end_line: u32, end_col: u32) 
     ])
 }
 
-/// Computes the full-document 0-based LSP end position `(end_line, end_char)`.
-pub fn document_end_position(text: &str) -> (u32, u32) {
+/// Computes the full-document 0-based LSP end position `(end_line, end_char)` in `encoding` units.
+pub fn document_end_position(text: &str, encoding: PositionEncoding) -> (u32, u32) {
     let lines: Vec<&str> = text.split('\n').collect();
     let end_line = lines.len().saturating_sub(1);
     let end_char = lines
         .last()
-        .map(|l| l.trim_end_matches('\r').chars().count())
+        .map(|l| encoding.units(l.trim_end_matches('\r')))
         .unwrap_or(0);
     (
         u32::try_from(end_line).unwrap_or(0),
@@ -256,16 +263,19 @@ pub fn document_end_position(text: &str) -> (u32, u32) {
 }
 
 /// Applies one LSP incremental or full text change event to `text`.
+///
+/// The range columns are in `encoding` units.
 pub fn apply_text_change(
     text: &str,
     range: Option<(usize, usize, usize, usize)>,
     new_text: &str,
+    encoding: PositionEncoding,
 ) -> String {
     let Some((sl, sc, el, ec)) = range else {
         return new_text.to_owned();
     };
-    let start_off = line_col_to_byte_offset(text, sl, sc);
-    let end_off = line_col_to_byte_offset(text, el, ec).max(start_off);
+    let start_off = line_col_to_byte_offset(text, sl, sc, encoding);
+    let end_off = line_col_to_byte_offset(text, el, ec, encoding).max(start_off);
     let mut out = String::with_capacity(text.len().saturating_add(new_text.len()));
     if let Some(prefix) = text.get(..start_off) {
         out.push_str(prefix);
@@ -277,49 +287,37 @@ pub fn apply_text_change(
     out
 }
 
-fn line_col_to_byte_offset(text: &str, target_line: usize, target_col: usize) -> usize {
-    let mut line = 0usize;
-    let mut col = 0usize;
-    for (byte_idx, ch) in text.char_indices() {
-        if line == target_line && col == target_col {
-            return byte_idx;
-        }
-        if ch == '\n' {
-            if line == target_line {
-                return byte_idx;
-            }
-            line += 1;
-            col = 0;
-        } else {
-            col += 1;
+/// Returns the byte offset in `text` of LSP position `(target_line, target_col)`.
+///
+/// `target_col` is in `encoding` units. A column after the line end gives the line end.
+fn line_col_to_byte_offset(
+    text: &str,
+    target_line: usize,
+    target_col: usize,
+    encoding: PositionEncoding,
+) -> usize {
+    let mut line_start = 0usize;
+    for _ in 0..target_line {
+        match text[line_start..].find('\n') {
+            Some(nl) => line_start += nl + 1,
+            None => return text.len(),
         }
     }
-    text.len()
+    let rest = &text[line_start..];
+    let line = rest.find('\n').map_or(rest, |nl| &rest[..nl]);
+    line_start + encoding.byte_offset(line.trim_end_matches('\r'), target_col)
 }
 
 /// Extracts the identifier word (`[A-Za-z0-9_]+`) covering `(line0, col0)`.
-pub fn word_at_position(text: &str, line0: usize, col0: usize) -> Option<String> {
-    let line = text.lines().nth(line0)?;
-    let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let idx = if col0 < chars.len() && is_ident_char(chars[col0]) {
-        col0
-    } else if col0 > 0 && col0 <= chars.len() && is_ident_char(chars[col0 - 1]) {
-        col0 - 1
-    } else {
-        return None;
-    };
-    let mut start = idx;
-    while start > 0 && is_ident_char(chars[start - 1]) {
-        start -= 1;
-    }
-    let mut end = idx + 1;
-    while end < chars.len() && is_ident_char(chars[end]) {
-        end += 1;
-    }
-    Some(chars[start..end].iter().collect())
+///
+/// `col0` is in `encoding` units.
+pub fn word_at_position(
+    text: &str,
+    line0: usize,
+    col0: usize,
+    encoding: PositionEncoding,
+) -> Option<String> {
+    word_span_at_position(text, line0, col0, encoding).map(|(word, _, _)| word)
 }
 
 fn is_ident_char(ch: char) -> bool {
@@ -382,7 +380,7 @@ pub const MAX_PUBLISHED_DIAGNOSTICS: usize = 1_000;
 /// Publishes at most [`MAX_PUBLISHED_DIAGNOSTICS`] compiler diagnostics. When more
 /// exist, one `LSP_DIAGNOSTICS_TRUNCATED` warning at the document start gives the count.
 pub fn diagnostics_json(doc: &DocumentState) -> Json {
-    let index = LineIndex::new(&doc.text);
+    let index = LineIndex::new(&doc.text, doc.position_encoding);
     let mut items: Vec<Json> = doc
         .diagnostics
         .iter()
@@ -429,7 +427,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
     let Some(ast) = &doc.ast else {
         return Json::Array(Vec::new());
     };
-    let index = LineIndex::new(&doc.text);
+    let index = LineIndex::new(&doc.text, doc.position_encoding);
     let mut items = Vec::new();
 
     for s in &ast.structs {
@@ -551,7 +549,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
 
 /// Renders LSP `Hover | null` for the symbol at `(line0, col0)`.
 pub fn hover_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
-    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
         return Json::Null;
     };
     let Some(md) = build_hover_markdown(doc, &word) else {
@@ -752,7 +750,7 @@ fn build_hover_markdown(doc: &DocumentState, word: &str) -> Option<String> {
 
 /// Renders LSP `Location | null` for go-to-definition at `(line0, col0)`.
 pub fn definition_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
-    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
         return Json::Null;
     };
     let Some(ast) = &doc.ast else {
@@ -760,7 +758,7 @@ pub fn definition_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
     };
 
     if let Some(span) = find_local_decl_span(ast, &word) {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, span);
+        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, span, doc.position_encoding);
         return Json::obj([
             ("uri", Json::s(doc.uri.clone())),
             ("range", lsp_range_json(sl, sc, el, ec)),
@@ -784,7 +782,8 @@ pub fn definition_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
                         frontend::parse_module(&mod_file.display().to_string(), &sibling_src)
                     && let Some(span) = find_local_decl_span(&sibling_ast, item_name)
                 {
-                    let (sl, sc, el, ec) = span_to_lsp_range(&sibling_src, span);
+                    let (sl, sc, el, ec) =
+                        span_to_lsp_range(&sibling_src, span, doc.position_encoding);
                     let target_uri = format!("file://{}", mod_file.display());
                     return Json::obj([
                         ("uri", Json::s(target_uri)),
@@ -824,7 +823,7 @@ pub fn formatting_json(doc: &DocumentState) -> Json {
     if formatted == doc.text {
         return Json::Array(Vec::new());
     }
-    let (end_line, end_char) = document_end_position(&doc.text);
+    let (end_line, end_char) = document_end_position(&doc.text, doc.position_encoding);
     Json::Array(vec![Json::obj([
         ("range", lsp_range_json(0, 0, end_line, end_char)),
         ("newText", Json::s(formatted)),
@@ -880,7 +879,8 @@ pub fn code_actions_json(doc: &DocumentState, req_start_line: u32, req_end_line:
             ),
         ];
         if item.code == "SN_IR_01"
-            && let Some((il, ic)) = missing_effect_insert_pos(&doc.text, item_line as usize)
+            && let Some((il, ic)) =
+                missing_effect_insert_pos(&doc.text, item_line as usize, doc.position_encoding)
         {
             let mut changes_map = std::collections::BTreeMap::new();
             changes_map.insert(
@@ -897,14 +897,18 @@ pub fn code_actions_json(doc: &DocumentState, req_start_line: u32, req_end_line:
     Json::Array(actions)
 }
 
-fn missing_effect_insert_pos(text: &str, line0: usize) -> Option<(u32, u32)> {
+fn missing_effect_insert_pos(
+    text: &str,
+    line0: usize,
+    encoding: PositionEncoding,
+) -> Option<(u32, u32)> {
     let line = text.lines().nth(line0)?;
     let brace_col = line.find('{')?;
     let trimmed_before = line.get(..brace_col)?.trim_end();
     if trimmed_before.contains('!') {
         return None;
     }
-    let col = trimmed_before.chars().count();
+    let col = encoding.units(trimmed_before);
     Some((
         u32::try_from(line0).unwrap_or(0),
         u32::try_from(col).unwrap_or(0),
@@ -1033,6 +1037,7 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
     let effects: BTreeSet<&str> = guide::REQUIRED_EFFECTS.iter().copied().collect();
     let prim_types: BTreeSet<&str> = PRIMITIVE_TYPES.iter().copied().collect();
 
+    let encoding = doc.position_encoding;
     let mut buf = SemanticTokenBuf::default();
 
     for (line_idx, line) in doc.text.lines().enumerate() {
@@ -1041,14 +1046,14 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
         }
         let line_u32 = u32::try_from(line_idx).unwrap_or(u32::MAX);
         let bytes = line.as_bytes();
-        let mut cols = Utf16Cursor::default();
+        let mut cols = ColumnCursor::new(encoding);
         let mut i = 0usize;
         while i < bytes.len() && !buf.is_full() {
             let b = bytes[i];
             if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                let col_u16 = cols.column(line, i);
-                let len_u16 = line[i..].encode_utf16().count() as u32;
-                buf.emit(line_u32, col_u16, len_u16, TOK_COMMENT, 0);
+                let col = cols.column(line, i);
+                let len = encoding.units(&line[i..]) as u32;
+                buf.emit(line_u32, col, len, TOK_COMMENT, 0);
                 break;
             }
             if b == b'@'
@@ -1061,9 +1066,9 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                let col_u16 = cols.column(line, start);
-                let len_u16 = line[start..i].encode_utf16().count() as u32;
-                buf.emit(line_u32, col_u16, len_u16, TOK_DECORATOR, 0);
+                let col = cols.column(line, start);
+                let len = encoding.units(&line[start..i]) as u32;
+                buf.emit(line_u32, col, len, TOK_DECORATOR, 0);
                 continue;
             }
             if b == b'"' {
@@ -1082,9 +1087,9 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                         break;
                     }
                 }
-                let col_u16 = cols.column(line, start);
-                let len_u16 = line[start..i].encode_utf16().count() as u32;
-                buf.emit(line_u32, col_u16, len_u16, TOK_STRING, 0);
+                let col = cols.column(line, start);
+                let len = encoding.units(&line[start..i]) as u32;
+                buf.emit(line_u32, col, len, TOK_STRING, 0);
                 continue;
             }
             if b.is_ascii_digit() {
@@ -1095,9 +1100,9 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                 {
                     i += 1;
                 }
-                let col_u16 = cols.column(line, start);
-                let len_u16 = line[start..i].encode_utf16().count() as u32;
-                buf.emit(line_u32, col_u16, len_u16, TOK_NUMBER, 0);
+                let col = cols.column(line, start);
+                let len = encoding.units(&line[start..i]) as u32;
+                buf.emit(line_u32, col, len, TOK_NUMBER, 0);
                 continue;
             }
             if b.is_ascii_alphabetic() || b == b'_' {
@@ -1107,18 +1112,18 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                     i += 1;
                 }
                 let word = &line[start..i];
-                let col_u16 = cols.column(line, start);
-                let len_u16 = line[start..i].encode_utf16().count() as u32;
+                let col = cols.column(line, start);
+                let len = encoding.units(&line[start..i]) as u32;
                 if keywords.contains(word) {
-                    buf.emit(line_u32, col_u16, len_u16, TOK_KEYWORD, 0);
+                    buf.emit(line_u32, col, len, TOK_KEYWORD, 0);
                 } else if effects.contains(word) {
-                    buf.emit(line_u32, col_u16, len_u16, TOK_ENUM_MEMBER, 0);
+                    buf.emit(line_u32, col, len, TOK_ENUM_MEMBER, 0);
                 } else if bytes.get(i) == Some(&b'(') {
-                    buf.emit(line_u32, col_u16, len_u16, TOK_FUNCTION, 0);
+                    buf.emit(line_u32, col, len, TOK_FUNCTION, 0);
                 } else if prim_types.contains(word)
                     || word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
                 {
-                    buf.emit(line_u32, col_u16, len_u16, TOK_TYPE, 0);
+                    buf.emit(line_u32, col, len, TOK_TYPE, 0);
                 }
                 continue;
             }
@@ -1126,8 +1131,8 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                 b,
                 b'=' | b':' | b'+' | b'-' | b'*' | b'/' | b'!' | b'<' | b'>' | b'&' | b'|' | b'?'
             ) {
-                let col_u16 = cols.column(line, i);
-                buf.emit(line_u32, col_u16, 1, TOK_OPERATOR, 0);
+                let col = cols.column(line, i);
+                buf.emit(line_u32, col, 1, TOK_OPERATOR, 0);
                 i += 1;
                 continue;
             }
@@ -1152,23 +1157,23 @@ impl SemanticTokenBuf {
         self.count >= MAX_SEMANTIC_TOKENS
     }
 
-    fn emit(&mut self, line: u32, col_u16: u32, len_u16: u32, tok_type: u32, mods: u32) {
-        if len_u16 == 0 || self.is_full() {
+    fn emit(&mut self, line: u32, col: u32, len: u32, tok_type: u32, mods: u32) {
+        if len == 0 || self.is_full() {
             return;
         }
         let delta_line = line.saturating_sub(self.prev_line);
         let delta_start = if delta_line == 0 {
-            col_u16.saturating_sub(self.prev_col)
+            col.saturating_sub(self.prev_col)
         } else {
-            col_u16
+            col
         };
         self.data.push(Json::Number(i64::from(delta_line)));
         self.data.push(Json::Number(i64::from(delta_start)));
-        self.data.push(Json::Number(i64::from(len_u16)));
+        self.data.push(Json::Number(i64::from(len)));
         self.data.push(Json::Number(i64::from(tok_type)));
         self.data.push(Json::Number(i64::from(mods)));
         self.prev_line = line;
-        self.prev_col = col_u16;
+        self.prev_col = col;
         self.count += 1;
     }
 }
@@ -1188,9 +1193,9 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
         if sig_line0 < start_line0 || sig_line0 > end_line0 {
             continue;
         }
-        let col_u16 = lines
+        let col = lines
             .get(sig_line0)
-            .map_or(0, |l| l.encode_utf16().count() as i64);
+            .map_or(0, |l| doc.position_encoding.units(l) as i64);
         let label = format!(
             "{} · {}",
             ex.attrs
@@ -1206,7 +1211,7 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
                 "position",
                 Json::obj([
                     ("line", Json::Number(sig_line0 as i64)),
-                    ("character", Json::Number(col_u16)),
+                    ("character", Json::Number(col)),
                 ]),
             ),
             ("label", Json::s(label)),
@@ -1219,9 +1224,9 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
         if sig_line0 < start_line0 || sig_line0 > end_line0 {
             continue;
         }
-        let col_u16 = lines
+        let col = lines
             .get(sig_line0)
-            .map_or(0, |l| l.encode_utf16().count() as i64);
+            .map_or(0, |l| doc.position_encoding.units(l) as i64);
         let base_eff = if f.attrs.is_crypto_leaf {
             if f.attrs.is_no_trap {
                 "@crypto_leaf · @no_trap · C11 excluded".to_owned()
@@ -1261,7 +1266,7 @@ pub fn inlay_hints_json(doc: &DocumentState, start_line0: usize, end_line0: usiz
                 "position",
                 Json::obj([
                     ("line", Json::Number(sig_line0 as i64)),
-                    ("character", Json::Number(col_u16)),
+                    ("character", Json::Number(col)),
                 ]),
             ),
             ("label", Json::s(label)),
@@ -1348,6 +1353,7 @@ pub fn definition_in_workspace_json(
             open_docs,
             workspace_root,
             depot_dir: None,
+            position_encoding: PositionEncoding::default(),
         },
         line0,
         col0,
@@ -1361,13 +1367,13 @@ pub fn definition_in_scope_json(
     line0: usize,
     col0: usize,
 ) -> Json {
-    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
         return Json::Null;
     };
     let Some((target_path, target_text, span)) = find_decl_in_scope(doc, &word, scope) else {
         return Json::Null;
     };
-    let (sl, sc, el, ec) = span_to_lsp_range(&target_text, span);
+    let (sl, sc, el, ec) = span_to_lsp_range(&target_text, span, scope.position_encoding);
     let uri = if target_path == workspace::normalize_path(Path::new(&doc.path)) {
         doc.uri.clone()
     } else {
@@ -1390,6 +1396,7 @@ pub fn workspace_symbols_json(
             open_docs,
             workspace_root,
             depot_dir: None,
+            position_encoding: PositionEncoding::default(),
         },
         query,
     )
@@ -1406,7 +1413,7 @@ pub fn workspace_symbols_in_scope_json(scope: WorkspaceScope<'_>, query: &str) -
             continue;
         };
         let uri = workspace::path_to_file_uri(path);
-        let index = LineIndex::new(text);
+        let index = LineIndex::new(text, scope.position_encoding);
         let mut push_sym = |name: &str, kind: i64, span: Span| {
             if needle.is_empty() || name.to_ascii_lowercase().contains(&needle) {
                 hits.push((name.to_owned(), uri.clone(), kind, index.range(span)));
@@ -1457,8 +1464,14 @@ pub fn workspace_symbols_in_scope_json(scope: WorkspaceScope<'_>, query: &str) -
 pub const MAX_OCCURRENCE_RESULTS: usize = 10_000;
 
 /// Scans `text` for exact identifier occurrences matching `target`, skipping comments and strings.
-fn find_ident_occurrences(text: &str, target: &str) -> Vec<(u32, u32, u32, u32)> {
-    find_ident_occurrence_bytes(text, target)
+///
+/// Columns are in `encoding` units.
+fn find_ident_occurrences(
+    text: &str,
+    target: &str,
+    encoding: PositionEncoding,
+) -> Vec<(u32, u32, u32, u32)> {
+    find_ident_occurrence_bytes(text, target, encoding)
         .into_iter()
         .map(|(range, _, _)| range)
         .collect()
@@ -1468,12 +1481,17 @@ fn find_ident_occurrences(text: &str, target: &str) -> Vec<(u32, u32, u32, u32)>
 type IdentOccurrence = ((u32, u32, u32, u32), usize, usize);
 
 /// Like [`find_ident_occurrences`], and also returns the byte range of each occurrence in `text`.
-fn find_ident_occurrence_bytes(text: &str, target: &str) -> Vec<IdentOccurrence> {
+fn find_ident_occurrence_bytes(
+    text: &str,
+    target: &str,
+    encoding: PositionEncoding,
+) -> Vec<IdentOccurrence> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
     let mut line = 0u32;
-    let mut col = 0u32;
+    let mut line_start = 0usize;
+    let mut cols = ColumnCursor::new(encoding);
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
@@ -1484,22 +1502,19 @@ fn find_ident_occurrence_bytes(text: &str, target: &str) -> Vec<IdentOccurrence>
         }
         if b == b'"' {
             i += 1;
-            col = col.saturating_add(1);
             while i < bytes.len() {
                 let c = bytes[i];
-                if c == b'\\' && i + 1 < bytes.len() {
+                if c == b'\\' && i + 1 < bytes.len() && bytes[i + 1] != b'\n' {
                     i += 2;
-                    col = col.saturating_add(2);
-                    continue;
-                }
-                if c == b'\n' {
-                    line = line.saturating_add(1);
-                    col = 0;
-                    i += 1;
                     continue;
                 }
                 i += 1;
-                col = col.saturating_add(1);
+                if c == b'\n' {
+                    line = line.saturating_add(1);
+                    line_start = i;
+                    cols = ColumnCursor::new(encoding);
+                    continue;
+                }
                 if c == b'"' {
                     break;
                 }
@@ -1507,30 +1522,29 @@ fn find_ident_occurrence_bytes(text: &str, target: &str) -> Vec<IdentOccurrence>
             continue;
         }
         if b == b'\n' {
-            line = line.saturating_add(1);
-            col = 0;
             i += 1;
+            line = line.saturating_add(1);
+            line_start = i;
+            cols = ColumnCursor::new(encoding);
             continue;
         }
-        let ch = text[i..].chars().next().unwrap_or(' ');
-        if is_ident_char(ch) {
+        if is_ident_char(char::from(b)) {
             let start = i;
-            let start_col = col;
-            while i < bytes.len() {
-                let c = text[i..].chars().next().unwrap_or(' ');
-                if !is_ident_char(c) {
-                    break;
-                }
-                i += c.len_utf8();
-                col = col.saturating_add(1);
+            while i < bytes.len() && is_ident_char(char::from(bytes[i])) {
+                i += 1;
             }
             if &text[start..i] == target {
-                out.push(((line, start_col, line, col), start, i));
+                let start_col = cols.column(&text[line_start..], start - line_start);
+                let len = u32::try_from(i - start).unwrap_or(u32::MAX);
+                out.push((
+                    (line, start_col, line, start_col.saturating_add(len)),
+                    start,
+                    i,
+                ));
             }
             continue;
         }
-        i += ch.len_utf8();
-        col = col.saturating_add(1);
+        i += 1;
     }
     out
 }
@@ -1550,6 +1564,7 @@ pub fn references_json(
             open_docs,
             workspace_root,
             depot_dir: None,
+            position_encoding: PositionEncoding::default(),
         },
         line0,
         col0,
@@ -1565,14 +1580,14 @@ pub fn references_in_scope_json(
     col0: usize,
     include_declaration: bool,
 ) -> Json {
-    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
         return Json::Array(Vec::new());
     };
     let decl_loc = if include_declaration {
         None
     } else {
         find_decl_in_scope(doc, &word, scope).map(|(p, t, sp)| {
-            let (sl, sc, _, _) = span_to_lsp_range(&t, sp);
+            let (sl, sc, _, _) = span_to_lsp_range(&t, sp, scope.position_encoding);
             (p, sl, sc)
         })
     };
@@ -1590,7 +1605,7 @@ pub fn references_in_scope_json(
                     .any(|kw| line_str.contains(&format!("{kw} {word}")))
                     .then_some(decl_line)
             });
-        for (sl, sc, el, ec) in find_ident_occurrences(text, &word) {
+        for (sl, sc, el, ec) in find_ident_occurrences(text, &word, scope.position_encoding) {
             if skipped_decl_line == Some(sl) {
                 continue;
             }
@@ -1612,8 +1627,13 @@ pub fn references_in_scope_json(
 }
 
 /// Scans `text[..cursor]` forward to identify the enclosing call name and active parameter index.
-fn enclosing_call(text: &str, line0: usize, col0: usize) -> Option<(String, u32)> {
-    let cursor = line_col_to_byte_offset(text, line0, col0).min(text.len());
+fn enclosing_call(
+    text: &str,
+    line0: usize,
+    col0: usize,
+    encoding: PositionEncoding,
+) -> Option<(String, u32)> {
+    let cursor = line_col_to_byte_offset(text, line0, col0, encoding).min(text.len());
     let bytes = &text.as_bytes()[..cursor];
     let mut stack: Vec<(Option<String>, u32)> = Vec::new();
     let mut i = 0usize;
@@ -1796,6 +1816,7 @@ pub fn signature_help_json(
             open_docs,
             workspace_root,
             depot_dir: None,
+            position_encoding: PositionEncoding::default(),
         },
         line0,
         col0,
@@ -1809,7 +1830,9 @@ pub fn signature_help_in_scope_json(
     line0: usize,
     col0: usize,
 ) -> Json {
-    let Some((callee, raw_param_idx)) = enclosing_call(&doc.text, line0, col0) else {
+    let Some((callee, raw_param_idx)) =
+        enclosing_call(&doc.text, line0, col0, doc.position_encoding)
+    else {
         return Json::Null;
     };
     let Some(sig) = find_callee_signature(doc, &callee, scope) else {
@@ -1864,29 +1887,42 @@ pub fn is_valid_rename_ident(name: &str) -> bool {
         && !PRIMITIVE_TYPES.contains(&name)
 }
 
-fn word_span_at_position(text: &str, line0: usize, col0: usize) -> Option<(String, u32, u32)> {
+/// Returns the identifier at `(line0, col0)` and its start and end columns.
+///
+/// All columns are in `encoding` units. Identifier characters are ASCII, so the word has
+/// the same length in bytes and in columns.
+fn word_span_at_position(
+    text: &str,
+    line0: usize,
+    col0: usize,
+    encoding: PositionEncoding,
+) -> Option<(String, u32, u32)> {
     let line = text.lines().nth(line0)?;
-    let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return None;
-    }
-    let idx = if col0 < chars.len() && is_ident_char(chars[col0]) {
-        col0
-    } else if col0 > 0 && col0 <= chars.len() && is_ident_char(chars[col0 - 1]) {
-        col0 - 1
+    let bytes = line.as_bytes();
+    let at = encoding.byte_offset(line, col0);
+    let is_ident_byte = |i: usize| bytes.get(i).is_some_and(|&b| is_ident_char(char::from(b)));
+    let idx = if is_ident_byte(at) {
+        at
+    } else if at > 0 && is_ident_byte(at - 1) {
+        at - 1
     } else {
         return None;
     };
     let mut start = idx;
-    while start > 0 && is_ident_char(chars[start - 1]) {
+    while start > 0 && is_ident_byte(start - 1) {
         start -= 1;
     }
     let mut end = idx + 1;
-    while end < chars.len() && is_ident_char(chars[end]) {
+    while is_ident_byte(end) {
         end += 1;
     }
-    let word: String = chars[start..end].iter().collect();
-    Some((word, u32::try_from(start).ok()?, u32::try_from(end).ok()?))
+    let start_col = encoding.units(&line[..start]);
+    let end_col = start_col + (end - start);
+    Some((
+        line[start..end].to_owned(),
+        u32::try_from(start_col).ok()?,
+        u32::try_from(end_col).ok()?,
+    ))
 }
 
 /// Reports whether the occurrence at bytes `start..end` of `text` declares or assigns the name.
@@ -1923,16 +1959,17 @@ fn is_write_occurrence(text: &str, start: usize, end: usize) -> bool {
 
 /// Renders LSP `DocumentHighlight[]` for all in-document occurrences of the symbol at `(line0, col0)`.
 pub fn document_highlights_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
-    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
         return Json::Array(Vec::new());
     };
     if !is_valid_rename_ident(&word) {
         return Json::Array(Vec::new());
     }
     let mut out = Vec::new();
-    for ((sl, sc, el, ec), start, end) in find_ident_occurrence_bytes(&doc.text, &word)
-        .into_iter()
-        .take(MAX_OCCURRENCE_RESULTS)
+    for ((sl, sc, el, ec), start, end) in
+        find_ident_occurrence_bytes(&doc.text, &word, doc.position_encoding)
+            .into_iter()
+            .take(MAX_OCCURRENCE_RESULTS)
     {
         let kind = if is_write_occurrence(&doc.text, start, end) {
             3i64 // Write
@@ -2038,7 +2075,8 @@ pub fn folding_ranges_json(doc: &DocumentState) -> Json {
 
 /// Validates and returns `{ range, placeholder }` for `textDocument/prepareRename`.
 pub fn prepare_rename_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
-    let Some((word, sc, ec)) = word_span_at_position(&doc.text, line0, col0) else {
+    let Some((word, sc, ec)) = word_span_at_position(&doc.text, line0, col0, doc.position_encoding)
+    else {
         return Json::Null;
     };
     if !is_valid_rename_ident(&word) {
@@ -2068,6 +2106,7 @@ pub fn rename_json(
             open_docs,
             workspace_root,
             depot_dir: None,
+            position_encoding: PositionEncoding::default(),
         },
         line0,
         col0,
@@ -2086,7 +2125,7 @@ pub fn rename_in_scope_json(
     if !is_valid_rename_ident(new_name) {
         return Err(format!("invalid Shulni identifier: {new_name}"));
     }
-    let Some(word) = word_at_position(&doc.text, line0, col0) else {
+    let Some(word) = word_at_position(&doc.text, line0, col0, doc.position_encoding) else {
         return Err("symbol at cursor cannot be renamed".to_owned());
     };
     if !is_valid_rename_ident(&word) {
@@ -2107,7 +2146,7 @@ pub fn rename_in_scope_json(
         {
             continue;
         }
-        let occurrences = find_ident_occurrences(text, &word);
+        let occurrences = find_ident_occurrences(text, &word, scope.position_encoding);
         edit_count = edit_count.saturating_add(occurrences.len());
         if edit_count > MAX_OCCURRENCE_RESULTS {
             return Err(format!(
