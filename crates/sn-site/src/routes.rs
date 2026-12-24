@@ -1410,9 +1410,9 @@ fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlRes
     });
     let gauges = render_gauges(&[
         NxGauge {
-            value: "<=256K",
+            value: "256K",
             label: "RP2350 Static SRAM Target",
-            status: "G5 Ceiling",
+            status: "<=256 KiB Ceiling",
             pct: 80,
             tone: NxTone::Info,
             aria_label: "Target static SRAM at or below 256 KiB on RP2350",
