@@ -611,3 +611,98 @@ pub fn run_mix(x: U32) -> U64 ! {Entropy, Io, Timer} {
     assert!(pkg_out.join("sn_base.wit").is_file());
     Ok(())
 }
+
+const COMPOSITE_REPEAT_SRC: &str = "\
+struct P { a: U64, b: U64 }
+pub fn rep_small(x: U64) -> U64 ! {} {
+    let xs: [P; 3] = [P { a: x, b: 7 }; 3]
+    xs[0].a + xs[1].b + xs[2].a
+}
+pub fn rep_loop(x: U64, i: U64) -> U64 ! {} {
+    let xs: [P; 40] = [P { a: x, b: 5 }; 40]
+    xs[0].a + xs[39].b + xs[i].a
+}
+pub fn rep_wide(x: U64, i: U64, j: U64) -> U64 ! {} {
+    let xs: [[U64; 9]; 20] = [[x; 9]; 20]
+    xs[0][0] + xs[19][8] + xs[i][j]
+}
+";
+
+#[test]
+fn wasm_composite_array_repeat_code_size_is_independent_of_len() -> Result<(), String> {
+    let src = "\
+struct P { a: U64 }
+pub fn f() -> U64 ! {} {
+    let xs: [P; 1000000] = [P { a: 1 }; 1000000]
+    0
+}
+";
+    let ir = check_source("rep_big.sn", src).map_err(|e| format!("{e:?}"))?;
+    let art = wasm::emit_wasm(&ir, "rep_big").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&art.wasm_bytes)?;
+    assert!(
+        art.wasm_bytes.len() < 4096,
+        "composite array repeat unrolled: module is {} bytes",
+        art.wasm_bytes.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn wasm_array_repeat_rejects_size_beyond_wasm32_limit() -> Result<(), String> {
+    for (value, ty) in [("P { a: 1 }", "P"), ("0", "U64")] {
+        let src = format!(
+            "struct P {{ a: U64 }}\npub fn f() -> U64 ! {{}} {{\n    let xs: [{ty}; 100000000000] = [{value}; 100000000000]\n    0\n}}\n"
+        );
+        let ir = check_source("rep_huge.sn", &src).map_err(|e| format!("{e:?}"))?;
+        let res = wasm::emit_wasm(&ir, "rep_huge");
+        assert!(
+            res.as_ref()
+                .err()
+                .is_some_and(|e| e.iter().any(|d| d.code == "WASM_ARRAY_TOO_LARGE")),
+            "{ty}: expected WASM_ARRAY_TOO_LARGE, got ok={}",
+            res.is_ok()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wasm_composite_array_repeat_executes_correctly() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let tmp = TempDir::new("repeat")?;
+    let ir = check_source("repeat.sn", COMPOSITE_REPEAT_SRC).map_err(|e| format!("{e:?}"))?;
+    let art = wasm::emit_wasm(&ir, "repeat").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&art.wasm_bytes)?;
+    let out_dir = tmp.path.join("out");
+    wasm::write_wasm_artifacts(&art, &out_dir, "repeat")?;
+    let js = format!(
+        "const fs = require('fs');\n\
+         const m = new WebAssembly.Module(fs.readFileSync('{}'));\n\
+         const e = new WebAssembly.Instance(m).exports;\n\
+         const checks = [\n\
+           [e.rep_small(11n), 29n],\n\
+           [e.rep_loop(3n, 17n), 11n],\n\
+           [e.rep_loop(3n, 39n), 11n],\n\
+           [e.rep_wide(4n, 7n, 3n), 12n],\n\
+           [e.rep_wide(4n, 19n, 8n), 12n],\n\
+         ];\n\
+         for (const [got, want] of checks) {{\n\
+           if (got !== want) {{ console.error(`got ${{got}} want ${{want}}`); process.exit(2); }}\n\
+         }}\n",
+        js_path(&out_dir.join("repeat.wasm"))
+    );
+    let res = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        res.status.success(),
+        "composite repeat wasm run failed: code={:?} stderr={}",
+        res.status.code(),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    Ok(())
+}

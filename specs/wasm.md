@@ -21,6 +21,7 @@ This specification defines `sn-emit-wasm` (`Backend Tier 2`, `crates/srx-sn/src/
   * `PqcSign` -> `srx:pqc-sign/ops@0.3.0`
   * `BlockFfi` -> `srx:block-ffi/host@0.3.0`
 * **Timing boundary:** Guest `fuel` does **not** hide host wall-clock timing; `@crypto_leaf` functions fail with `WASM_NO_CRYPTO`, and `PqcKem`/`PqcSign` run in external constant-time archives.
+* **Array repeats:** Lower `[v; N]` with `N >= 16` as a runtime loop, so code size does not grow with `N`. An array repeat larger than `2147483647` bytes fails with `WASM_ARRAY_TOO_LARGE`.
 * **CLI:** Run `srx-sn emit-wasm --out-dir <dir> [--contracts erase|trap] [--preset sbc-tight|desktop-cli] <path...>` or `srx-sn pkg-emit-wasm --out-dir <dir> [--locked] [--preset sbc-tight|desktop-cli] <sn.toml>`.
 
 ## 2. Host-Tier DoS Presets and Guest Isolation (`Q3`)
