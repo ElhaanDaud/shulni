@@ -368,7 +368,7 @@ fn compute_aead_tag(
     mac.finalize()
 }
 
-fn chacha20_poly1305_seal_parts(
+pub(crate) fn chacha20_poly1305_seal_parts(
     key: &[u8; CHACHA20_KEY_BYTES],
     nonce: &[u8; CHACHA20_NONCE_BYTES],
     aad_prefix: &[u8],
@@ -396,7 +396,7 @@ fn chacha20_poly1305_seal_parts(
     Ok(need)
 }
 
-fn chacha20_poly1305_open_parts(
+pub(crate) fn chacha20_poly1305_open_parts(
     key: &[u8; CHACHA20_KEY_BYTES],
     nonce: &[u8; CHACHA20_NONCE_BYTES],
     aad_prefix: &[u8],

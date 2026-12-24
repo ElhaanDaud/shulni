@@ -5,6 +5,7 @@
 
 pub mod aead;
 pub mod digest;
+pub mod dtn;
 pub mod ed25519;
 pub mod entropy;
 pub mod mldsa65;
@@ -25,6 +26,11 @@ pub use aead::{
 pub use digest::{
     HKDF_SHA256_MAX_OUTPUT_BYTES, SHA512_BLOCK_BYTES, SHA512_DIGEST_BYTES, Sha512,
     compsig_prehash_m_prime, hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256, sha512_digest,
+};
+pub use dtn::{
+    DTN_TRANSPORT_DISABLED, DTN_TRANSPORT_GATT, DTN_TRANSPORT_L2CAP_COC,
+    DTN_XWING_ENVELOPE_VERSION, DTN_XWING_HEADER_BYTES, DTN_XWING_OVERHEAD_BYTES,
+    SnDtnSpoolTelemetry, dtn_xwing_open_into, dtn_xwing_seal_into,
 };
 pub use ed25519::{
     ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,
