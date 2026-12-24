@@ -22,7 +22,7 @@ This document defines the visual grammar, color tokens, typography rules, and ac
 
 ## 1. Unified Emerald Brand Grammar
 
-Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (dark) and **Mint-Emerald Frost** (light) to match the Sharbh Trinity right wing (`brand/assets/mark.svg`):
+Shulni aligns its emblem artwork and editorial UI around **Emerald Obsidian** (dark) and **Mint-Emerald Frost** (light) to match the Sharbh Trika right wing (`brand/assets/mark.svg`):
 
 | Register | Palette Anchors | Role & Surfaces |
 | :--- | :--- | :--- |

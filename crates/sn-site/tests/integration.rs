@@ -151,7 +151,24 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         !home_html.contains("Active Scaffold"),
         "index.html must not contain stale Active Scaffold label"
     );
+    assert!(
+        home_html.contains("Sharbh Trika"),
+        "index.html missing Sharbh Trika branding"
+    );
+    assert!(
+        !home_html.contains("Sharbh Trinity"),
+        "index.html must not contain stale Sharbh Trinity label"
+    );
+    let brand_html = fs::read_to_string(out.join("brand/index.html")).map_err(|e| e.to_string())?;
+    assert!(brand_html.contains("Sharbh Trika"));
+    assert!(!brand_html.contains("Sharbh Trinity"));
+    let showcase_html =
+        fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
+    assert!(showcase_html.contains("Trika Portal Parity"));
+    assert!(!showcase_html.contains("Sharbh Trinity"));
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
+    assert!(llms_txt.contains("## Sharbh Trika"));
+    assert!(!llms_txt.contains("Sharbh Trinity"));
     for url in ["https://sharbh.dev/", "https://prangri.dev/"] {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");

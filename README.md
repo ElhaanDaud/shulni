@@ -34,7 +34,7 @@
   <a href="#language-preview">Language</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
   <a href="#workspace-crates">Crates</a> &nbsp;·&nbsp;
-  <a href="#sharbh-trinity">Trinity</a> &nbsp;·&nbsp;
+  <a href="#sharbh-trika">Trika</a> &nbsp;·&nbsp;
   <a href="#documentation">Docs</a>
 </p>
 
@@ -138,7 +138,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 
 ---
 
-## Sharbh Trinity
+## Sharbh Trika
 
 <!-- srx:sync:start:trinity_matrix -->
 | Pillar | Prefix | Role |
@@ -153,7 +153,7 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 </p>
 
 <p align="center">
-  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trinity banner showing luminous fair-emerald Shulni rising inward from the left, harmonized Sharbh atop Mount Mandara (Mandar Parvat) with bipedal winged lion-minotaurs at the center apex, and cosmic sapphire-blue Prangri descending inward from the right" width="100%" />
+  <img src="./brand/assets/trinity-banner.jpg" alt="Sharbh Trika banner showing luminous fair-emerald Shulni rising inward from the left, harmonized Sharbh atop Mount Mandara (Mandar Parvat) with bipedal winged lion-minotaurs at the center apex, and cosmic sapphire-blue Prangri descending inward from the right" width="100%" />
 </p>
 
 <p align="center">

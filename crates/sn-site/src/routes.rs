@@ -295,7 +295,7 @@ fn page_shell(
 <li><a href=\"{}\">Brand &amp; Tokens</a></li>\
 <li><a href=\"{}\">Invariant Proofs</a></li>\
 </ul></div>\
-<div class=\"footer-col\"><h4>Sharbh Trinity</h4><ul>\
+<div class=\"footer-col\"><h4>Sharbh Trika</h4><ul>\
 <li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (sr)</a></li>\
 <li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">Shulni (sn)</a></li>\
 <li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (pn)</a></li>\
@@ -877,7 +877,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 {classic_drill_html}\n\
 </div>\n\
 <section class=\"trinity-arcades\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>6 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, LATTICE: TRISHULA, SWARM: REFINERY, and VOICE: GUARD.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
 <a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK.</p></div><span class=\"card-foot\">prangri.dev/play/</span></a>\n\
@@ -1331,7 +1331,7 @@ fn render_home(
 <div class=\"card\"><div class=\"section-head\"><div><div class=\"eyebrow\">{} INTERACTIVE LABS</div><h2>Test {drill_count} Core Shulni Rules</h2><p class=\"muted\">Play browser-isolated WebGL2 labs on <code>shulni.dev</code> or run pure-CSS self-checks with zero JavaScript.</p></div><a class=\"btn btn-primary\" href=\"{}\">Open {drill_count} Labs {}</a></div></div>\n\
 </section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY</div><h2>Three Repositories, Clear Boundaries</h2></div><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Three Repositories, Clear Boundaries</h2></div><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div>\n\
 <div class=\"grid grid-3\">\
 <a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
 <a class=\"card-link\" href=\"https://prangri.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">UI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">prangri.dev {}</span></a>\
@@ -1407,9 +1407,9 @@ fn render_pitch_walkthrough_section(
         None => String::new(),
     };
     format!(
-        "<section id=\"{section_id}\" class=\"pitch-embed\" aria-label=\"Sharbh Trinity Presentation Walkthrough\">\n\
+        "<section id=\"{section_id}\" class=\"pitch-embed\" aria-label=\"Sharbh Trika Presentation Walkthrough\">\n\
 <div class=\"card\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY &middot; INFORMATIONAL THESIS</div><h2>Narrated Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA &middot; INFORMATIONAL THESIS</div><h2>Narrated Presentation Walkthrough</h2><p class=\"muted\">Informational thesis only &mdash; pre-revenue and pre-incorporation at <code>0.0.1</code>. Audio provenance: Kokoro-82M INT8 (Apache-2.0) local neural narration.</p></div><div class=\"btn-row\">{secondary_html}<a class=\"btn\" href=\"{}\" rel=\"noopener noreferrer\">{}</a></div></div>\n\
 <figure class=\"pitch-media\">\n\
 <video class=\"pitch-video\" controls preload=\"none\" crossorigin=\"anonymous\" poster=\"https://sharbh.dev/assets/pitch/media/16cf59c3319202a407a6e143266fbdca954b55869f5cd3b690808bebfc5ab48e-poster.png\">\n\
 <source src=\"https://sharbh.dev/assets/pitch/media/4c7fb6efac9d5a82e1ab7ace0694b3d9ce6c82aeae312ced874bf04468babb3d-sharbh-pitch.mp4\" type=\"video/mp4\">\n\
@@ -1584,7 +1584,7 @@ fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlRes
 This page is not an offer or solicitation to sell securities. At <code>v{}</code>, Sharbh and Shulni are pre-revenue and pre-incorporation under SharbhDev. \
 Entity formation targets Pilot #1 LOI. Qualified legal counsel must review public investor text prior to any future offering.</div>\n\
 <section class=\"hero-center\">\n\
-<div class=\"hero-pills\"><span class=\"eyebrow\">SHARBH TRINITY &middot; ACT-2 LABS (10% GATED R&amp;D)</span><span class=\"status-pill status-pill--info\">v{} &middot; Apache-2.0</span></div>\n\
+<div class=\"hero-pills\"><span class=\"eyebrow\">SHARBH TRIKA &middot; ACT-2 LABS (10% GATED R&amp;D)</span><span class=\"status-pill status-pill--info\">v{} &middot; Apache-2.0</span></div>\n\
 <h1 class=\"gradient-text\">Shulni (.sn) Investor Brief</h1>\n\
 <p class=\"lead\">An explicit, memory-safe systems language built for strict ISO C11 and WASI 0.3 emission, gated behind public stop-loss rules with zero dependency edges into the primary Sharbh ADE.</p>\n\
 <div class=\"hero-pills\">\
@@ -1607,7 +1607,7 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 {compiler_flow}\n{gate_stepper}\n{gauges}\n\
 </section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trinity Priority Split &amp; Cross-Site Briefs</h2></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trika Priority Split &amp; Cross-Site Briefs</h2></div></div>\n\
 <div class=\"grid grid-3\">\
 <div class=\"card\"><div class=\"eyebrow\">90% ACT-1 CORE</div><h3>Sharbh (sr / srx)</h3><p class=\"muted\">Primary pure-Rust Agentic Development Environment and local-first enterprise control plane. Ships independently with zero Track B build or runtime dependency.</p><a class=\"btn btn-sm\" href=\"https://sharbh.dev/investors/\" rel=\"noopener noreferrer\">Open Sharbh Brief {}</a></div>\
 <div class=\"card card--active\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Shulni (sn / .sn)</h3><p class=\"muted\">Secondary language R&amp;D targeting deterministic ISO C11 output, bounded SRAM ceilings, and token-compact stdlib indexing for local models.</p><a class=\"btn btn-sm\" href=\"#walkthrough\">Viewing Active Brief</a></div>\
@@ -2455,7 +2455,7 @@ fn render_learn_hub(
     s.push_str(
         "</div>\n\
 <section class=\"trinity-arcades\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRINITY ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA ARCADES</div><h2>Play Across All Three Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
 <a class=\"card-link\" href=\"https://sharbh.dev/learn/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">SHARBH ADE &middot; sr / srx</div><h3>6 Sharbh ADE Games</h3><p class=\"muted\">Play CEDAR: BREACH, UNDO: REWIND, TOKENS: CRUSH, LATTICE: TRISHULA, SWARM: REFINERY, and VOICE: GUARD.</p></div><span class=\"card-foot\">sharbh.dev/learn/play/</span></a>\n\
 <a class=\"card-link\" href=\"https://prangri.dev/play/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">PRANGRI TOOLKIT &middot; pn</div><h3>6 Prangri Toolkit Games</h3><p class=\"muted\">Play CAPSULE: OCCLUDE, TILE: PACER, PALETTE: G13, SEAM: FAILOVER, GLYPH: ATLAS, and FOCUS: LOCK.</p></div><span class=\"card-foot\">prangri.dev/play/</span></a>\n\
@@ -2566,7 +2566,7 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
     let wide_items: &[(&str, &str, &str, bool, bool)] = &[
         (
             "trinity-banner.jpg",
-            "Sharbh Trinity Banner",
+            "Sharbh Trika Banner",
             "gallery-img--wide",
             true,
             false,
@@ -2765,8 +2765,8 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 <figure class=\"gallery-card\"><div class=\"carousel-media carousel-media--square carousel-media--contain print-media--dark\"><span class=\"carousel-badge\">300&times;300 &middot; SVG</span><img src=\"{print_sticker_url}\" alt=\"Shulni die-cut sticker artwork with bleed and cut contour\" width=\"300\" height=\"300\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Die-Cut Sticker</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{print_sticker_url}\" download=\"shulni-sticker-diecut.svg\">Download</a></span></figcaption></figure>\n\
 </div>\n\
 <h2 id=\"origin\">Why the Name Shulni?</h2>\n\
-<div class=\"card prose\"><p>In classical Indian iconography, <strong>Shulini</strong> (<em>Ugra-Shulini</em>) forms the first wing of Sharabheshwara. In the Sharbh Trinity, Shulni represents the Right-Hand Path (<em>Dakshinacara</em>): strict ISO C11 output, zero heap surprises, and deterministic compilation across every target.</p>\
-<p class=\"muted\">Trinity brand kits: <a href=\"https://sharbh.dev/brand/\" rel=\"noopener noreferrer\">sharbh.dev/brand/</a> &middot; <a href=\"https://prangri.dev/brand/\" rel=\"noopener noreferrer\">prangri.dev/brand/</a>. Exploration drafts and social media packs are excluded from public site builds.</p></div>\n"
+<div class=\"card prose\"><p>In classical Indian iconography, <strong>Shulini</strong> (<em>Ugra-Shulini</em>) forms the first wing of Sharabheshwara. In the Sharbh Trika, Shulni represents the Right-Hand Path (<em>Dakshinacara</em>): strict ISO C11 output, zero heap surprises, and deterministic compilation across every target.</p>\
+<p class=\"muted\">Trika brand kits: <a href=\"https://sharbh.dev/brand/\" rel=\"noopener noreferrer\">sharbh.dev/brand/</a> &middot; <a href=\"https://prangri.dev/brand/\" rel=\"noopener noreferrer\">prangri.dev/brand/</a>. Exploration drafts and social media packs are excluded from public site builds.</p></div>\n"
     ));
     s
 }
@@ -2793,7 +2793,7 @@ fn build_llms_txt(data: &SiteData, resolver: &UrlResolver) -> String {
         resolver.canonical("/docs/"),
     );
     s.push_str(&format!(
-        "\n## Sharbh Trinity\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.dev)](https://prangri.dev/): {}\n- [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/): Static signed Sharbh catalog\n- [Sharbh Marketplace (market.sharbh.dev)](https://market.sharbh.dev/): Zero-JS Sharbh catalog discovery\n- [Sharbh App (app.sharbh.dev)](https://app.sharbh.dev/): Sharbh zero-trust web workspace\n- [Shulni Hub (hub.shulni.dev)](https://hub.shulni.dev/): Static signed Shulni catalog\n- [Shulni Marketplace (market.shulni.dev)](https://market.shulni.dev/): Zero-JS Shulni catalog discovery\n- [Shulni App (app.shulni.dev)](https://app.shulni.dev/): Shulni compiler companion portal\n- [Prangri Hub (hub.prangri.dev)](https://hub.prangri.dev/): Static signed Prangri catalog\n- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/): Zero-JS Prangri catalog discovery\n- [Prangri App (app.prangri.dev)](https://app.prangri.dev/): Prangri UI workbench portal\n",
+        "\n## Sharbh Trika\n- [Sharbh (sharbh.dev)](https://sharbh.dev/): {}\n- [Shulni (shulni.dev)](https://shulni.dev/): {}\n- [Prangri (prangri.dev)](https://prangri.dev/): {}\n- [Sharbh Hub (hub.sharbh.dev)](https://hub.sharbh.dev/): Static signed Sharbh catalog\n- [Sharbh Marketplace (market.sharbh.dev)](https://market.sharbh.dev/): Zero-JS Sharbh catalog discovery\n- [Sharbh App (app.sharbh.dev)](https://app.sharbh.dev/): Sharbh zero-trust web workspace\n- [Shulni Hub (hub.shulni.dev)](https://hub.shulni.dev/): Static signed Shulni catalog\n- [Shulni Marketplace (market.shulni.dev)](https://market.shulni.dev/): Zero-JS Shulni catalog discovery\n- [Shulni App (app.shulni.dev)](https://app.shulni.dev/): Shulni compiler companion portal\n- [Prangri Hub (hub.prangri.dev)](https://hub.prangri.dev/): Static signed Prangri catalog\n- [Prangri Marketplace (market.prangri.dev)](https://market.prangri.dev/): Zero-JS Prangri catalog discovery\n- [Prangri App (app.prangri.dev)](https://app.prangri.dev/): Prangri UI workbench portal\n",
         m.trinity_sharbh, m.trinity_shulni, m.trinity_prangri
     ));
     s.push_str("\n## Documentation\n");
