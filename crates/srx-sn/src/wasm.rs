@@ -2173,7 +2173,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     });
                     self.emit_local_get(start_l);
                     self.emit_local_get(end_l);
-                    self.code.push(if is_signed { 0x57 } else { 0x5A }); // i64.ge_s / i64.ge_u
+                    self.code.push(if is_signed { 0x59 } else { 0x5A }); // i64.ge_s / i64.ge_u
                     self.emit_br_if(1);
                     self.scopes.push(BTreeMap::new());
                     let _ = self.lower_stmts(body, false, None);
