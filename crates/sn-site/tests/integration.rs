@@ -167,6 +167,16 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             "index.html missing Sharbh funnel link {url}"
         );
     }
+    for cmd in [
+        "srx scan --path .",
+        "srx wrap --dry-run -- claude",
+        "srx demo",
+    ] {
+        assert!(
+            home_html.contains(cmd),
+            "index.html missing Sharbh wedge command {cmd}"
+        );
+    }
     assert!(
         home_html.contains("href=\"/brand/\">Brand</a>"),
         "top nav missing Brand link"
