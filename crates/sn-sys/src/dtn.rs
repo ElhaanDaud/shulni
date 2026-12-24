@@ -458,4 +458,127 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
             tombstones: self.tomb_len as u32,
         }
     }
+
+    /// Builds a bounded zero-alloc anti-entropy summary of active and tombstoned bundle prefixes.
+    #[must_use]
+    pub fn have_summary<const MAX: usize>(&self) -> SnDtnHaveSummary<MAX> {
+        let mut summary = SnDtnHaveSummary::new();
+        for entry in self.slots.iter().flatten() {
+            let _ = summary.push_prefix(SnDtnHaveSummary::<MAX>::prefix_of(&entry.bundle_id));
+        }
+        for tomb_id in &self.tombstoned_ids[..self.tomb_len] {
+            let _ = summary.push_prefix(SnDtnHaveSummary::<MAX>::prefix_of(tomb_id));
+        }
+        summary
+    }
+
+    /// Returns the next forwarding copy absent from `peer_have`, preempting `Control` ahead of `Bulk`.
+    #[must_use]
+    pub fn next_missing_for_peer<const MAX: usize>(
+        &self,
+        peer_have: &SnDtnHaveSummary<MAX>,
+        now_ns: i64,
+    ) -> Option<SnDtnSpoolSlot> {
+        let mut best_ctrl: Option<SnDtnSpoolSlot> = None;
+        let mut best_bulk: Option<SnDtnSpoolSlot> = None;
+        for entry_opt in &self.slots {
+            let Some(entry) = *entry_opt else {
+                continue;
+            };
+            if entry.expires_ns <= now_ns || entry.hop_count >= entry.max_hops {
+                continue;
+            }
+            if peer_have.contains_bundle(&entry.bundle_id) {
+                continue;
+            }
+            let target = if entry.is_control() {
+                &mut best_ctrl
+            } else {
+                &mut best_bulk
+            };
+            *target = match *target {
+                None => Some(entry),
+                Some(cur) if entry.expires_ns < cur.expires_ns => Some(entry),
+                Some(cur) => Some(cur),
+            };
+        }
+        best_ctrl.or(best_bulk).map(|mut entry| {
+            entry.hop_count = entry.hop_count.saturating_add(1);
+            entry.local_origin = false;
+            entry
+        })
+    }
+}
+
+/// Prefix width in bytes for zero-alloc anti-entropy summaries.
+pub const SN_DTN_HAVE_PREFIX_BYTES: usize = 8;
+
+/// Fixed-capacity zero-alloc anti-entropy summary of bundle ID prefixes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnHaveSummary<const MAX: usize> {
+    prefixes: [[u8; SN_DTN_HAVE_PREFIX_BYTES]; MAX],
+    len: usize,
+}
+
+impl<const MAX: usize> Default for SnDtnHaveSummary<MAX> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const MAX: usize> SnDtnHaveSummary<MAX> {
+    /// Creates an empty prefix summary.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            prefixes: [[0u8; SN_DTN_HAVE_PREFIX_BYTES]; MAX],
+            len: 0,
+        }
+    }
+
+    /// Returns the number of stored prefixes.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Returns `true` when zero prefixes are stored.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns the populated slice of prefixes.
+    #[must_use]
+    pub fn as_slice(&self) -> &[[u8; SN_DTN_HAVE_PREFIX_BYTES]] {
+        &self.prefixes[..self.len]
+    }
+
+    /// Extracts the leading [`SN_DTN_HAVE_PREFIX_BYTES`] bytes of `bundle_id`.
+    #[must_use]
+    pub fn prefix_of(bundle_id: &[u8; 32]) -> [u8; SN_DTN_HAVE_PREFIX_BYTES] {
+        let mut p = [0u8; SN_DTN_HAVE_PREFIX_BYTES];
+        p.copy_from_slice(&bundle_id[..SN_DTN_HAVE_PREFIX_BYTES]);
+        p
+    }
+
+    /// Returns `true` when the prefix of `bundle_id` is present in this summary.
+    #[must_use]
+    pub fn contains_bundle(&self, bundle_id: &[u8; 32]) -> bool {
+        let needle = Self::prefix_of(bundle_id);
+        self.as_slice().contains(&needle)
+    }
+
+    /// Inserts `prefix` if not already present, returning `false` when full.
+    pub fn push_prefix(&mut self, prefix: [u8; SN_DTN_HAVE_PREFIX_BYTES]) -> bool {
+        if self.as_slice().contains(&prefix) {
+            return true;
+        }
+        if self.len >= MAX {
+            return false;
+        }
+        self.prefixes[self.len] = prefix;
+        self.len += 1;
+        true
+    }
 }

@@ -30,8 +30,9 @@ pub use digest::{
 pub use dtn::{
     DTN_TRANSPORT_DISABLED, DTN_TRANSPORT_GATT, DTN_TRANSPORT_L2CAP_COC,
     DTN_XWING_ENVELOPE_VERSION, DTN_XWING_HEADER_BYTES, DTN_XWING_OVERHEAD_BYTES,
-    SN_DTN_CONTROL_MAX_BYTES, SN_DTN_MAX_HOPS, SN_DTN_RING_MAX_SEEN, SnDtnSpoolRing,
-    SnDtnSpoolSlot, SnDtnSpoolTelemetry, dtn_xwing_open_into, dtn_xwing_seal_into,
+    SN_DTN_CONTROL_MAX_BYTES, SN_DTN_HAVE_PREFIX_BYTES, SN_DTN_MAX_HOPS, SN_DTN_RING_MAX_SEEN,
+    SnDtnHaveSummary, SnDtnSpoolRing, SnDtnSpoolSlot, SnDtnSpoolTelemetry, dtn_xwing_open_into,
+    dtn_xwing_seal_into,
 };
 pub use ed25519::{
     ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,
