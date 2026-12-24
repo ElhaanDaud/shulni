@@ -1244,3 +1244,91 @@ pub fn div_after_loop_mutation() -> U32 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v1_wraparound_soundness_for_inline_ops_and_sub_guards() -> Result<(), String> {
+    let src = "\
+pub fn bad_u64_add_wrap_div(x: U64) -> U64 ! {} requires x >= 1 {
+    10 / (x + 1)
+}
+
+pub fn bad_u64_shl_wrap_div(x: U64) -> U64 ! {} requires x >= 1 {
+    10 / (x << 1)
+}
+
+pub fn bad_u64_underflow_eq(x: U64) -> U64 ! {} requires x == 0 {
+    if x - 1 == 18446744073709551615 {
+        return 1 / 0
+    }
+    0
+}
+
+pub fn bad_unguarded_const_sub_sum(a: [U64; 11], x: U32, y: U32) -> U64 ! {} {
+    if x <= 10 - y {
+        return a[x + y]
+    }
+    0
+}
+
+pub fn bad_unguarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} {
+    if 10 - x >= 5 {
+        return a[x]
+    }
+    0
+}
+
+pub fn good_guarded_const_sub_sum(a: [U64; 11], x: U32, y: U32) -> U64 ! {} requires y <= 10 {
+    if x <= 10 - y {
+        return a[x + y]
+    }
+    0
+}
+
+pub fn good_guarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} requires x <= 10 {
+    if 10 - x >= 5 {
+        return a[x]
+    }
+    0
+}
+";
+    let report = verify_source("wrap_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "bad_u64_add_wrap_div",
+        "bad_u64_underflow_eq",
+        "bad_unguarded_const_sub_sum",
+        "bad_unguarded_const_sub_ge",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    let shl = report
+        .find_fn("bad_u64_shl_wrap_div")
+        .ok_or("missing bad_u64_shl_wrap_div")?;
+    assert_ne!(
+        shl.verdict,
+        VerifyVerdict::Proved,
+        "must not prove 10 / (x << 1) safe for x >= 1: {shl:#?}"
+    );
+
+    for name in ["good_guarded_const_sub_sum", "good_guarded_const_sub_ge"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' proved, got {rep:#?}"
+        );
+        assert!(rep.proved > 0, "expected proved obligations in {name}");
+    }
+    Ok(())
+}

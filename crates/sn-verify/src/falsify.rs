@@ -129,6 +129,26 @@ impl<'a> Interp<'a> {
             .as_ref()
             .map_or(64, crate::analyzer::shift_bit_width)
     }
+
+    fn expr_is_signed(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Ident(n, _) => {
+                self.var_tys.get(n).is_some_and(is_signed_ir_ty)
+                    || self.consts.get(n).is_some_and(|&v| v < 0)
+            }
+            Expr::Field { .. } => resolve_expr_ty(&self.var_tys, self.module, expr)
+                .is_some_and(|t| is_signed_ir_ty(&t)),
+            Expr::Unary { op: UnOp::Neg, .. } => true,
+            Expr::Unary { expr: inner, .. } => self.expr_is_signed(inner),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                lhs,
+                rhs,
+                ..
+            } => self.expr_is_signed(lhs) || self.expr_is_signed(rhs),
+            _ => false,
+        }
+    }
     fn tick(&mut self) -> bool {
         self.steps += 1;
         self.steps <= STEP_BUDGET
@@ -219,7 +239,10 @@ impl<'a> Interp<'a> {
                 let v = self.eval_expr(inner)?;
                 match op {
                     UnOp::Not => Ok(Val::Bool(!v.as_bool().ok_or(Flow::Abort)?)),
-                    UnOp::Neg => Ok(Val::Int(v.as_i128().ok_or(Flow::Abort)?.wrapping_neg())),
+                    UnOp::Neg => Ok(Val::Int(wrap_64_val(
+                        v.as_i128().ok_or(Flow::Abort)?.wrapping_neg(),
+                        true,
+                    ))),
                     UnOp::BitNot => Ok(Val::Int(!v.as_i128().ok_or(Flow::Abort)?)),
                 }
             }
@@ -245,9 +268,18 @@ impl<'a> Interp<'a> {
                 let li = lv.as_i128().ok_or(Flow::Abort)?;
                 let ri = rv.as_i128().ok_or(Flow::Abort)?;
                 match op {
-                    BinOp::Add => Ok(Val::Int(li.wrapping_add(ri))),
-                    BinOp::Sub => Ok(Val::Int(li.wrapping_sub(ri))),
-                    BinOp::Mul => Ok(Val::Int(li.wrapping_mul(ri))),
+                    BinOp::Add => {
+                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        Ok(Val::Int(wrap_64_val(li.wrapping_add(ri), signed)))
+                    }
+                    BinOp::Sub => {
+                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        Ok(Val::Int(wrap_64_val(li.wrapping_sub(ri), signed)))
+                    }
+                    BinOp::Mul => {
+                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed)))
+                    }
                     BinOp::Div => {
                         if ri == 0 {
                             return Err(Flow::Fault(
@@ -300,7 +332,8 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-                        Ok(Val::Int(li.wrapping_shl(sh)))
+                        let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+                        Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
                     }
                     BinOp::Shr => {
                         let width = self.resolve_lhs_shift_width(lhs);
@@ -313,7 +346,8 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-                        Ok(Val::Int(li.wrapping_shr(sh)))
+                        let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+                        Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
                     }
                     BinOp::Eq => Ok(Val::Bool(li == ri)),
                     BinOp::Ne => Ok(Val::Bool(li != ri)),
@@ -358,9 +392,15 @@ impl<'a> Interp<'a> {
             Stmt::Let {
                 name, ty, value, ..
             } => {
-                let v = self.eval_expr(value)?;
+                let mut v = self.eval_expr(value)?;
                 if let Some(st) = ty {
-                    self.var_tys.insert(name.clone(), IrTy::from_surface(st));
+                    let ir_ty = IrTy::from_surface(st);
+                    if let Val::Int(raw) = v
+                        && let Some(casted) = interpret_model_int(raw, &ir_ty)
+                    {
+                        v = casted;
+                    }
+                    self.var_tys.insert(name.clone(), ir_ty);
                 }
                 self.env.insert(name.clone(), v);
                 Ok(None)
@@ -373,16 +413,22 @@ impl<'a> Interp<'a> {
                 span,
             } => {
                 let rhs = self.eval_expr(value)?;
-                let next = match op.to_bin_op() {
+                let dst_ty = resolve_path_ty(&self.var_tys, self.module, name, fields);
+                let mut next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
-                        let width = resolve_path_ty(&self.var_tys, self.module, name, fields)
-                            .as_ref()
-                            .map_or(64, crate::analyzer::shift_bit_width);
+                        let width = dst_ty.as_ref().map_or(64, crate::analyzer::shift_bit_width);
+                        let signed = dst_ty.as_ref().is_some_and(is_signed_ir_ty);
                         let cur = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
-                        apply_assign_bin(bop, cur, &rhs, width, span.line, span.col)?
+                        apply_assign_bin(bop, cur, &rhs, width, signed, span.line, span.col)?
                     }
                 };
+                if let Some(ref ir_ty) = dst_ty
+                    && let Val::Int(raw) = next
+                    && let Some(casted) = interpret_model_int(raw, ir_ty)
+                {
+                    next = casted;
+                }
                 set_nested(&mut self.env, name, fields, next).ok_or(Flow::Abort)?;
                 Ok(None)
             }
@@ -396,12 +442,17 @@ impl<'a> Interp<'a> {
             } => {
                 let idx = self.eval_expr(index)?.as_i128().ok_or(Flow::Abort)?;
                 let rhs = self.eval_expr(value)?;
-                let width = resolve_path_ty(&self.var_tys, self.module, name, fields)
-                    .and_then(|t| match crate::analyzer::unwrap_ref_ty(&t) {
-                        IrTy::Array(elem, _) => Some(crate::analyzer::shift_bit_width(elem)),
-                        _ => None,
-                    })
-                    .unwrap_or(64);
+                let elem_ty =
+                    resolve_path_ty(&self.var_tys, self.module, name, fields).and_then(|t| {
+                        match crate::analyzer::unwrap_ref_ty(&t) {
+                            IrTy::Array(elem, _) => Some((**elem).clone()),
+                            _ => None,
+                        }
+                    });
+                let width = elem_ty
+                    .as_ref()
+                    .map_or(64, crate::analyzer::shift_bit_width);
+                let signed = elem_ty.as_ref().is_some_and(is_signed_ir_ty);
                 let cur_arr = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
                 let Val::Arr(items) = cur_arr else {
                     return Err(Flow::Abort);
@@ -415,12 +466,18 @@ impl<'a> Interp<'a> {
                     ));
                 }
                 let ui = usize::try_from(idx).map_err(|_| Flow::Abort)?;
-                let next = match op.to_bin_op() {
+                let mut next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
-                        apply_assign_bin(bop, &items[ui], &rhs, width, span.line, span.col)?
+                        apply_assign_bin(bop, &items[ui], &rhs, width, signed, span.line, span.col)?
                     }
                 };
+                if let Some(ref ir_ty) = elem_ty
+                    && let Val::Int(raw) = next
+                    && let Some(casted) = interpret_model_int(raw, ir_ty)
+                {
+                    next = casted;
+                }
                 items[ui] = next;
                 Ok(None)
             }
@@ -521,20 +578,37 @@ fn resolve_expr_ty(
     }
 }
 
+fn is_signed_ir_ty(ty: &IrTy) -> bool {
+    matches!(
+        crate::analyzer::unwrap_ref_ty(ty),
+        IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
+fn wrap_64_val(v: i128, signed: bool) -> i128 {
+    let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
+    if signed {
+        i128::from(u as i64)
+    } else {
+        i128::from(u)
+    }
+}
+
 fn apply_assign_bin(
     op: BinOp,
     lhs: &Val,
     rhs: &Val,
     width: i128,
+    signed: bool,
     line: usize,
     col: usize,
 ) -> Result<Val, Flow> {
     let li = lhs.as_i128().ok_or(Flow::Abort)?;
     let ri = rhs.as_i128().ok_or(Flow::Abort)?;
     match op {
-        BinOp::Add => Ok(Val::Int(li.wrapping_add(ri))),
-        BinOp::Sub => Ok(Val::Int(li.wrapping_sub(ri))),
-        BinOp::Mul => Ok(Val::Int(li.wrapping_mul(ri))),
+        BinOp::Add => Ok(Val::Int(wrap_64_val(li.wrapping_add(ri), signed))),
+        BinOp::Sub => Ok(Val::Int(wrap_64_val(li.wrapping_sub(ri), signed))),
+        BinOp::Mul => Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed))),
         BinOp::Div => {
             if ri == 0 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "div_by_zero".to_owned()));
@@ -561,14 +635,16 @@ fn apply_assign_bin(
                 return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-            Ok(Val::Int(li.wrapping_shl(sh)))
+            let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+            Ok(Val::Int(i128::from(lu.wrapping_shl(sh))))
         }
         BinOp::Shr => {
             if ri < 0 || ri >= width {
                 return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-            Ok(Val::Int(li.wrapping_shr(sh)))
+            let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+            Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
         }
         _ => Err(Flow::Abort),
     }

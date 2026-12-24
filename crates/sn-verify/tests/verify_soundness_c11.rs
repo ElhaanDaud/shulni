@@ -1,5 +1,5 @@
 //! Differential soundness harness comparing `Verify Lane V1` (`Proved`) against
-//! `Backend Tier 1` strict ISO C11 + UBSan execution across 160 generated programs.
+//! `Backend Tier 1` strict ISO C11 + UBSan execution across 180 generated programs.
 
 use sn_verify::{VerifyConfig, VerifyVerdict, emit_source_smt2, verify_source};
 use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
@@ -82,6 +82,9 @@ enum CaseKind {
     BuggyShiftU16,
     BuggyMutBorrowDiv,
     BuggyLoopDiv,
+    BuggyWrapAddDiv,
+    BuggyUnderflowEq,
+    BuggyUnguardedSubSum,
 }
 
 fn generate_case(idx: usize) -> (String, String, CaseKind) {
@@ -181,7 +184,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 3 {
+        _ => match (idx / 16) % 6 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -194,11 +197,29 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyMutBorrowDiv,
             ),
-            _ => (
+            2 => (
                 format!(
                     "pub fn {fn_name}() -> U32 ! {{}} {{\n    let d: U32 = 1\n    loop {{\n        d = 0\n        break\n    }}\n    100 / d\n}}\n"
                 ),
                 CaseKind::BuggyLoopDiv,
+            ),
+            3 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x >= 1 {{\n    10 / (x + 1)\n}}\n"
+                ),
+                CaseKind::BuggyWrapAddDiv,
+            ),
+            4 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x == 0 {{\n    if x - 1 == 18446744073709551615 {{\n        return 1 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyUnderflowEq,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(a: [U64; 11], x: U32, y: U32) -> U64 ! {{}} {{\n    if x <= 10 - y {{\n        return a[x + y]\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyUnguardedSubSum,
             ),
         },
     };
@@ -206,7 +227,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
 }
 
 #[test]
-fn differential_soundness_160_programs_against_c11_ubsan() -> Result<(), String> {
+fn differential_soundness_180_programs_against_c11_ubsan() -> Result<(), String> {
     let prelude = "\
 pub struct BoxVal {
     val: U32,
@@ -219,21 +240,21 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
 ";
     let mut combined_sn = String::from(prelude);
     combined_sn.push('\n');
-    let mut cases = Vec::with_capacity(160);
-    for idx in 0..160 {
+    let mut cases = Vec::with_capacity(180);
+    for idx in 0..180 {
         let (name, src, kind) = generate_case(idx);
         combined_sn.push_str(&src);
         combined_sn.push('\n');
         cases.push((idx, name, src, kind));
     }
 
-    // Verify `V1` and `emit_source_smt2` over all 160 generated functions + 1 helper.
-    let v1_report = verify_source("soundness160.sn", &combined_sn, &VerifyConfig::default())
+    // Verify `V1` and `emit_source_smt2` over all 180 generated functions + 1 helper.
+    let v1_report = verify_source("soundness180.sn", &combined_sn, &VerifyConfig::default())
         .map_err(|d| format!("check failed: {d:?}"))?;
-    assert_eq!(v1_report.functions.len(), 161);
+    assert_eq!(v1_report.functions.len(), 181);
 
     let smt_report = emit_source_smt2(
-        "soundness160.sn",
+        "soundness180.sn",
         &combined_sn,
         TargetProfile::default(),
         false,
@@ -255,7 +276,10 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyShiftU32
             | CaseKind::BuggyShiftU16
             | CaseKind::BuggyMutBorrowDiv
-            | CaseKind::BuggyLoopDiv => {
+            | CaseKind::BuggyLoopDiv
+            | CaseKind::BuggyWrapAddDiv
+            | CaseKind::BuggyUnderflowEq
+            | CaseKind::BuggyUnguardedSubSum => {
                 assert_ne!(
                     rep.verdict,
                     VerifyVerdict::Proved,
@@ -289,6 +313,9 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
                 | CaseKind::BuggyShiftU16
                 | CaseKind::BuggyMutBorrowDiv
                 | CaseKind::BuggyLoopDiv
+                | CaseKind::BuggyWrapAddDiv
+                | CaseKind::BuggyUnderflowEq
+                | CaseKind::BuggyUnguardedSubSum
         ) {
             proved_sn.push_str(src);
             proved_sn.push('\n');
@@ -382,7 +409,10 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyShiftU32
             | CaseKind::BuggyShiftU16
             | CaseKind::BuggyMutBorrowDiv
-            | CaseKind::BuggyLoopDiv => {}
+            | CaseKind::BuggyLoopDiv
+            | CaseKind::BuggyWrapAddDiv
+            | CaseKind::BuggyUnderflowEq
+            | CaseKind::BuggyUnguardedSubSum => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

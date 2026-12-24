@@ -8,7 +8,7 @@ use sn_verify::{VerifyConfig, VerifyLane, VerifyVerdict, verify_source};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MOCK_CVC5_SRC: &str = r#"
@@ -72,6 +72,7 @@ fn main() {
 "#;
 
 static MOCK_BASE_BIN: OnceLock<PathBuf> = OnceLock::new();
+static MOCK_COPY_LOCK: Mutex<()> = Mutex::new(());
 
 fn mock_bin_for(stem: &str) -> Result<PathBuf, String> {
     let base = MOCK_BASE_BIN.get_or_init(|| {
@@ -97,8 +98,17 @@ fn mock_bin_for(stem: &str) -> Result<PathBuf, String> {
     }
     let dir = base.parent().ok_or_else(|| "missing mock dir".to_owned())?;
     let target = dir.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
+    let _guard = MOCK_COPY_LOCK
+        .lock()
+        .map_err(|_| "mock lock poisoned".to_owned())?;
     if !target.is_file() {
-        fs::copy(base, &target).map_err(|e| format!("failed copying mock binary: {e}"))?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let tmp = dir.join(format!("{stem}.{nanos}.tmp"));
+        fs::copy(base, &tmp).map_err(|e| format!("failed copying mock binary: {e}"))?;
+        fs::rename(&tmp, &target).map_err(|e| format!("failed renaming mock binary: {e}"))?;
     }
     Ok(target)
 }

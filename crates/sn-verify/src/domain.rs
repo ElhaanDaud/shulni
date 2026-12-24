@@ -565,7 +565,7 @@ impl RelEnv {
             } => {
                 let (iv, _) = self.eval_interval(inner, consts);
                 let out = match op {
-                    UnOp::Neg => iv.iv_neg(),
+                    UnOp::Neg => wrap_interval_64(iv.iv_neg(), true).0,
                     UnOp::Not => {
                         if iv == Interval::singleton(0) {
                             Interval::singleton(1)
@@ -582,7 +582,7 @@ impl RelEnv {
             Expr::Bin { op, lhs, rhs, .. } => {
                 let (li, lf) = self.eval_interval(lhs, consts);
                 let (ri, rf) = self.eval_interval(rhs, consts);
-                let form = match op {
+                let mut form = match op {
                     BinOp::Add => match (lf, rf) {
                         (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) => {
                             Some(LinearForm::AddVars(a, b))
@@ -641,6 +641,22 @@ impl RelEnv {
                             iv = iv.intersect(Interval::new(i128::MIN / 4, upper));
                         }
                     }
+                }
+                match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        let signed =
+                            self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts);
+                        let (wrapped, no_wrap) = wrap_interval_64(iv, signed);
+                        iv = wrapped;
+                        if !no_wrap {
+                            form = None;
+                        }
+                    }
+                    BinOp::Shl => {
+                        let (wrapped, _) = wrap_interval_64(iv, false);
+                        iv = wrapped;
+                    }
+                    _ => {}
                 }
                 (iv, form)
             }
@@ -712,8 +728,50 @@ impl RelEnv {
         }
     }
 
+    fn expr_is_signed(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> bool {
+        match expr {
+            Expr::Ident(n, _) => {
+                self.ty_bounds.get(n).is_some_and(|b| b.lo < 0)
+                    || consts.get(n).is_some_and(|&v| v < 0)
+            }
+            Expr::Field { .. } => expr_to_path(expr)
+                .and_then(|p| self.ty_bounds.get(&p))
+                .is_some_and(|b| b.lo < 0),
+            Expr::Unary { op: UnOp::Neg, .. } => true,
+            Expr::Unary { expr: inner, .. } => self.expr_is_signed(inner, consts),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                lhs,
+                rhs,
+                ..
+            } => self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts),
+            _ => false,
+        }
+    }
+
+    fn is_const_sub_wrap_free(
+        &self,
+        c: i128,
+        sub_r: &Expr,
+        sub_path: &str,
+        consts: &BTreeMap<String, i128>,
+    ) -> bool {
+        let xi = self.interval_of(sub_path);
+        if xi.is_empty() {
+            return false;
+        }
+        if self.expr_is_signed(sub_r, consts) || c < 0 {
+            c.checked_sub(xi.hi)
+                .is_some_and(|v| v >= i128::from(i64::MIN))
+                && c.checked_sub(xi.lo)
+                    .is_some_and(|v| v <= i128::from(i64::MAX))
+        } else {
+            c <= i128::from(u64::MAX) && xi.lo >= 0 && xi.hi <= c
+        }
+    }
+
     fn refine_cmp(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, consts: &BTreeMap<String, i128>) {
-        // Handle `x <= C - y` and `x < C - y` sum-bound forms before generic interval narrowing.
+        // Handle `x <= C - y` and `x < C - y` sum-bound forms only when `C - y` cannot wrap.
         if let Some(lx) = expr_to_path(lhs)
             && let Expr::Bin {
                 op: BinOp::Sub,
@@ -724,6 +782,7 @@ impl RelEnv {
             && let (li, None) = self.eval_interval(sub_l, consts)
             && li.lo == li.hi
             && let Some(ry) = expr_to_path(sub_r)
+            && self.is_const_sub_wrap_free(li.lo, sub_r, &ry, consts)
         {
             match op {
                 BinOp::Le => {
@@ -738,7 +797,7 @@ impl RelEnv {
             }
         }
 
-        // Handle `(C - x) >= K`, `(C - x) > K`, `K <= (C - x)`, and `K < (C - x)`.
+        // Handle `(C - x) >= K`, `(C - x) > K`, `K <= (C - x)`, and `K < (C - x)` when wrap-free.
         if let Expr::Bin {
             op: BinOp::Sub,
             lhs: sub_l,
@@ -751,6 +810,7 @@ impl RelEnv {
             && !consts.contains_key(&x)
             && let (ki, None) = self.eval_interval(rhs, consts)
             && ki.lo == ki.hi
+            && self.is_const_sub_wrap_free(ci.lo, sub_r, &x, consts)
         {
             match op {
                 BinOp::Ge => {
@@ -784,6 +844,7 @@ impl RelEnv {
             && !consts.contains_key(&x)
             && let (ki, None) = self.eval_interval(lhs, consts)
             && ki.lo == ki.hi
+            && self.is_const_sub_wrap_free(ci.lo, sub_r, &x, consts)
         {
             match op {
                 BinOp::Le => {
@@ -971,6 +1032,33 @@ impl RelEnv {
         }
         None
     }
+}
+
+fn wrap_interval_64(iv: Interval, signed: bool) -> (Interval, bool) {
+    let ty_iv = if signed {
+        Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
+    } else {
+        Interval::new(0, i128::from(u64::MAX))
+    };
+    if iv.is_empty() {
+        return (Interval::bottom(), true);
+    }
+    if iv.lo >= ty_iv.lo && iv.hi <= ty_iv.hi {
+        return (iv, true);
+    }
+    let modulus = 1_i128 << 64;
+    if iv.hi.checked_sub(iv.lo).is_some_and(|span| span < modulus)
+        && let (Some(lo_off), Some(hi_off)) =
+            (iv.lo.checked_sub(ty_iv.lo), iv.hi.checked_sub(ty_iv.lo))
+        && let (Some(w_lo), Some(w_hi)) = (
+            ty_iv.lo.checked_add(lo_off.rem_euclid(modulus)),
+            ty_iv.lo.checked_add(hi_off.rem_euclid(modulus)),
+        )
+        && w_lo <= w_hi
+    {
+        return (Interval::new(w_lo, w_hi), false);
+    }
+    (ty_iv, false)
 }
 
 fn canonical_pair(a: &str, b: &str) -> (String, String) {
