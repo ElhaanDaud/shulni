@@ -63,7 +63,7 @@ flowchart LR
 | **DoS / EoP** | Missing OS/sandbox boundary; proof-term blowup during agent loops. |
 
 ### Competitive Positioning and TCO
-* High 5-year TCO due to unmaintained upstream, missing ARM64/Windows/`RP2350` targets, and heavy dependent-type authoring cost compared to Shulni's `Tier 0` + C11 model.
+* Unmaintained upstream, missing ARM64/Windows/`RP2350` targets, and heavy dependent-type authoring raise 5-year TCO. Shulni pairs `Tier 0` `@no_trap` checks with optional `sn-verify` V1/V2 proofs.
 
 ### Jobs-to-be-Done, Personas, and Switching Costs
 * Targets verification researchers testing LLM-authored proof terms. Switching real ADE/GUI repos onto Rattle incurs full rewrites with zero library ecosystem.
@@ -77,10 +77,10 @@ flowchart LR
 ### Go-to-Market (GTM) Strategy
 * **Adoption Wedge:** Public research preview backed by viral social reach (`27,769` stars) and bundled `SKILL.md` proof demos.
 * **Distribution and Governance:** Unmaintained read-only preview accepting zero external PRs; no commercial or package-registry funnel.
-* **Shulni Lesson:** Adopt built-in `SKILL.md` documentation and contract demos; reject unmaintained preview distribution and single-architecture lock-in.
+* **Shulni Lesson:** Adopt built-in `SKILL.md` guides and [`ADR-0007`](../../adr/0007-seam-contracts.md) seam contracts (`@no_trap`, `requires ... else <err>`). Reject unmaintained previews and single-architecture lock-in.
 
 ## How Shulni Surpasses or Uses This
 
 1. **What makes it effective today:** Demonstrates how `SKILL.md` guidance and contract-driven checking shrink unchecked agent guesswork and eliminate proven bounds checks.
-2. **How Shulni outperforms or replaces it in pure Rust / `.sn`:** Shulni uses an actively maintained `MIT` pure-Rust compiler targeting macOS, Linux, Windows, `512 MiB` SBCs, and `RP2350` MCUs via `Backend Tier 1` ISO C11 and `Backend Tier 2` `WASI 0.3`, keeping fast `Tier 0` checks (`p99 <= 100 ms`) separate from optional async SMT verification and enforcing `SN-INV-01` `Secret<T>` opacity.
+2. **How Shulni outperforms or replaces it in pure Rust / `.sn`:** Shulni ships an `Apache-2.0` pure-Rust compiler (`crates/sn-base` under `Apache-2.0 WITH LLVM-exception`) for macOS, Linux, Windows, `512 MiB` SBCs, and `RP2350` MCUs. `Backend Tier 1` emits strict ISO C11 and `Backend Tier 2` emits `wasm32` / `WASI 0.3`. [`ADR-0007`](../../adr/0007-seam-contracts.md) adds executable `requires ... else <err>` guards and linear `O(AST)` `@no_trap` checks within `Tier 0` (`p99 <= 100 ms`). Optional `sn-verify` V1 and V2 (`QF_BV` SMT-LIB 2.6 / `cvc5`) discharge deeper obligations offline while `SN-INV-01` enforces `Secret<T>` opacity.
 3. **Structural weaknesses Shulni refuses to inherit:** Unmaintained preview status, folder-specific license exceptions, Linux `x86-64` lock-in, and high dependent-type friction for routine UI and daemon code.

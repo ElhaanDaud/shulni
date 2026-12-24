@@ -38,6 +38,7 @@ pub fn load_drills(repo_root: &Path) -> Result<Vec<Drill>, SiteError> {
         "cas.yaml",
         "ffi.yaml",
         "pqc.yaml",
+        "contracts.yaml",
     ] {
         let path = dir.join(name);
         let raw = fs::read_to_string(&path).map_err(|e| {

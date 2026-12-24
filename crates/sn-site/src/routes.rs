@@ -1031,10 +1031,13 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
     );
 
     let lab_label = format!("Open {drill_count} Interactive Labs");
+    let island_body = format!(
+        "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the airlocked /learn/studio/ compiler studio or play {drill_count} interactive labs under /learn/."
+    );
     let island = render_island_cta(&NxIslandCta {
         eyebrow: "Airlocked Compiler Studio & Labs",
         title: "Compile Real .sn Source Inside a Scoped WASM Studio",
-        body: "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the airlocked /learn/studio/ compiler studio or play six interactive labs under /learn/.",
+        body: &island_body,
         primary_href: &resolver.href("/learn/studio/"),
         primary_label: "Launch Live Compiler Studio",
         secondary_href: Some(&resolver.href("/learn/")),

@@ -1,0 +1,78 @@
+slug: "contracts"
+title: "Seam Contracts & @no_trap"
+eyebrow: "SEAM CONTRACTS"
+subtitle: "Practice @no_trap trap-freedom, @trusted_extern boundaries, requires-else fallbacks, edit-CAS v3 locking, and platform trap sinks."
+gate_ref: "ADR-0007 / G7 / G9"
+rounds:
+  - prompt: "A function carries @no_trap and divides n / d without guarding d. What does srx-sn check emit?"
+    code: "@no_trap\npub fn raw_div(n: U64, d: U64) -> U64 ! {} {\n    n / d\n}"
+    choices:
+      - label: "SN_NO_TRAP_VIOLATION"
+        correct: true
+        feedback: "The linear O(AST) @no_trap lint rejects unguarded division until you add requires d > 0 else 0."
+      - label: "EFF_LEAK"
+        correct: false
+        feedback: "EFF_LEAK tracks missing effect identifiers inside ! { ... }, not arithmetic trap sites."
+      - label: "Compiles with silent saturation"
+        correct: false
+        feedback: "Shulni never hides division-by-zero with silent saturation. Guard the divisor explicitly."
+  - prompt: "Which attributes must an extern fn declare before a @no_trap function can call it?"
+    code: "???\nextern fn spsc_pop() -> U64 ! {Io}\n\n@no_trap\npub fn drain() -> U64 ! {Io} { spsc_pop() }"
+    choices:
+      - label: "@trusted_extern only"
+        correct: false
+        feedback: "@trusted_extern alone is not enough. The foreign symbol must also assert @no_trap."
+      - label: "Both @no_trap and @trusted_extern"
+        correct: true
+        feedback: "Otherwise srx-sn rejects the call site with SN_NO_TRAP_EXTERN_TRUST."
+      - label: "@allow_secret"
+        correct: false
+        feedback: "@allow_secret marks Secret<T> FFI boundaries and does not certify trap freedom."
+  - prompt: "How does requires d > 0 else 0 behave under the default --contracts=erase mode?"
+    code: "@no_trap\npub fn safe_div(n: U64, d: U64) -> U64 ! {} requires d > 0 else 0 ensures result <= n {\n    n / d\n}"
+    choices:
+      - label: "It is stripped out completely"
+        correct: false
+        feedback: "Plain requires/ensures assertions erase in Release, but requires ... else <err> stays active as executable control flow."
+      - label: "It returns 0 early and bypasses ensures"
+        correct: true
+        feedback: "The fallback executes under both Erase and Trap modes and skips postcondition checks on the error path."
+      - label: "It calls abort() inside sn_trap()"
+        correct: false
+        feedback: "requires ... else <err> returns its typed fallback value instead of trapping."
+  - prompt: "Which command locks existing requires/ensures clauses against silent AI edits via Sidecar schema v3?"
+    code: "srx-sn cas-patch --patch plan.json ??? src/seam.sn"
+    choices:
+      - label: "--lock-contracts"
+        correct: true
+        feedback: "Sidecar schema v3 stores contract_hash per function so --lock-contracts rejects unauthorized clause changes."
+      - label: "--contracts=erase"
+        correct: false
+        feedback: "--contracts=erase controls C11/WASM codegen, not edit-CAS lease verification."
+      - label: "--no-verify"
+        correct: false
+        feedback: "Shulni never bypasses verification gates."
+  - prompt: "Which emit-c11 flag emits freestanding post-mortem trap telemetry and .map.yaml v2 for RP2350?"
+    code: "srx-sn emit-c11 --profile rp2350 ??? main.sn"
+    choices:
+      - label: "--trap-sink=inline"
+        correct: false
+        feedback: "Inline mode emits local abort/spin loops without multi-TU fault_kind_word and site_id reporting."
+      - label: "--trap-sink=platform"
+        correct: true
+        feedback: "Platform mode emits sn_platform_trap(fault_kind_word, site_id) and .map.yaml v2 for map-trap --map-dir."
+      - label: "--emit-dwarf-only"
+        correct: false
+        feedback: "DWARF maps debug frames but does not replace the freestanding sn_platform_trap hook."
+  - prompt: "How does Shulni discharge obligations beyond linear O(AST) @no_trap rules without slowing Tier 0?"
+    code: "sn-verify check --package stdlib/sn-base\nsn-verify emit-smt2 --solver cvc5 stdlib/sn-base"
+    choices:
+      - label: "Runs an SMT solver inside every keystroke check"
+        correct: false
+        feedback: "Tier 0 srx-sn check stays SMT-free with p99 <= 100 ms across 10k LOC."
+      - label: "Runs optional offline sn-verify V1 and V2 (QF_BV / cvc5)"
+        correct: true
+        feedback: "V1 runs interval/falsifier proofs and V2 emits bit-exact QF_BV SMT-LIB 2.6 obligations offline."
+      - label: "Requires explicit AnTT cubical proofs on every function"
+        correct: false
+        feedback: "Shulni avoids heavy dependent-type authoring friction for routine systems and UI code."

@@ -50,6 +50,20 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(out.join("_headers").is_file());
     assert!(out.join("_redirects").is_file());
     assert!(out.join("investors/index.html").is_file());
+    let contracts_html =
+        fs::read_to_string(out.join("learn/contracts/index.html")).map_err(|e| e.to_string())?;
+    assert!(
+        contracts_html.contains("SN_NO_TRAP_VIOLATION"),
+        "learn/contracts/index.html missing SN_NO_TRAP_VIOLATION"
+    );
+    assert!(
+        contracts_html.contains("--trap-sink=platform"),
+        "learn/contracts/index.html missing --trap-sink=platform"
+    );
+    assert!(
+        !contracts_html.to_ascii_lowercase().contains("<script"),
+        "learn/contracts/index.html must remain strictly zero-JS"
+    );
     let headers = fs::read_to_string(out.join("_headers")).map_err(|e| e.to_string())?;
     assert!(headers.contains("\n/investors/*\n"));
     let investors_html =
