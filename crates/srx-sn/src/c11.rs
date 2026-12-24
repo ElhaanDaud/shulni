@@ -2372,7 +2372,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     {
                         bty
                     } else {
-                        self.infer_expr_ty(&arm.expr)
+                        self.infer_arm_ty(&arm.expr)
                     };
                     acc = unify_expr_tys(acc, t);
                 }
@@ -2669,8 +2669,39 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
 
     fn infer_block_ty(&self, stmts: &[Stmt]) -> IrTy {
         match stmts.last() {
-            Some(Stmt::Expr(e)) => self.infer_expr_ty(e),
+            Some(Stmt::Expr(e)) => self.infer_arm_ty(e),
             _ => IrTy::Unit,
+        }
+    }
+
+    /// Type of an `if` or `match` arm value. `lower_expr` computes integer
+    /// arithmetic, bitwise, and shift operators on unsigned operands in
+    /// 64 bits, so the arm value is `U64` and not the narrow operand type.
+    fn infer_arm_ty(&self, expr: &Expr) -> IrTy {
+        let ty = self.infer_expr_ty(expr);
+        let is_wide_op = matches!(
+            expr,
+            Expr::Bin {
+                op: BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr,
+                ..
+            } | Expr::Unary {
+                op: UnOp::BitNot,
+                ..
+            }
+        );
+        if is_wide_op && matches!(ty, IrTy::U8 | IrTy::U16 | IrTy::U32) {
+            IrTy::U64
+        } else {
+            ty
         }
     }
 
@@ -3866,11 +3897,11 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         let mut sc = BTreeMap::new();
                         sc.insert(bname.clone(), (bname.clone(), bty));
                         self.scopes.push(sc);
-                        let t = self.infer_expr_ty(&arm.expr);
+                        let t = self.infer_arm_ty(&arm.expr);
                         self.scopes.pop();
                         inferred_ty = unify_expr_tys(inferred_ty, t);
                     } else {
-                        let t = self.infer_expr_ty(&arm.expr);
+                        let t = self.infer_arm_ty(&arm.expr);
                         inferred_ty = unify_expr_tys(inferred_ty, t);
                     }
                 }

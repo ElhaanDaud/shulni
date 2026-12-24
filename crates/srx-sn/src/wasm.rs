@@ -3568,8 +3568,39 @@ fn is_float_ty(ty: &IrTy) -> bool {
     matches!(ty, IrTy::F32 | IrTy::F64)
 }
 
+/// Type of an `if` or `match` value from two arm types. This is the rule of
+/// the IR checker and the C11 emitter: a float arm makes the value a float,
+/// and a signed integer arm makes an integer value `I64`.
 fn unify_tys(a: IrTy, b: IrTy) -> IrTy {
-    if matches!(a, IrTy::Unit) { b } else { a }
+    if matches!(a, IrTy::Unit) {
+        return b;
+    }
+    if matches!(b, IrTy::Unit) {
+        return a;
+    }
+    if matches!(a, IrTy::F64) || matches!(b, IrTy::F64) {
+        return IrTy::F64;
+    }
+    if matches!(a, IrTy::F32) || matches!(b, IrTy::F32) {
+        return IrTy::F32;
+    }
+    let is_int = |t: &IrTy| {
+        matches!(
+            t,
+            IrTy::U8
+                | IrTy::U16
+                | IrTy::U32
+                | IrTy::U64
+                | IrTy::I8
+                | IrTy::I16
+                | IrTy::I32
+                | IrTy::I64
+        )
+    };
+    if (is_signed_int_ty(&a) || is_signed_int_ty(&b)) && is_int(&a) && is_int(&b) {
+        return IrTy::I64;
+    }
+    a
 }
 
 fn lower_function<'a>(

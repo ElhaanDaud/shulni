@@ -478,6 +478,103 @@ pub fn guard_bypass(x: U64) -> U64 ! {} requires x > 0 else 77 ensures false { x
 }
 
 #[test]
+fn g10_if_match_value_type_parity_c11_vs_wasm() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let tmp = TempDir::new("ifty")?;
+    let src = "\
+pub fn sel_lt0(x: I64) -> Bool ! {} {
+    (if x == 1 { 0 } else { x }) < 0
+}
+pub fn sel_div2(x: I64) -> I64 ! {} {
+    (if x == 1 { 0 } else { x }) / 2
+}
+pub fn match_le5(x: I64) -> Bool ! {} {
+    (match x { 1 => 31, _ => x }) <= 5
+}
+pub fn let_sel(x: I64) -> Bool ! {} {
+    let r = if x == 1 { 0 } else { x }
+    r < 0
+}
+pub fn sq_minus1(x: U32) -> U64 ! {} {
+    (if x != 0 { x * x } else { 5 }) - 1
+}
+pub fn sub_sel(a: U16, b: U16) -> U64 ! {} {
+    let d = if a != 0 { a - b } else { 0 }
+    d
+}
+";
+    let ir = check_source("ifty.sn", src).map_err(|e| format!("{e:?}"))?;
+    let c_art = c11::emit_c11_with_options(&ir, "ifty", C11Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm_with_options(&ir, "ifty", WasmOptions::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let abi_dir = tmp.path.join("abi");
+    let out_dir = tmp.path.join("out");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "ifty")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "ifty")?;
+
+    // (fn, C args, JS args, signed result, expected)
+    let cases: &[(&str, &str, &str, bool, &str)] = &[
+        ("sel_lt0", "-5ll", "-5n", false, "1"),
+        ("sel_div2", "-8ll", "-8n", true, "-4"),
+        ("match_le5", "-7ll", "-7n", false, "1"),
+        ("let_sel", "-5ll", "-5n", false, "1"),
+        (
+            "sq_minus1",
+            "4294967294u",
+            "4294967294",
+            false,
+            "18446744056529682435",
+        ),
+        ("sub_sel", "1u, 2u", "1, 2", false, "18446744073709551615"),
+    ];
+    let mut drv = String::from("#include <stdio.h>\n#include \"ifty.h\"\nint main(void) {\n");
+    let mut js = format!(
+        "const fs = require('fs');\n\
+         const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n",
+        js_path(&out_dir.join("ifty.wasm"))
+    );
+    for (f, c_args, js_args, signed, _) in cases {
+        if *signed {
+            drv.push_str(&format!(
+                "    printf(\"%lld\\n\", (long long)sn_{f}({c_args}));\n"
+            ));
+            js.push_str(&format!(
+                "console.log(BigInt.asIntN(64, BigInt(e.{f}({js_args}))).toString());\n"
+            ));
+        } else {
+            drv.push_str(&format!(
+                "    printf(\"%llu\\n\", (unsigned long long)sn_{f}({c_args}));\n"
+            ));
+            js.push_str(&format!(
+                "console.log(BigInt.asUintN(64, BigInt(e.{f}({js_args}))).toString());\n"
+            ));
+        }
+    }
+    drv.push_str("    return 0;\n}\n");
+    let drv_path = out_dir.join("drv_ifty.c");
+    fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+    let c_res = compile_and_run_c11(
+        &out_dir,
+        &abi_dir,
+        &[&out_dir.join("ifty.c"), &drv_path],
+        "ifty",
+    )?;
+    let w_res = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let c_out = String::from_utf8_lossy(&c_res.stdout).into_owned();
+    let w_out = String::from_utf8_lossy(&w_res.stdout).into_owned();
+    let expected: Vec<&str> = cases.iter().map(|c| c.4).collect();
+    assert_eq!(c_out.lines().collect::<Vec<_>>(), expected, "C11 values");
+    assert_eq!(w_out.lines().collect::<Vec<_>>(), expected, "wasm values");
+    Ok(())
+}
+
+#[test]
 fn g10_stdlib_sn_base_wasm_validation_execution_and_size_budget() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let manifest = manifest_dir.join("../../stdlib/sn-base/sn.toml");
