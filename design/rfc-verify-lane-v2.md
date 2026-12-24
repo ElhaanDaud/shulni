@@ -98,9 +98,9 @@ Early returns from `requires ... else <err>` guards skip `` `ensures` `` asserti
 ## CLI Interface and Output Schema
 
 * `sn-verify emit-smt2 <file.sn|sn.toml> --out-dir <dir> [--all] [--json]`
-* `sn-verify check <file.sn> --lane=v2 [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--cache-dir <dir>] [--strict-no-trap]`
-* `sn-verify pkg-check <sn.toml> --lane=v2 [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--cache-dir <dir>] [--strict-no-trap]`
-* `cargo xtask verify` forwards `emit-smt2`, `--lane=v2`, `--cvc5`, `--rlimit`, and `--timeout-ms`.
+* `sn-verify check <file.sn> --lane=v2 [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
+* `sn-verify pkg-check <sn.toml> --lane=v2 [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
+* `cargo xtask verify` forwards `emit-smt2`, `--lane=v2`, `--cvc5`, `--rlimit`, `--timeout-ms`, `--sarif`, and `--summary`.
 
 Verdicts are `proved`, `refuted`, `unknown`, `unsupported`, and `unavailable` (when `--lane=v2` cannot find `cvc5`).
 
@@ -116,7 +116,7 @@ Each `--json` line keeps all `V1` fields and adds `"lane"` and `"solver_rlimit"`
 
 1. **Phase 1 (Implemented — Zero-solver export):** Pure-Rust `crates/sn-verify/src/smt2.rs` and `emit-smt2` export deterministic `.smt2` queries. CI requires zero solver binary.
 2. **Phase 2 (Implemented — Optional `cvc5` runner):** Pure-Rust `crates/sn-verify/src/cvc5.rs` adds `--rlimit`, wall-clock kill, `falsify.rs` replay, `K-INV-12` scrubbing, and `<key>.v2` caching.
-3. **Phase 3 (Post-`G8` soundness gate):** Run `10,000`-program differential testing against `Backend Tier 1` ISO C11 + UBSan and confirm `0` disagreements.
+3. **Phase 3 (Post-`G8` soundness gate):** Run `10,000`-program differential testing against `Backend Tier 1` ISO C11 + UBSan and confirm `0` disagreements. A `120`-program baseline harness runs in `crates/sn-verify/tests/verify_soundness_c11.rs`.
 
 ---
 

@@ -7,10 +7,12 @@ pub mod cache;
 pub mod cvc5;
 pub mod domain;
 pub mod falsify;
+pub mod report;
 pub mod smt2;
 
 pub use analyzer::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
 pub use cvc5::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, SolverAnswer};
+pub use report::{VerifySummary, to_sarif};
 pub use smt2::{
     Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,
     write_smt2_report,
@@ -147,6 +149,14 @@ impl ModuleVerifyReport {
         self.functions
             .iter()
             .find(|f| f.name == name || f.name.ends_with(&format!("_{name}")))
+    }
+
+    pub fn summary(&self) -> VerifySummary {
+        VerifySummary::from_report(self)
+    }
+
+    pub fn to_sarif(&self, artifact_uri: &str) -> String {
+        report::to_sarif(self, artifact_uri)
     }
 }
 

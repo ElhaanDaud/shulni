@@ -1,0 +1,285 @@
+//! Zero-dependency SARIF 2.1.0 and compact summary formatters for `sn-verify`.
+
+use crate::{FnVerifyReport, ModuleVerifyReport, ObligationStatus, VerifyVerdict, json_escape};
+use srx_sn::inspect::scrub_secret_text;
+
+const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
+const TOOL_INFO_URI: &str = "https://shulni.dev";
+
+/// Aggregated module- or package-level verification summary metrics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerifySummary {
+    pub total_fns: usize,
+    pub proved_fns: usize,
+    pub refuted_fns: usize,
+    pub unknown_fns: usize,
+    pub unsupported_fns: usize,
+    pub unavailable_fns: usize,
+    pub no_trap_fns: usize,
+    pub no_trap_proved_fns: usize,
+    pub obligations_proved: usize,
+    pub obligations_refuted: usize,
+    pub obligations_unknown: usize,
+    pub cache_hits: usize,
+    pub total_verify_ms: u64,
+}
+
+impl VerifySummary {
+    pub fn from_report(report: &ModuleVerifyReport) -> Self {
+        let mut s = Self::default();
+        for f in &report.functions {
+            s.total_fns += 1;
+            match f.verdict {
+                VerifyVerdict::Proved => s.proved_fns += 1,
+                VerifyVerdict::Refuted => s.refuted_fns += 1,
+                VerifyVerdict::Unknown => s.unknown_fns += 1,
+                VerifyVerdict::Unsupported => s.unsupported_fns += 1,
+                VerifyVerdict::Unavailable => s.unavailable_fns += 1,
+            }
+            if f.is_no_trap {
+                s.no_trap_fns += 1;
+                if f.verdict == VerifyVerdict::Proved {
+                    s.no_trap_proved_fns += 1;
+                }
+            }
+            s.obligations_proved += f.proved;
+            s.obligations_refuted += f.refuted;
+            s.obligations_unknown += f.unknown;
+            if f.cache_hit {
+                s.cache_hits += 1;
+            }
+            s.total_verify_ms = s.total_verify_ms.saturating_add(f.verify_ms);
+        }
+        s
+    }
+
+    pub fn to_text(&self, label: &str) -> String {
+        let safe_label = sanitize_sarif_uri(label);
+        format!(
+            "summary[{safe_label}]: fns={} (proved={}, refuted={}, unknown={}, unsupported={}, unavailable={}) no_trap={}/{} obligations=(proved={}, refuted={}, unknown={}) cache_hits={} time_ms={}",
+            self.total_fns,
+            self.proved_fns,
+            self.refuted_fns,
+            self.unknown_fns,
+            self.unsupported_fns,
+            self.unavailable_fns,
+            self.no_trap_proved_fns,
+            self.no_trap_fns,
+            self.obligations_proved,
+            self.obligations_refuted,
+            self.obligations_unknown,
+            self.cache_hits,
+            self.total_verify_ms,
+        )
+    }
+
+    pub fn to_json(&self, label: &str) -> String {
+        let safe_label = sanitize_sarif_uri(label);
+        format!(
+            "{{\"target\":\"{}\",\"total_fns\":{},\"proved_fns\":{},\"refuted_fns\":{},\"unknown_fns\":{},\"unsupported_fns\":{},\"unavailable_fns\":{},\"no_trap_fns\":{},\"no_trap_proved_fns\":{},\"obligations_proved\":{},\"obligations_refuted\":{},\"obligations_unknown\":{},\"cache_hits\":{},\"total_verify_ms\":{}}}",
+            json_escape(&safe_label),
+            self.total_fns,
+            self.proved_fns,
+            self.refuted_fns,
+            self.unknown_fns,
+            self.unsupported_fns,
+            self.unavailable_fns,
+            self.no_trap_fns,
+            self.no_trap_proved_fns,
+            self.obligations_proved,
+            self.obligations_refuted,
+            self.obligations_unknown,
+            self.cache_hits,
+            self.total_verify_ms,
+        )
+    }
+}
+
+/// Sanitizes an artifact path so zero host paths or secrets appear in SARIF (`K-INV-12`).
+pub fn sanitize_sarif_uri(raw: &str) -> String {
+    let norm = raw.replace('\\', "/");
+    let has_host_prefix = norm.starts_with("/Users/")
+        || norm.starts_with("/home/")
+        || norm.starts_with("/tmp/")
+        || norm.starts_with("/var/folders/")
+        || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
+    let candidate = if has_host_prefix {
+        norm.rsplit('/')
+            .find(|seg| !seg.is_empty())
+            .unwrap_or("module.sn")
+            .to_owned()
+    } else {
+        norm.trim_start_matches("./").to_owned()
+    };
+    let scrubbed = scrub_secret_text(&candidate)
+        .replace(['\n', '\r', '\t'], " ")
+        .trim()
+        .to_owned();
+    if scrubbed.is_empty() {
+        "module.sn".to_owned()
+    } else {
+        scrubbed
+    }
+}
+
+fn infer_fallback_rule(f: &FnVerifyReport) -> &'static str {
+    let cex = f.cex.as_str();
+    if cex.contains("index=") {
+        "OBL_BOUNDS"
+    } else if cex.contains("div") || cex.contains("rem") {
+        "OBL_DIV"
+    } else if cex.contains("shift") {
+        "OBL_SHIFT"
+    } else {
+        "OBL_ENSURES"
+    }
+}
+
+fn push_result(
+    results: &mut Vec<String>,
+    rule_id: &str,
+    level: &str,
+    message: &str,
+    uri: &str,
+    line: usize,
+    col: usize,
+) {
+    let safe_msg = scrub_secret_text(message).replace(['\n', '\r', '\t'], " ");
+    let start_line = line.max(1);
+    let start_col = col.max(1);
+    results.push(format!(
+        "{{\"ruleId\":\"{}\",\"level\":\"{}\",\"message\":{{\"text\":\"{}\"}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":\"{}\"}},\"region\":{{\"startLine\":{},\"startColumn\":{}}}}}}}]}}",
+        json_escape(rule_id),
+        json_escape(level),
+        json_escape(&safe_msg),
+        json_escape(uri),
+        start_line,
+        start_col,
+    ));
+}
+
+/// Renders a [`ModuleVerifyReport`] as a deterministic **SARIF 2.1.0** JSON document.
+pub fn to_sarif(report: &ModuleVerifyReport, artifact_uri: &str) -> String {
+    let uri = sanitize_sarif_uri(artifact_uri);
+    let rules = [
+        (
+            "OBL_BOUNDS",
+            "ArrayBounds",
+            "Array index must remain within [0, len).",
+        ),
+        (
+            "OBL_DIV",
+            "DivisionSafety",
+            "Divisor must be non-zero and avoid signed MIN / -1 overflow.",
+        ),
+        (
+            "OBL_SHIFT",
+            "ShiftRange",
+            "Shift count must stay within [0, bit_width).",
+        ),
+        (
+            "OBL_ENSURES",
+            "EnsuresPostcondition",
+            "Function must satisfy declared ensures postcondition on normal return.",
+        ),
+        (
+            "SN_VERIFY_UNAVAILABLE",
+            "VerifyLaneV2Unavailable",
+            "Optional cvc5 binary is unavailable for Verify Lane V2 refinement.",
+        ),
+    ];
+
+    let rules_json: Vec<String> = rules
+        .iter()
+        .map(|(id, name, desc)| {
+            format!(
+                "{{\"id\":\"{id}\",\"name\":\"{name}\",\"shortDescription\":{{\"text\":\"{desc}\"}}}}"
+            )
+        })
+        .collect();
+
+    let mut results = Vec::new();
+    for f in &report.functions {
+        if f.verdict == VerifyVerdict::Unavailable {
+            push_result(
+                &mut results,
+                "SN_VERIFY_UNAVAILABLE",
+                "warning",
+                &format!(
+                    "{} ({}): cvc5 unavailable for Verify Lane V2",
+                    f.name, f.handle
+                ),
+                &uri,
+                1,
+                1,
+            );
+            continue;
+        }
+        let mut emitted_for_fn = false;
+        for obl in &f.obligations {
+            match obl.status {
+                ObligationStatus::Proved => {}
+                ObligationStatus::Refuted => {
+                    let detail = if obl.detail.is_empty() {
+                        f.cex.as_str()
+                    } else {
+                        obl.detail.as_str()
+                    };
+                    push_result(
+                        &mut results,
+                        obl.kind.as_str(),
+                        "error",
+                        &format!("{} ({}): refuted ({detail})", f.name, f.handle),
+                        &uri,
+                        obl.line,
+                        obl.col,
+                    );
+                    emitted_for_fn = true;
+                }
+                ObligationStatus::Unknown => {
+                    let level = if f.is_no_trap { "warning" } else { "note" };
+                    push_result(
+                        &mut results,
+                        obl.kind.as_str(),
+                        level,
+                        &format!("{} ({}): unproved ({})", f.name, f.handle, obl.detail),
+                        &uri,
+                        obl.line,
+                        obl.col,
+                    );
+                    emitted_for_fn = true;
+                }
+            }
+        }
+        if !emitted_for_fn && matches!(f.verdict, VerifyVerdict::Refuted | VerifyVerdict::Unknown) {
+            let (level, label) = if f.verdict == VerifyVerdict::Refuted {
+                ("error", "refuted")
+            } else if f.is_no_trap {
+                ("warning", "unproved @no_trap")
+            } else {
+                ("note", "unproved")
+            };
+            let detail = if f.cex.is_empty() {
+                label.to_owned()
+            } else {
+                format!("{label} ({})", f.cex)
+            };
+            push_result(
+                &mut results,
+                infer_fallback_rule(f),
+                level,
+                &format!("{} ({}): {detail}", f.name, f.handle),
+                &uri,
+                1,
+                1,
+            );
+        }
+    }
+
+    format!(
+        "{{\"version\":\"2.1.0\",\"$schema\":\"{SARIF_SCHEMA}\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"sn-verify\",\"version\":\"{}\",\"informationUri\":\"{TOOL_INFO_URI}\",\"rules\":[{}]}}}},\"results\":[{}]}}]\n}}",
+        env!("CARGO_PKG_VERSION"),
+        rules_json.join(","),
+        results.join(","),
+    )
+}

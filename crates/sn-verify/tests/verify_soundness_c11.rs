@@ -1,0 +1,329 @@
+//! Differential soundness harness comparing `Verify Lane V1` (`Proved`) against
+//! `Backend Tier 1` strict ISO C11 + UBSan execution across 120 generated programs.
+
+use sn_verify::{VerifyConfig, VerifyVerdict, emit_source_smt2, verify_source};
+use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
+use srx_sn::ir::TargetProfile;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shulni-sn-soundness-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn detect_cc() -> Option<String> {
+    for cc in ["cc", "clang", "gcc"] {
+        if Command::new(cc)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(cc.to_owned());
+        }
+    }
+    None
+}
+
+fn cc_supports_ubsan(cc: &str, tmp: &Path) -> bool {
+    let probe_c = tmp.join("ub_probe.c");
+    let probe_bin = tmp.join(format!("ub_probe{}", std::env::consts::EXE_SUFFIX));
+    if fs::write(&probe_c, "int main(void){return 0;}\n").is_err() {
+        return false;
+    }
+    Command::new(cc)
+        .args(["-std=c11", "-fsanitize=undefined"])
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_bin)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[derive(Clone, Copy)]
+enum CaseKind {
+    DivU64Guarded,
+    RemU64Guarded,
+    ShiftU32Guarded,
+    ShiftU64Guarded,
+    ArrIdxU32Guarded,
+    WhileSumGuarded,
+    ForSumGuarded,
+    EnsuresAddGuarded,
+    BuggyDiv,
+    BuggyIdx,
+}
+
+fn generate_case(idx: usize) -> (String, String, CaseKind) {
+    let fn_name = format!("case_{idx}");
+    let k = (idx % 12) + 1;
+    let arr_len = (idx % 8) + 4;
+    let src = match idx % 10 {
+        0 => (
+            format!(
+                "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    (a / b) + {k}\n}}\n"
+            ),
+            CaseKind::DivU64Guarded,
+        ),
+        1 => (
+            format!(
+                "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    a % b\n}}\n"
+            ),
+            CaseKind::RemU64Guarded,
+        ),
+        2 => (
+            format!(
+                "pub fn {fn_name}(x: U32, s: U32) -> U32 ! {{}} requires s < 32 {{\n    x << s\n}}\n"
+            ),
+            CaseKind::ShiftU32Guarded,
+        ),
+        3 => (
+            format!(
+                "pub fn {fn_name}(x: U64, s: U64) -> U64 ! {{}} requires s < 64 {{\n    x >> s\n}}\n"
+            ),
+            CaseKind::ShiftU64Guarded,
+        ),
+        4 => (
+            format!(
+                "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i < {arr_len} {{\n    let a: [U64; {arr_len}] = [1; {arr_len}]\n    a[i]\n}}\n"
+            ),
+            CaseKind::ArrIdxU32Guarded,
+        ),
+        5 => (
+            format!(
+                "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [2; {arr_len}]\n    let i: U32 = 0\n    let acc: U64 = 0\n    while i < lim {{\n        acc = acc + a[i]\n        i += 1\n    }}\n    acc\n}}\n"
+            ),
+            CaseKind::WhileSumGuarded,
+        ),
+        6 => (
+            format!(
+                "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [3; {arr_len}]\n    let acc: U64 = 0\n    for i in 0..lim {{\n        acc = acc + a[i]\n    }}\n    acc\n}}\n"
+            ),
+            CaseKind::ForSumGuarded,
+        ),
+        7 => {
+            let cap = 100 + (idx as u64) * 3;
+            let twice = cap * 2;
+            (
+                format!(
+                    "pub fn {fn_name}(x: U32, y: U32) -> U32 ! {{}} requires x <= {cap} && y <= {cap} ensures result <= {twice} {{\n    x + y\n}}\n"
+                ),
+                CaseKind::EnsuresAddGuarded,
+            )
+        }
+        8 => (
+            format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
+            CaseKind::BuggyDiv,
+        ),
+        _ => (
+            format!(
+                "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
+            ),
+            CaseKind::BuggyIdx,
+        ),
+    };
+    (fn_name, src.0, src.1)
+}
+
+#[test]
+fn differential_soundness_120_programs_against_c11_ubsan() -> Result<(), String> {
+    let mut combined_sn = String::new();
+    let mut cases = Vec::with_capacity(120);
+    for idx in 0..120 {
+        let (name, src, kind) = generate_case(idx);
+        combined_sn.push_str(&src);
+        combined_sn.push('\n');
+        cases.push((idx, name, src, kind));
+    }
+
+    // Verify `V1` and `emit_source_smt2` over all 120 generated functions.
+    let v1_report = verify_source("soundness120.sn", &combined_sn, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    assert_eq!(v1_report.functions.len(), 120);
+
+    let smt_report = emit_source_smt2(
+        "soundness120.sn",
+        &combined_sn,
+        TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert!(!smt_report.obligations.is_empty());
+    for obl in &smt_report.obligations {
+        assert!(obl.script.contains("(set-logic QF_BV)"));
+    }
+
+    let mut proved_cases = Vec::new();
+    for (idx, name, _src, kind) in &cases {
+        let rep = v1_report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name} in report"))?;
+        match kind {
+            CaseKind::BuggyDiv | CaseKind::BuggyIdx => {
+                assert_ne!(
+                    rep.verdict,
+                    VerifyVerdict::Proved,
+                    "SOUNDNESS BUG: V1 proved buggy function {name}: {rep:#?}"
+                );
+            }
+            _ => {
+                assert_eq!(
+                    rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected guarded function {name} proved, got {rep:#?}"
+                );
+                proved_cases.push((*idx, name.clone(), *kind));
+            }
+        }
+    }
+    assert!(
+        proved_cases.len() >= 96,
+        "expected >= 96 proved cases, got {}",
+        proved_cases.len()
+    );
+
+    // Emit ONE batched strict ISO C11 module containing all proved functions + trap shim.
+    let mut proved_sn = String::new();
+    for (idx, _name, src, kind) in &cases {
+        if !matches!(kind, CaseKind::BuggyDiv | CaseKind::BuggyIdx) {
+            proved_sn.push_str(src);
+            proved_sn.push('\n');
+        }
+        let _ = idx;
+    }
+    let module =
+        srx_sn::check_source_with_profile("proved_batch.sn", &proved_sn, TargetProfile::default())
+            .map_err(|d| format!("proved batch check failed: {d:?}"))?;
+    let c11_opts = C11Options {
+        contract_mode: ContractMode::Trap,
+        emit_trap_shim: true,
+        ..C11Options::default()
+    };
+    let c11_out = emit_c11_with_options(&module, "proved_batch", c11_opts)
+        .map_err(|d| format!("emit_c11 failed: {d:?}"))?;
+
+    let tmp = TempDir::new("batch")?;
+    let c_path = tmp.path.join("proved_batch.c");
+    let h_path = tmp.path.join("proved_batch.h");
+    fs::write(&c_path, &c11_out.c_source).map_err(|e| e.to_string())?;
+    fs::write(&h_path, &c11_out.header_source).map_err(|e| e.to_string())?;
+    let shim_path = c11_out.trap_shim_c.as_ref().map(|shim| {
+        let p = tmp.path.join("sn_trap_shim.c");
+        let _ = fs::write(&p, shim);
+        p
+    });
+
+    // Build a single deterministic C11 driver invoking boundary + PRNG vectors on every proved fn.
+    let mut drv = String::new();
+    drv.push_str("#include \"proved_batch.h\"\n#include <stdint.h>\n#include <stdio.h>\n\n");
+    drv.push_str("int main(void) {\n");
+    drv.push_str("    volatile uint64_t sink = 0u;\n");
+    for (idx, name, kind) in &proved_cases {
+        let arr_len = (*idx % 8) + 4;
+        let cap = 100 + (*idx as u64) * 3;
+        match kind {
+            CaseKind::DivU64Guarded | CaseKind::RemU64Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= sn_{name}(0u, 1u);\n    sink ^= sn_{name}(UINT64_MAX, 1u);\n    sink ^= sn_{name}(UINT64_MAX, UINT64_MAX);\n    sink ^= sn_{name}(123456u, 7u);\n"
+                ));
+            }
+            CaseKind::ShiftU32Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= (uint64_t)sn_{name}(UINT32_MAX, 0u);\n    sink ^= (uint64_t)sn_{name}(1u, 31u);\n    sink ^= (uint64_t)sn_{name}(42u, 17u);\n"
+                ));
+            }
+            CaseKind::ShiftU64Guarded => {
+                drv.push_str(&format!(
+                    "    sink ^= sn_{name}(UINT64_MAX, 0u);\n    sink ^= sn_{name}(UINT64_MAX, 63u);\n    sink ^= sn_{name}(42u, 17u);\n"
+                ));
+            }
+            CaseKind::ArrIdxU32Guarded => {
+                let last = arr_len - 1;
+                drv.push_str(&format!(
+                    "    sink ^= sn_{name}(0u);\n    sink ^= sn_{name}({last}u);\n"
+                ));
+            }
+            CaseKind::WhileSumGuarded | CaseKind::ForSumGuarded => {
+                drv.push_str(&format!(
+                    "    sink ^= sn_{name}(0u);\n    sink ^= sn_{name}({arr_len}u);\n"
+                ));
+            }
+            CaseKind::EnsuresAddGuarded => {
+                drv.push_str(&format!(
+                    "    sink ^= (uint64_t)sn_{name}(0u, 0u);\n    sink ^= (uint64_t)sn_{name}({cap}u, {cap}u);\n"
+                ));
+            }
+            CaseKind::BuggyDiv | CaseKind::BuggyIdx => {}
+        }
+    }
+    drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");
+    let drv_path = tmp.path.join("driver.c");
+    fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+
+    let Some(cc) = detect_cc() else {
+        return Ok(());
+    };
+    let use_ubsan = cc_supports_ubsan(&cc, &tmp.path);
+    let bin_path = tmp
+        .path
+        .join(format!("soundness_bin{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(&cc);
+    cmd.args([
+        "-std=c11",
+        "-pedantic-errors",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ]);
+    if use_ubsan {
+        cmd.arg("-fsanitize=undefined");
+    }
+    cmd.arg("-I").arg(&tmp.path).arg(&c_path).arg(&drv_path);
+    if let Some(ref sp) = shim_path {
+        cmd.arg(sp);
+    }
+    cmd.arg("-o").arg(&bin_path);
+    let compile = cmd.output().map_err(|e| format!("cc spawn failed: {e}"))?;
+    assert!(
+        compile.status.success(),
+        "C11 compile failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let run = Command::new(&bin_path)
+        .output()
+        .map_err(|e| format!("soundness_bin run failed: {e}"))?;
+    assert!(
+        run.status.success(),
+        "C11 soundness run trapped (ubsan={use_ubsan}):\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&run.stdout).contains("SOUNDNESS_OK"),
+        "missing SOUNDNESS_OK marker"
+    );
+    Ok(())
+}

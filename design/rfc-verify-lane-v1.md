@@ -91,9 +91,9 @@ The falsifier skips inputs that fail `requires`. It skips unconstrained synthesi
 
 ## CLI Interface and Output Schema
 
-* `sn-verify check <file.sn> [--json] [--cache-dir <dir>] [--strict-no-trap]`
-* `sn-verify pkg-check <sn.toml> [--json] [--cache-dir <dir>] [--strict-no-trap]`
-* `cargo xtask verify <check|pkg-check|stdlib> [--json] [--cache-dir <dir>] [--strict-no-trap]`
+* `sn-verify check <file.sn> [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
+* `sn-verify pkg-check <sn.toml> [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
+* `cargo xtask verify <check|pkg-check|stdlib> [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
 
 Exit codes are `0` when zero functions fail, `1` when any function is `refuted`, and `2` on parse or check errors. With `--strict-no-trap`, any `@no_trap` function marked `unknown` or `refuted` also exits `1`. Each `--json` line matches:
 
