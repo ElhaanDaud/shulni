@@ -7,6 +7,7 @@ pub mod ingest;
 pub mod manifest;
 pub mod markdown;
 pub mod nx;
+pub mod og;
 pub mod pages_deploy;
 pub mod routes;
 pub mod showcase;
@@ -148,6 +149,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     fs::create_dir_all(&opts.out)?;
 
     write_theme_and_assets(&opts.repo, &opts.out, &data.theme, opts.target)?;
+    crate::og::write_route_og_cards(&opts.out)?;
     let arcade = match (opts.target, opts.arcade_dir.as_deref()) {
         (SiteTarget::Website, Some(dir)) => Some(stage_arcade_assets(dir, &opts.out)?),
         _ => None,

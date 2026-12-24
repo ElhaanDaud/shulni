@@ -562,15 +562,19 @@ pub fn emit_site(
             );
             pending_arcade_pages.push((
                 "/learn/studio/".to_owned(),
-                page_shell(
-                    &ctx,
-                    "/learn/studio/",
-                    "Live Shulni Compiler Studio",
-                    "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
-                    &studio_body,
-                    &script,
-                    true,
-                ),
+                {
+                    let mut h = page_shell(
+                        &ctx,
+                        "/learn/studio/",
+                        "Live Shulni Compiler Studio",
+                        "Event-driven pure-Rust srx-sn compiler studio emitting strict ISO C11, ABI headers, edit-CAS YAML, and diagnostics.",
+                        &studio_body,
+                        &script,
+                        true,
+                    );
+                    swap_og_image(&mut h, resolver, "og/studio.png");
+                    h
+                },
             ));
         } else {
             insert(
@@ -653,6 +657,12 @@ pub fn emit_site(
     drop(insert);
     for (route, html) in pending_arcade_pages {
         pages.insert(route, html);
+    }
+    if let Some(html) = pages.get_mut("/waves/") {
+        swap_og_image(html, resolver, "og/waves.png");
+    }
+    if let Some(html) = pages.get_mut("/learn/studio/") {
+        swap_og_image(html, resolver, "og/studio.png");
     }
 
     // Machine endpoints
@@ -2166,7 +2176,8 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <label class=\"sn-studio-field\" for=\"sn-src\">Shulni Source (<code>studio.sn</code>)<textarea id=\"sn-src\" class=\"sn-studio-editor\" rows=\"11\" spellcheck=\"false\">{}</textarea></label>\n\
 </div>\n\
 <div class=\"nx-island-controls\">\n\
-<output id=\"studio-status\" class=\"nx-island-output\" aria-live=\"polite\">{initial_status}</output>\n\
+<output id=\"studio-status\" class=\"nx-studio-banner\" data-state=\"ok\" aria-live=\"polite\">{initial_status}</output>\n\
+{flow_svg}\
 <pre id=\"studio-out\" class=\"sn-studio-out\"><code>{}</code></pre>\n\
 <a class=\"btn\" href=\"{}\">Back to Learn Hub</a>\n\
 </div>\n</div>\n",
@@ -2175,7 +2186,50 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
         html_escape(default_src),
         html_escape(&fallback_out),
         resolver.href("/learn/"),
+        flow_svg = crate::nx::render_flow(&crate::nx::NxFlow {
+            id: "sn-flow",
+            aria_label: "Shulni compiler lowering pipeline",
+            nodes: &[
+                crate::nx::NxFlowNode {
+                    id: "sn-f1",
+                    eyebrow: "01 Frontend",
+                    title: "Lexer & AST",
+                    sub: "studio.sn",
+                    tone: crate::nx::NxTone::Info,
+                },
+                crate::nx::NxFlowNode {
+                    id: "sn-f2",
+                    eyebrow: "02 Checker",
+                    title: "Effect & Safety",
+                    sub: "Effect / Safety OK",
+                    tone: crate::nx::NxTone::Ok,
+                },
+                crate::nx::NxFlowNode {
+                    id: "sn-f3",
+                    eyebrow: "03 Memory",
+                    title: "Arena Frame",
+                    sub: "Bounded Frame",
+                    tone: crate::nx::NxTone::Info,
+                },
+                crate::nx::NxFlowNode {
+                    id: "sn-f4",
+                    eyebrow: "04 Emitter",
+                    title: "Target Output",
+                    sub: "Strict ISO C11 (.c)",
+                    tone: crate::nx::NxTone::Ok,
+                },
+            ],
+        }),
     )
+}
+
+fn swap_og_image(html: &mut String, resolver: &UrlResolver, rel: &str) {
+    let old = match resolver.asset_versions.get("brand/social-banner.jpg") {
+        Some(ver) => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg?v={ver}"),
+        None => format!("{CANONICAL_ORIGIN}/assets/brand/social-banner.jpg"),
+    };
+    let new = format!("{CANONICAL_ORIGIN}{}", resolver.asset(rel));
+    *html = html.replace(&old, &new);
 }
 
 fn render_learn_hub(drills: &[Drill], arcade_enabled: bool, resolver: &UrlResolver) -> String {

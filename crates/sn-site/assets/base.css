@@ -375,7 +375,7 @@ strong { color: var(--sn-ink); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .forge-beam:hover::before,
-  .forge-beam:focus-within::before { animation: orbit-beam 9s linear infinite; opacity: 1; }
+  .forge-beam:focus-within::before { animation: orbit-beam 9s linear 2; opacity: 1; }
 }
 
 /* Pure-CSS Stage / Tab Panels */
@@ -499,7 +499,7 @@ strong { color: var(--sn-ink); }
 .pipe-pkt { stroke-dasharray: 16 84; stroke-linecap: round; animation: none; }
 @media (prefers-reduced-motion: no-preference) {
   .pipe-wrap:hover .pipe-pkt,
-  .pipe-wrap:focus-within .pipe-pkt { animation: packet-flow 3.4s linear infinite; }
+  .pipe-wrap:focus-within .pipe-pkt { animation: packet-flow 3.4s linear 2; }
 }
 .pp-accent { stroke: var(--sn-accent); }
 .pp-info { stroke: var(--sn-info); }
@@ -1214,7 +1214,7 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
   #pipe-src:checked ~ .pipe-svg .pipe-pkt.pw-1,
   #pipe-ir:checked ~ .pipe-svg .pipe-pkt:is(.pw-1, .pw-2, .pw-3),
   #pipe-c11:checked ~ .pipe-svg .pipe-pkt:is(.pw-2, .pw-4),
-  #pipe-cas:checked ~ .pipe-svg .pipe-pkt:is(.pw-3, .pw-5) { animation: packet-flow 2.8s linear infinite; }
+  #pipe-cas:checked ~ .pipe-svg .pipe-pkt:is(.pw-3, .pw-5) { animation: packet-flow 2.8s linear 2; }
 }
 @keyframes sn-bar-grow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 .bar-fill { transform-origin: left center; }

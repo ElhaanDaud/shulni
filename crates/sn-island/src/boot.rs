@@ -3,7 +3,7 @@
 /// Zero-dependency ES module that fetches the SRI-pinned `sn_island.wasm`,
 /// compiles `.sn` source strictly on user events, and leaves build-time static
 /// output visible if WASM fails to load.
-pub const STUDIO_BOOT_JS: &str = r#"const PRESETS=[
+pub const STUDIO_BOOT_JS: &str = r##"const PRESETS=[
 `pub fn add_pair(a: I64, b: I64) -> I64 ! {} {
     a + b
 }
@@ -36,60 +36,47 @@ pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
 }
 `
 ];
-const s=document.querySelector('script[data-island="studio"]');
-const st=document.getElementById("studio-status");
-const out=document.getElementById("studio-out");
-const sg=document.getElementById("studio-stage");
-const src=document.getElementById("sn-src");
-const pre=document.getElementById("sn-preset");
-const md=document.getElementById("sn-mode");
-const btn=document.getElementById("sn-run");
-const say=(m)=>{if(st)st.textContent=m;};
+const $=i=>document.getElementById(i),s=document.querySelector('script[data-island="studio"]');
+const st=$("studio-status"),out=$("studio-out"),sg=$("studio-stage"),src=$("sn-src"),pre=$("sn-preset"),md=$("sn-mode"),btn=$("sn-run");
+const say=(m,k)=>{if(st){st.textContent=m;if(k)st.dataset.state=k;}};
+const node=(id,sub,k)=>{const g=$(id),t=$(id+"-sub");if(g&&k)g.dataset.state=k;if(t)t.textContent=sub;};
+const lbl=el=>el&&el.options[el.selectedIndex]?el.options[el.selectedIndex].text:"";
 if(!s||!src||!out||!pre||!md||!btn){
-  say("Studio controls unavailable; showing static compiler output.");
+  say("Studio controls unavailable; showing static compiler output.","warn");
 }else{
-  const wu=s.dataset.wasmUrl||"";
-  const wi=s.dataset.wasmIntegrity||"";
-  if(!wu||!wi){
-    say("Integrity metadata unavailable; showing static compiler output.");
-  }else{
-    (async()=>{
-      try{
-        const res=await fetch(wu,{integrity:wi,credentials:"same-origin"});
-        if(!res.ok)throw new Error("HTTP "+res.status);
-        const buf=await res.arrayBuffer();
-        const {instance}=await WebAssembly.instantiate(buf,{});
-        const ex=instance.exports;
-        if(!ex.studio_init())throw new Error("init failed");
-        const te=new TextEncoder();
-        const td=new TextDecoder();
-        const run=()=>{
-          const cap=ex.studio_in_cap();
-          const bytes=te.encode(src.value);
-          if(bytes.length>cap){say("Input exceeds "+cap+" B cap.");return;}
-          new Uint8Array(ex.memory.buffer,ex.studio_in_ptr(),cap).set(bytes,0);
-          ex.studio_compile(bytes.length,+md.value||0);
-          const m=ex.memory.buffer;
-          const op=ex.studio_out_ptr();
-          const on=ex.studio_out_len();
-          out.textContent=td.decode(new Uint8Array(m,op,on));
-          const sp=ex.studio_status_ptr();
-          const sn=ex.studio_status_len();
-          say(td.decode(new Uint8Array(m,sp,sn)));
-          if(sg)sg.classList.add("studio-stage-live");
-        };
-        pre.addEventListener("change",()=>{
-          const idx=+pre.value||0;
-          if(idx>=0&&idx<PRESETS.length){src.value=PRESETS[idx];run();}
-        });
-        md.addEventListener("change",run);
-        btn.addEventListener("click",run);
-        src.addEventListener("keydown",(e)=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run();}});
-        run();
-      }catch(e){
-        say("WASM studio failed ("+(e&&e.message?e.message:"error")+"); showing static output.");
-      }
-    })();
-  }
+  const wu=s.dataset.wasmUrl||"",wi=s.dataset.wasmIntegrity||"";
+  if(!wu||!wi){say("Integrity metadata unavailable; showing static compiler output.","warn");}
+  else{(async()=>{try{
+    const res=await fetch(wu,{integrity:wi,credentials:"same-origin"});
+    if(!res.ok)throw new Error("HTTP "+res.status);
+    const {instance}=await WebAssembly.instantiate(await res.arrayBuffer(),{});
+    const ex=instance.exports;if(!ex.studio_init())throw new Error("init failed");
+    const te=new TextEncoder(),td=new TextDecoder();
+    const run=(sync)=>{
+      const cap=ex.studio_in_cap(),bytes=te.encode(src.value);
+      if(bytes.length>cap){say("Input exceeds "+cap+" B cap.","warn");return;}
+      new Uint8Array(ex.memory.buffer,ex.studio_in_ptr(),cap).set(bytes,0);
+      ex.studio_compile(bytes.length,+md.value||0);
+      const m=ex.memory.buffer,txt=td.decode(new Uint8Array(m,ex.studio_out_ptr(),ex.studio_out_len()));
+      const msg=td.decode(new Uint8Array(m,ex.studio_status_ptr(),ex.studio_status_len()));
+      out.textContent=txt;if(sg)sg.classList.add("studio-stage-live");
+      const err=/EFF_LEAK|C11_NO_CRYPTO|SN_NO_TRAP|SN_IR_|error|reject/i.test(msg);
+      const code=(msg.match(/EFF_LEAK|C11_NO_CRYPTO|SN_NO_TRAP_VIOLATION|SN_IR_\d+|SN_INV_\d+/)||[])[0]||"Checked";
+      say(msg,err?"danger":"ok");
+      node("sn-f1",bytes.length+" B source","info");
+      node("sn-f2",err?code:"Effect / Safety OK",err?"danger":"ok");
+      node("sn-f3",err?"Halted":"Bounded Frame",err?"warn":"info");
+      node("sn-f4",err?"Rejected":lbl(md).slice(0,22),err?"danger":"ok");
+      if(sync)history.replaceState(null,"","#preset="+(+pre.value||0)+"&mode="+(+md.value||0));
+    };
+    const hp=new URLSearchParams(location.hash.slice(1));
+    if(hp.has("preset")){const i=+hp.get("preset")||0;if(i>=0&&i<PRESETS.length){pre.value=String(i);src.value=PRESETS[i];}}
+    if(hp.has("mode"))md.value=hp.get("mode")||"0";
+    pre.addEventListener("change",()=>{const i=+pre.value||0;if(i>=0&&i<PRESETS.length){src.value=PRESETS[i];run(1);}});
+    md.addEventListener("change",()=>run(1));
+    btn.addEventListener("click",()=>run(1));
+    src.addEventListener("keydown",(e)=>{if((e.ctrlKey||e.metaKey)&&e.key==="Enter"){e.preventDefault();run(1);}});
+    run(0);
+  }catch(e){say("WASM studio failed ("+(e&&e.message?e.message:"error")+"); showing static output.","warn");}})();}
 }
-"#;
+"##;
