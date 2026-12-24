@@ -764,6 +764,21 @@ h2:hover .h-anchor, h3:hover .h-anchor, .h-anchor:focus-visible { opacity: 1; co
 .gallery-img--square { aspect-ratio: 1 / 1; object-fit: contain; padding: 0.75rem; background: #070A0F; }
 .gallery-card .gallery-img--mono { aspect-ratio: 1 / 1; object-fit: contain; padding: 1rem; background: transparent; filter: invert(0.94); }
 .gallery-label { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: auto; padding: 0.65rem 0.9rem; font-size: 0.82rem; border-top: 1px solid var(--sn-border); }
+.lockup-grid { display: grid; gap: 1rem; grid-template-columns: 1fr; margin: 0.85rem 0 1.4rem; }
+@media (min-width: 780px) { .lockup-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.lockup-stage { display: flex; align-items: center; justify-content: center; padding: 1.8rem 1.4rem; min-height: 150px; }
+.lockup-stage img { display: block; width: 100%; max-width: 440px; height: auto; background: transparent; }
+.lockup-stage--dark { background: #070A0F; }
+.lockup-stage--light { background: #F6F8FA; }
+.guardrail-grid { display: grid; gap: 0.9rem; grid-template-columns: 1fr; margin: 0.75rem 0 1.6rem; }
+@media (min-width: 780px) { .guardrail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.guardrail-card { background: var(--sn-panel); border: 1px solid var(--sn-border); border-radius: var(--sn-r-md); padding: 1rem 1.15rem; }
+.guardrail-card h4 { margin: 0 0 0.5rem; font-size: 0.92rem; font-family: var(--sn-font-mono); letter-spacing: 0.04em; text-transform: uppercase; }
+.guardrail-card ul { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.88rem; color: var(--sn-prose); }
+.guardrail-card--do { border-left: 3px solid var(--sn-ok); }
+.guardrail-card--do h4 { color: var(--sn-ok); }
+.guardrail-card--dont { border-left: 3px solid var(--sn-danger); }
+.guardrail-card--dont h4 { color: var(--sn-danger); }
 
 /* Footer */
 .site-footer { border-top: 1px solid var(--sn-border); background: var(--sn-band); margin-top: 3rem; padding-top: 2.2rem; }

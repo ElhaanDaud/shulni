@@ -2572,6 +2572,13 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
             false,
         ),
         (
+            "foundry-hero.jpg",
+            "Register A — Emerald Foundry 3D",
+            "gallery-img--wide",
+            false,
+            false,
+        ),
+        (
             "social-preview.png",
             "GitHub Social Preview",
             "gallery-img--banner",
@@ -2754,6 +2761,8 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
     let print_dark_url = html_escape(&resolver.asset("print/mark-dark.svg"));
     let print_light_url = html_escape(&resolver.asset("print/mark-light.svg"));
     let print_sticker_url = html_escape(&resolver.asset("print/sticker-diecut.svg"));
+    let lockup_dark_url = html_escape(&resolver.asset("brand/lockup-dark.svg"));
+    let lockup_light_url = html_escape(&resolver.asset("brand/lockup-light.svg"));
     s.push_str(&format!(
         "<div class=\"carousel-group\">\n{wp_primary}</div>\n<div class=\"carousel-group carousel-group--clone\" aria-hidden=\"true\">\n{wp_clone}</div>\n</div>\n</div>\n<nav class=\"carousel-dots\" aria-label=\"Wallpaper slides\">{wp_dots}</nav>\n</section>\n\
 <div class=\"table-scroll\" tabindex=\"0\"><table><thead><tr><th>Device</th><th>Resolution</th><th>Artwork</th><th>Download</th></tr></thead><tbody>\n{wp_rows}</tbody></table></div>\n</div>\n\
@@ -2763,6 +2772,16 @@ fn render_brand_page(data: &SiteData, resolver: &UrlResolver, target: SiteTarget
 <figure class=\"gallery-card\"><div class=\"carousel-media carousel-media--square carousel-media--contain print-media--dark\"><span class=\"carousel-badge\">256&times;256 &middot; SVG</span><img src=\"{print_dark_url}\" alt=\"Shulni dark-substrate print mark\" width=\"256\" height=\"256\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Dark Substrate Mark</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{print_dark_url}\" download=\"shulni-mark-dark.svg\">Download</a></span></figcaption></figure>\n\
 <figure class=\"gallery-card\"><div class=\"carousel-media carousel-media--square carousel-media--contain print-media--light\"><span class=\"carousel-badge\">256&times;256 &middot; SVG</span><img src=\"{print_light_url}\" alt=\"Shulni light-substrate print mark\" width=\"256\" height=\"256\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Light Substrate Mark</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{print_light_url}\" download=\"shulni-mark-light.svg\">Download</a></span></figcaption></figure>\n\
 <figure class=\"gallery-card\"><div class=\"carousel-media carousel-media--square carousel-media--contain print-media--dark\"><span class=\"carousel-badge\">300&times;300 &middot; SVG</span><img src=\"{print_sticker_url}\" alt=\"Shulni die-cut sticker artwork with bleed and cut contour\" width=\"300\" height=\"300\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Die-Cut Sticker</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{print_sticker_url}\" download=\"shulni-sticker-diecut.svg\">Download</a></span></figcaption></figure>\n\
+</div>\n\
+<h2 id=\"lockups\">Wordmark Lockups &amp; Guardrails</h2>\n\
+<p class=\"muted\">Official horizontal SVG lockups pairing the geometric mark with the <code>SHOOL-nee</code> wordmark. Use on headers, slides, and docs with at least 20% clear space.</p>\n\
+<div class=\"lockup-grid\">\n\
+<figure class=\"gallery-card\"><div class=\"lockup-stage lockup-stage--dark\"><img src=\"{lockup_dark_url}\" alt=\"Shulni horizontal wordmark lockup for dark backgrounds\" width=\"520\" height=\"128\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Dark Background Lockup</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{lockup_dark_url}\" download=\"shulni-lockup-dark.svg\">Download SVG</a></span></figcaption></figure>\n\
+<figure class=\"gallery-card\"><div class=\"lockup-stage lockup-stage--light\"><img src=\"{lockup_light_url}\" alt=\"Shulni horizontal wordmark lockup for light backgrounds\" width=\"520\" height=\"128\" loading=\"lazy\"></div><figcaption class=\"gallery-label\"><span>Light Background Lockup</span><span class=\"carousel-actions\"><a class=\"carousel-btn\" href=\"{lockup_light_url}\" download=\"shulni-lockup-light.svg\">Download SVG</a></span></figcaption></figure>\n\
+</div>\n\
+<div class=\"guardrail-grid\">\n\
+<div class=\"guardrail-card guardrail-card--do\"><h4>Do</h4><ul><li>Spell <strong>Shulni</strong> and pronounce <strong>SHOOL-nee</strong>.</li><li>Use extension <code>.sn</code> and license <code>Apache-2.0</code>.</li><li>Keep the silver crescent moon upright with horns pointing up.</li><li>Preserve at least 20% empty clear space around the outer tile.</li></ul></div>\n\
+<div class=\"guardrail-card guardrail-card--dont\"><h4>Do Not</h4><ul><li>Do not spell Shulini or Shoolini in product or brand copy.</li><li>Do not rotate, stretch, or add drop shadows to SVG marks.</li><li>Do not place text or UI badges inside raster artwork.</li><li>Do not ship <code>brand/drafts/</code> or <code>brand/social/</code> in public sites.</li></ul></div>\n\
 </div>\n\
 <h2 id=\"origin\">Why the Name Shulni?</h2>\n\
 <div class=\"card prose\"><p>In classical Indian iconography, <strong>Shulini</strong> (<em>Ugra-Shulini</em>) forms the first wing of Sharabheshwara. In the Sharbh Trika, Shulni represents the Right-Hand Path (<em>Dakshinacara</em>): strict ISO C11 output, zero heap surprises, and deterministic compilation across every target.</p>\

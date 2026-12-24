@@ -33,6 +33,9 @@ In classical Indian iconography (*Akasha Bhairava Kalpa*, *Shulini Kalpa*, Chola
 | Asset | Format & Ratio | Role & Clear-Space Rule |
 | :--- | :--- | :--- |
 | `./assets/hero.jpg` | JPEG, `16:9` | Official Shulni hero banner. Full container width, dark frame only. |
+| `./assets/foundry-hero.jpg` | JPEG, `16:9` | Register-A 3D emerald-obsidian and optical-glass foundry render. |
+| `./assets/lockup-dark.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for dark backgrounds. |
+| `./assets/lockup-light.svg` | SVG, `520×128` | Horizontal crest and `SHULNI` wordmark lockup for light backgrounds. |
 | `./assets/face.jpg` | JPEG, `3:4` | Dark-oil close-up face card portrait. Centered portrait card. |
 | `./assets/trinity-banner.jpg` | JPEG, `16:9` | Sharbh Trika banner (`Shulni` viewer-left, `Sharbh` center, `Prangri` viewer-right). |
 | `./assets/social-banner.jpg` | JPEG, `16:9` | Social and OpenGraph banner (`1200×630` safe crop). |
