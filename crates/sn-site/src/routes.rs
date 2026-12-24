@@ -129,6 +129,7 @@ fn page_shell(
         ("/docs/", "Docs"),
         ("/learn/", "Learn"),
         ("/brand/", "Brand"),
+        ("/investors/", "Investors"),
     ];
     let mut nav_links = String::new();
     let mut mobile_links = String::new();
@@ -138,9 +139,18 @@ fn page_shell(
         } else {
             ""
         };
-        let url = html_escape(&ctx.resolver.href(path));
-        nav_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
-        mobile_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
+        let url = if ctx.target == SiteTarget::GhPages && *path == "/investors/" {
+            "https://sharbh.dev/investors/#labs".to_owned()
+        } else {
+            html_escape(&ctx.resolver.href(path))
+        };
+        let rel_attr = if ctx.target == SiteTarget::GhPages && *path == "/investors/" {
+            " rel=\"noopener noreferrer\""
+        } else {
+            ""
+        };
+        nav_links.push_str(&format!("<a href=\"{url}\"{current}{rel_attr}>{label}</a>"));
+        mobile_links.push_str(&format!("<a href=\"{url}\"{current}{rel_attr}>{label}</a>"));
     }
     nav_links
         .push_str("<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Market</a>");
@@ -1328,16 +1338,110 @@ fn render_pitch_walkthrough_section(
 }
 
 fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+    use crate::nx::{NxBadge, NxGauge, NxStep, NxStepper, NxTone, render_gauges, render_stepper};
+
     let total_gates = data.gates.primary.len() + data.gates.pqc.len();
     let g2_tasks = data.g2.tasks.len();
     let modules = bundle.modules.len();
     let toolchains = data.toolchains.len();
+    let gates_val = total_gates.to_string();
     let walkthrough = render_pitch_walkthrough_section(
         "walkthrough",
         "https://sharbh.dev/investors/",
         "Open Full Sharbh Deck",
         None,
     );
+    let gate_stepper = render_stepper(&NxStepper {
+        id: "sn-inv-gates",
+        aria_label: "Shulni ADR-0009 proof gates",
+        steps: &[
+            NxStep {
+                label: "G0 Proof",
+                eyebrow: "Gate 01 · Language Core",
+                title: "Explicit Effects and Strict ISO C11",
+                body: "Compile .sn source into deterministic ISO C11 (-std=c11 -pedantic-errors -Werror) with lexical arenas and zero garbage collector.",
+                code: Some("cargo xtask sn probe --require-hardware"),
+                badges: &[
+                    NxBadge {
+                        label: "ISO C11",
+                        tone: NxTone::Ok,
+                    },
+                    NxBadge {
+                        label: "0 GC",
+                        tone: NxTone::Info,
+                    },
+                ],
+            },
+            NxStep {
+                label: "G2 LLM Parity",
+                eyebrow: "Gate 02 · Local AI Test",
+                title: "7B and 14B Model Generation Benchmark",
+                body: "Compare Shulni against constrained Rust across 30 to 50 benchmark tasks. If Shulni does not beat baseline, Act-1 Sharbh continues in Rust.",
+                code: Some("cargo xtask sn bench --require-models"),
+                badges: &[
+                    NxBadge {
+                        label: "N >= 3 Repeats",
+                        tone: NxTone::Accent,
+                    },
+                    NxBadge {
+                        label: "Stop-Loss Gate",
+                        tone: NxTone::Warn,
+                    },
+                ],
+            },
+            NxStep {
+                label: "G8 Bootstrap",
+                eyebrow: "Gate 03 · Self-Hosting",
+                title: "Fixed-Point Deterministic Bootstrap",
+                body: "Verify Stage 2b and Stage 2c outputs produce identical SHA-256 hashes across three operating systems.",
+                code: Some("cargo xtask sn bootstrap-stage2"),
+                badges: &[
+                    NxBadge {
+                        label: "SHA-256 Fixed Point",
+                        tone: NxTone::Ok,
+                    },
+                    NxBadge {
+                        label: "Zero Lock-In",
+                        tone: NxTone::Info,
+                    },
+                ],
+            },
+        ],
+    });
+    let gauges = render_gauges(&[
+        NxGauge {
+            value: "<=256K",
+            label: "RP2350 Static SRAM Target",
+            status: "G5 Ceiling",
+            pct: 80,
+            tone: NxTone::Info,
+            aria_label: "Target static SRAM at or below 256 KiB on RP2350",
+        },
+        NxGauge {
+            value: "0",
+            label: "Track-A Cargo Edges",
+            status: "CI Blocked",
+            pct: 100,
+            tone: NxTone::Ok,
+            aria_label: "Zero Cargo edges into Sharbh Track A",
+        },
+        NxGauge {
+            value: &gates_val,
+            label: "Public Proof Gates",
+            status: "Tracked",
+            pct: 100,
+            tone: NxTone::Accent,
+            aria_label: "Total public Shulni proof gates",
+        },
+        NxGauge {
+            value: "0%",
+            label: "Runtime Royalties",
+            status: "Apache-2.0",
+            pct: 100,
+            tone: NxTone::Ok,
+            aria_label: "Zero runtime royalties under Apache-2.0",
+        },
+    ]);
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Investors</p>\n\
 <div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Informational Thesis Only:</strong></span> \
@@ -1362,12 +1466,16 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 </div>\n\
 </section>\n\
 {walkthrough}\
+<section class=\"nx-section\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">STOP-LOSS ARCHITECTURE</div><h2>Public Proof Gate Progression</h2></div></div>\n\
+{gate_stepper}\n{gauges}\n\
+</section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trinity Priority Split &amp; Stop-Loss Rules</h2></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trinity Priority Split &amp; Cross-Site Briefs</h2></div></div>\n\
 <div class=\"grid grid-3\">\
-<div class=\"card\"><div class=\"eyebrow\">90% ACT-1 CORE</div><h3>Sharbh (sr / srx)</h3><p class=\"muted\">Primary pure-Rust Agentic Development Environment and local-first enterprise control plane. Ships independently with zero Track B build or runtime dependency.</p></div>\
-<div class=\"card card--active\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Shulni (sn / .sn)</h3><p class=\"muted\">Secondary language R&amp;D targeting deterministic ISO C11 output, bounded SRAM ceilings, and token-compact stdlib indexing for local models.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">STOP-LOSS GATES</div><h3>Public ADR-0009 Rules</h3><p class=\"muted\">All Shulni milestones pass public measurable gates with zero Cargo edges into Sharbh Track A. If a gate stalls, Act-1 Sharbh continues unblocked.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">90% ACT-1 CORE</div><h3>Sharbh (sr / srx)</h3><p class=\"muted\">Primary pure-Rust Agentic Development Environment and local-first enterprise control plane. Ships independently with zero Track B build or runtime dependency.</p><a class=\"btn btn-sm\" href=\"https://sharbh.dev/investors/\" rel=\"noopener noreferrer\">Open Sharbh Brief {}</a></div>\
+<div class=\"card card--active\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Shulni (sn / .sn)</h3><p class=\"muted\">Secondary language R&amp;D targeting deterministic ISO C11 output, bounded SRAM ceilings, and token-compact stdlib indexing for local models.</p><a class=\"btn btn-sm\" href=\"#walkthrough\">Viewing Active Brief</a></div>\
+<div class=\"card\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Prangri (pn UI)</h3><p class=\"muted\">Zero-bloat UI toolkit targeting 512 MiB SBCs, 44-state contrast checks, and deterministic framebuffer proofs with zero Track A edges.</p><a class=\"btn btn-sm\" href=\"https://prangri.dev/investors/\" rel=\"noopener noreferrer\">Open Prangri Brief {}</a></div>\
 </div>\n\
 </section>\n\
 <section>\n\
@@ -1382,7 +1490,7 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 <li><a href=\"https://sharbh.dev/docs/guides/venture/\" rel=\"noopener noreferrer\">Venture Readiness &amp; 90/10 Split</a></li>\
 <li><a href=\"https://sharbh.dev/docs/guides/diligence/\" rel=\"noopener noreferrer\">90-Second Diligence Guide</a></li>\
 </ul>\n\
-<p class=\"muted\">Direct contact: <a href=\"mailto:investors@sharbh.dev\">investors@sharbh.dev</a> (informational inquiries only).</p>\n\
+<p class=\"muted\">Direct contact: <!--email_off--><a href=\"mailto:investors@sharbh.dev\">investors@sharbh.dev</a><!--/email_off--> (informational inquiries only).</p>\n\
 </div>\n\
 </section>\n",
         html_escape(&resolver.href("/")),
@@ -1394,6 +1502,8 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
         html_escape(&resolver.href("/waves/")),
         icon("code"),
         html_escape(&resolver.href("/gates/")),
+        icon("arrow-right"),
+        icon("arrow-right"),
         html_escape(&resolver.href("/waves/")),
         html_escape(&resolver.href("/gates/")),
         html_escape(&resolver.href("/reference/")),
