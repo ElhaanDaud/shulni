@@ -447,15 +447,7 @@ impl PayloadKind {
     }
 
     pub fn caption_for(self, kind: GameKind) -> &'static str {
-        let idx = match self {
-            Self::PureCall => 0,
-            Self::UndeclaredEffect => 1,
-            Self::Rp2350HeapAlloc => 2,
-            Self::AffineSecretReuse => 3,
-            Self::PqcCapRequest => 4,
-            Self::EntropyDrift => 5,
-        };
-        kind.spec().captions[idx]
+        kind.spec().captions[self as usize]
     }
 
     pub fn color(self, cvd: bool, hc: bool) -> [f32; 4] {
@@ -674,29 +666,17 @@ impl EffectsGame {
     }
 
     pub fn header_flags(&self) -> u32 {
-        let mut f = 0u32;
-        if self.xray {
-            f |= HDR_FLAG_XRAY;
-        }
-        if self.focus_timer > 0.0 {
-            f |= HDR_FLAG_FOCUS;
-        }
-        if self.game_over {
-            f |= HDR_FLAG_GAME_OVER;
-        }
-        if self.reduced_motion {
-            f |= HDR_FLAG_REDUCED_MOTION;
-        }
-        if self.veil_active {
-            f |= HDR_FLAG_VEIL_ACTIVE;
-        }
-        if self.preset_open {
-            f |= HDR_FLAG_PRESET_ACTIVE;
-        }
-        if self.victory {
-            f |= HDR_FLAG_VICTORY;
-        }
-        f
+        [
+            (self.xray, HDR_FLAG_XRAY),
+            (self.focus_timer > 0.0, HDR_FLAG_FOCUS),
+            (self.game_over, HDR_FLAG_GAME_OVER),
+            (self.reduced_motion, HDR_FLAG_REDUCED_MOTION),
+            (self.veil_active, HDR_FLAG_VEIL_ACTIVE),
+            (self.preset_open, HDR_FLAG_PRESET_ACTIVE),
+            (self.victory, HDR_FLAG_VICTORY),
+        ]
+        .into_iter()
+        .fold(0, |f, (on, bit)| if on { f | bit } else { f })
     }
 
     fn trigger_flash(&mut self, amt: f32) {
@@ -1159,7 +1139,14 @@ impl EffectsGame {
         } else {
             -self.recoil * 0.35 - if self.focus_timer > 0.0 { 0.45 } else { 0.0 }
         };
-        let eye = Vec3::new(self.cam_x + shx, 3.6 + shy, 7.6 + z_kick);
+        let boss_on = self.payloads.iter().any(|p| p.active && p.boss_hp > 0);
+        let cam_y = 3.6 + shy
+            - if boss_on && !self.reduced_motion {
+                0.18
+            } else {
+                0.0
+            };
+        let eye = Vec3::new(self.cam_x + shx, cam_y, 7.6 + z_kick);
         let vp = Mat4::perspective(fov, aspect, 0.2, 80.0).combine(Mat4::look_at(
             eye,
             Vec3::new(0.0, 0.8, -12.0),
@@ -1202,7 +1189,11 @@ impl EffectsGame {
         } else {
             spec.arch_rgba
         };
-        let arch_speed = if overdrive { 2.4 } else { 1.4 };
+        let arch_speed = if overdrive {
+            2.8
+        } else {
+            1.4 + f32::from(self.wave.saturating_sub(1)) * 0.35
+        };
         let arch_em = if self.xray {
             0.3
         } else {
@@ -1323,6 +1314,15 @@ impl EffectsGame {
                         [0.85, 0.18, 0.72, 0.0],
                     );
                 }
+                for sx in [-1.06f32, 1.06] {
+                    draw(
+                        MeshId::HexPrism,
+                        Mat4::translation(lx + sx, 0.72, INTERCEPT_Z + z_off)
+                            .combine(Mat4::scale(0.14, 1.35, 0.14)),
+                        col,
+                        [0.9, 0.18, if lock_perfect { 0.9 } else { 0.45 }, flash],
+                    );
+                }
             }
         }
         if self.recoil > 0.12 && !self.reduced_motion {
@@ -1433,6 +1433,14 @@ impl EffectsGame {
                         [0.85, 0.2, 0.75, self.flash_timer * 4.0],
                     );
                 }
+                draw(
+                    MeshId::SpikedOctahedron,
+                    Mat4::translation(x + weave, 3.18 + bob, p.z)
+                        .combine(Mat4::rotate_y(-self.time_s * 4.5))
+                        .combine(Mat4::scale(0.36, 0.36, 0.36)),
+                    [1.0, 0.28, 0.22, 1.0],
+                    [0.92, 0.14, 0.9, self.flash_timer * 4.0],
+                );
             }
         }
         for s in &self.shards {
