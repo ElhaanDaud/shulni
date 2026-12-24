@@ -502,18 +502,26 @@ impl<'a> SmtEmitter<'a> {
                         is_lit: None,
                     }),
                     UnOp::Neg => {
-                        let bits = t.sort.bits()?;
+                        let _bits = t.sort.bits()?;
                         if let Some(v) = t.is_lit {
                             let neg_v = v.wrapping_neg();
                             return Some(EncTerm {
-                                expr: bv_lit_i128(neg_v, bits),
-                                sort: SmtSort::Bv { bits, signed: true },
+                                expr: bv_lit_i128(neg_v, 64),
+                                sort: SmtSort::Bv {
+                                    bits: 64,
+                                    signed: true,
+                                },
                                 is_lit: Some(neg_v),
                             });
                         }
+                        let target = SmtSort::Bv {
+                            bits: 64,
+                            signed: true,
+                        };
+                        let coerced = coerce_term_to_sort(&t, target)?;
                         Some(EncTerm {
-                            expr: format!("(bvneg {})", t.expr),
-                            sort: t.sort,
+                            expr: format!("(bvneg {coerced})"),
+                            sort: target,
                             is_lit: None,
                         })
                     }
@@ -557,7 +565,15 @@ impl<'a> SmtEmitter<'a> {
                         _ => None,
                     };
                 }
-                let (le, re, common_sort) = unify_bv_pair(&lt, &rt)?;
+                let (le, re, common_sort) = match op {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                        promote_bv_pair_64(&lt, &rt, false)?
+                    }
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                        promote_bv_pair_64(&lt, &rt, true)?
+                    }
+                    _ => unify_bv_pair(&lt, &rt)?,
+                };
                 let signed = matches!(common_sort, SmtSort::Bv { signed: true, .. });
                 let (expr, sort) = match op {
                     BinOp::Add => (format!("(bvadd {le} {re})"), common_sort),
@@ -567,10 +583,7 @@ impl<'a> SmtEmitter<'a> {
                     BinOp::BitOr => (format!("(bvor {le} {re})"), common_sort),
                     BinOp::BitXor => (format!("(bvxor {le} {re})"), common_sort),
                     BinOp::Shl => (format!("(bvshl {le} {re})"), common_sort),
-                    BinOp::Shr => {
-                        let s = if signed { "bvashr" } else { "bvlshr" };
-                        (format!("({s} {le} {re})"), common_sort)
-                    }
+                    BinOp::Shr => (format!("(bvlshr {le} {re})"), common_sort),
                     BinOp::Div => {
                         let s = if signed { "bvsdiv" } else { "bvudiv" };
                         (format!("({s} {le} {re})"), common_sort)
@@ -662,7 +675,7 @@ impl<'a> SmtEmitter<'a> {
             self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
-        let Some((le, re, common_sort)) = unify_bv_pair(&lt, &rt) else {
+        let Some((le, re, common_sort)) = promote_bv_pair_64(&lt, &rt, false) else {
             self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
@@ -1250,6 +1263,40 @@ fn coerce_term_to_sort(term: &EncTerm, target: SmtSort) -> Option<String> {
     }
 }
 
+fn lit_fits_bv_sort(val: i128, bits: u32, signed: bool) -> bool {
+    if bits >= 64 {
+        return if signed {
+            val >= i128::from(i64::MIN) && val <= i128::from(i64::MAX)
+        } else {
+            val >= 0 && val <= i128::from(u64::MAX)
+        };
+    }
+    if signed {
+        let half = 1_i128 << (bits - 1);
+        val >= -half && val < half
+    } else {
+        val >= 0 && val < (1_i128 << bits)
+    }
+}
+
+fn promote_bv_pair_64(
+    lt: &EncTerm,
+    rt: &EncTerm,
+    force_unsigned: bool,
+) -> Option<(String, String, SmtSort)> {
+    let SmtSort::Bv { signed: ls, .. } = lt.sort else {
+        return None;
+    };
+    let SmtSort::Bv { signed: rs, .. } = rt.sort else {
+        return None;
+    };
+    let signed = if force_unsigned { false } else { ls || rs };
+    let target = SmtSort::Bv { bits: 64, signed };
+    let le = coerce_term_to_sort(lt, target)?;
+    let re = coerce_term_to_sort(rt, target)?;
+    Some((le, re, target))
+}
+
 fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)> {
     let SmtSort::Bv {
         bits: lb,
@@ -1265,30 +1312,27 @@ fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)
     else {
         return None;
     };
-    // Match integer literals directly to their peer's width and signedness.
-    if lt.is_lit.is_some() && rt.is_lit.is_none() {
-        let lval = lt.is_lit?;
+    // Match Backend Tier 1 C11 comparison rules: signed promotes to i64; unsigned keeps peer width
+    // only when literals fit without truncation, otherwise promotes to u64.
+    if ls || rs {
+        return promote_bv_pair_64(lt, rt, false);
+    }
+    if let Some(lval) = lt.is_lit
+        && rt.is_lit.is_none()
+        && lit_fits_bv_sort(lval, rb, false)
+    {
         return Some((bv_lit_i128(lval, rb), rt.expr.clone(), rt.sort));
     }
-    if rt.is_lit.is_some() && lt.is_lit.is_none() {
-        let rval = rt.is_lit?;
+    if let Some(rval) = rt.is_lit
+        && lt.is_lit.is_none()
+        && lit_fits_bv_sort(rval, lb, false)
+    {
         return Some((lt.expr.clone(), bv_lit_i128(rval, lb), lt.sort));
     }
-    let target_bits = lb.max(rb);
-    let target_signed = if lb > rb {
-        ls
-    } else if rb > lb {
-        rs
-    } else {
-        ls || rs
-    };
-    let target_sort = SmtSort::Bv {
-        bits: target_bits,
-        signed: target_signed,
-    };
-    let le = coerce_term_to_sort(lt, target_sort)?;
-    let re = coerce_term_to_sort(rt, target_sort)?;
-    Some((le, re, target_sort))
+    if lb == rb && lt.is_lit.is_none() && rt.is_lit.is_none() {
+        return Some((lt.expr.clone(), rt.expr.clone(), lt.sort));
+    }
+    promote_bv_pair_64(lt, rt, true)
 }
 
 pub(crate) fn smt_ident(raw: &str) -> String {

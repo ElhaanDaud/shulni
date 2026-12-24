@@ -318,3 +318,90 @@ fn cli_emit_smt2_file_and_stdlib_package() -> Result<(), String> {
     assert_eq!(paths.len(), 1);
     Ok(())
 }
+
+#[test]
+fn qf_bv_promotes_narrow_arithmetic_to_64bit_and_avoids_literal_truncation() -> Result<(), String> {
+    let src = "\
+pub fn u8_add_gt_255(x: U8) -> U64 ! {} requires x == 255 {
+    if x + 1 > 255 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn u8_eq_256(x: U8) -> U64 ! {} {
+    if x == 256 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn u8_neg_div(x: U8) -> I64 ! {} {
+    10 / (-x)
+}
+";
+    let report = emit_source_smt2("narrow64.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let add_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "u8_add_gt_255" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing u8_add_gt_255")?;
+    assert_valid_smt2(&add_obl.script);
+    assert!(
+        add_obl.script.contains("(_ zero_extend 56)"),
+        "expected zero_extend 56 in:\n{}",
+        add_obl.script
+    );
+    assert!(
+        add_obl.script.contains("(bvadd "),
+        "expected bvadd in:\n{}",
+        add_obl.script
+    );
+    assert!(
+        add_obl.script.contains("(_ bv255 64)"),
+        "expected 64-bit literal 255 in:\n{}",
+        add_obl.script
+    );
+
+    let eq_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "u8_eq_256" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing u8_eq_256")?;
+    assert_valid_smt2(&eq_obl.script);
+    assert!(
+        eq_obl.script.contains("(_ bv256 64)"),
+        "expected non-truncated 64-bit literal 256 in:\n{}",
+        eq_obl.script
+    );
+    assert!(
+        eq_obl.script.contains("(_ zero_extend 56)"),
+        "expected zero_extend 56 in:\n{}",
+        eq_obl.script
+    );
+    assert!(
+        !eq_obl.script.contains("(_ bv0 8)"),
+        "literal 256 must not truncate to 8-bit 0:\n{}",
+        eq_obl.script
+    );
+
+    let neg_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "u8_neg_div" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing u8_neg_div")?;
+    assert_valid_smt2(&neg_obl.script);
+    assert!(
+        neg_obl.script.contains("(bvneg ((_ zero_extend 56) x))"),
+        "expected 64-bit bvneg of zero-extended U8 in:\n{}",
+        neg_obl.script
+    );
+    assert!(
+        neg_obl.script.contains("(_ bv9223372036854775808 64)"),
+        "expected 64-bit signed MIN overflow guard in:\n{}",
+        neg_obl.script
+    );
+    Ok(())
+}
