@@ -177,3 +177,285 @@ pub fn dtn_xwing_open_into(
     let pt_len = open_res?;
     Ok((envelope_id, pt_len))
 }
+
+/// Maximum payload length routed into the high-priority `Control` pool (`4 KiB`).
+pub const SN_DTN_CONTROL_MAX_BYTES: u32 = 4_096;
+/// Fixed history length for replay/tombstone tracking inside [`SnDtnSpoolRing`].
+pub const SN_DTN_RING_MAX_SEEN: usize = 64;
+/// Maximum allowed hop count for multi-hop blind DTN forwarding.
+pub const SN_DTN_MAX_HOPS: u8 = 4;
+
+/// Fixed-size metadata slot held inside [`SnDtnSpoolRing`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnSpoolSlot {
+    pub bundle_id: [u8; 32],
+    pub payload_len: u32,
+    pub hop_count: u8,
+    pub max_hops: u8,
+    pub expires_ns: i64,
+    pub local_origin: bool,
+}
+
+impl SnDtnSpoolSlot {
+    /// Returns `true` when this slot belongs to the preemptive `Control` pool (`<= 4 KiB`).
+    #[must_use]
+    pub const fn is_control(&self) -> bool {
+        self.payload_len <= SN_DTN_CONTROL_MAX_BYTES
+    }
+}
+
+/// Fixed-capacity zero-alloc `#![no_std]` DTN spool ring with control preemption,
+/// replay suppression, tombstone purge, and local-origin DoS eviction protection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnSpoolRing<const CAP: usize> {
+    slots: [Option<SnDtnSpoolSlot>; CAP],
+    seen_ids: [[u8; 32]; SN_DTN_RING_MAX_SEEN],
+    seen_len: usize,
+    seen_head: usize,
+    tombstoned_ids: [[u8; 32]; SN_DTN_RING_MAX_SEEN],
+    tomb_len: usize,
+    tomb_head: usize,
+}
+
+impl<const CAP: usize> Default for SnDtnSpoolRing<CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const CAP: usize> SnDtnSpoolRing<CAP> {
+    /// Creates an empty fixed-capacity DTN spool ring.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            slots: [None; CAP],
+            seen_ids: [[0u8; 32]; SN_DTN_RING_MAX_SEEN],
+            seen_len: 0,
+            seen_head: 0,
+            tombstoned_ids: [[0u8; 32]; SN_DTN_RING_MAX_SEEN],
+            tomb_len: 0,
+            tomb_head: 0,
+        }
+    }
+
+    /// Returns the number of currently active queued slots.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Returns `true` when zero slots are active.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns `true` when `id` appears in the bounded replay-suppression ring.
+    #[must_use]
+    pub fn has_seen(&self, id: &[u8; 32]) -> bool {
+        self.seen_ids[..self.seen_len].iter().any(|seen| seen == id)
+    }
+
+    /// Returns `true` when `id` appears in the bounded delivery-tombstone ring.
+    #[must_use]
+    pub fn is_tombstoned(&self, id: &[u8; 32]) -> bool {
+        self.tombstoned_ids[..self.tomb_len]
+            .iter()
+            .any(|tomb| tomb == id)
+    }
+
+    fn record_seen(&mut self, id: [u8; 32]) {
+        if self.has_seen(&id) {
+            return;
+        }
+        self.seen_ids[self.seen_head] = id;
+        self.seen_head = (self.seen_head + 1) % SN_DTN_RING_MAX_SEEN;
+        if self.seen_len < SN_DTN_RING_MAX_SEEN {
+            self.seen_len += 1;
+        }
+    }
+
+    fn record_tombstone(&mut self, id: [u8; 32]) {
+        if self.is_tombstoned(&id) {
+            return;
+        }
+        self.tombstoned_ids[self.tomb_head] = id;
+        self.tomb_head = (self.tomb_head + 1) % SN_DTN_RING_MAX_SEEN;
+        if self.tomb_len < SN_DTN_RING_MAX_SEEN {
+            self.tomb_len += 1;
+        }
+    }
+
+    /// Clears expired slots (`expires_ns <= now_ns`) and returns how many were removed.
+    pub fn evict_expired(&mut self, now_ns: i64) -> usize {
+        let mut removed = 0usize;
+        for slot in &mut self.slots {
+            if let Some(entry) = *slot
+                && entry.expires_ns <= now_ns
+            {
+                *slot = None;
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Inserts a validated slot, suppressing replays/tombstones and protecting local-origin slots.
+    pub fn insert(&mut self, slot: SnDtnSpoolSlot, now_ns: i64) -> Result<bool, CryptoError> {
+        if slot.bundle_id == [0u8; 32]
+            || slot.payload_len == 0
+            || slot.max_hops == 0
+            || slot.max_hops > SN_DTN_MAX_HOPS
+            || slot.hop_count > slot.max_hops
+            || slot.expires_ns <= now_ns
+        {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let _ = self.evict_expired(now_ns);
+        if self.is_tombstoned(&slot.bundle_id) || self.has_seen(&slot.bundle_id) {
+            return Ok(false);
+        }
+        if CAP == 0 {
+            return Err(CryptoError::BufferTooSmall);
+        }
+
+        if let Some(empty) = self.slots.iter_mut().find(|s| s.is_none()) {
+            *empty = Some(slot);
+            self.record_seen(slot.bundle_id);
+            return Ok(true);
+        }
+
+        // Prefer evicting the non-local slot with highest hop_count, then earliest expiry.
+        let mut victim_idx: Option<usize> = None;
+        for (idx, entry_opt) in self.slots.iter().enumerate() {
+            let Some(entry) = *entry_opt else {
+                continue;
+            };
+            if entry.local_origin {
+                continue;
+            }
+            victim_idx = match victim_idx {
+                None => Some(idx),
+                Some(best_i) => {
+                    if let Some(best) = self.slots[best_i] {
+                        if (entry.hop_count, core::cmp::Reverse(entry.expires_ns))
+                            > (best.hop_count, core::cmp::Reverse(best.expires_ns))
+                        {
+                            Some(idx)
+                        } else {
+                            Some(best_i)
+                        }
+                    } else {
+                        Some(idx)
+                    }
+                }
+            };
+        }
+
+        if victim_idx.is_none() {
+            if !slot.local_origin {
+                // Do not let relayed bundles evict local-origin entries.
+                return Ok(false);
+            }
+            for (idx, entry_opt) in self.slots.iter().enumerate() {
+                let Some(entry) = *entry_opt else {
+                    continue;
+                };
+                victim_idx = match victim_idx {
+                    None => Some(idx),
+                    Some(best_i) => {
+                        if let Some(best) = self.slots[best_i] {
+                            if entry.expires_ns < best.expires_ns {
+                                Some(idx)
+                            } else {
+                                Some(best_i)
+                            }
+                        } else {
+                            Some(idx)
+                        }
+                    }
+                };
+            }
+        }
+
+        if let Some(idx) = victim_idx {
+            self.slots[idx] = Some(slot);
+            self.record_seen(slot.bundle_id);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Purges any queued slot matching `bundle_id` and records a tombstone to block re-insertion.
+    pub fn mark_tombstoned(&mut self, bundle_id: [u8; 32]) -> bool {
+        if bundle_id == [0u8; 32] {
+            return false;
+        }
+        for slot in &mut self.slots {
+            if let Some(entry) = *slot
+                && entry.bundle_id == bundle_id
+            {
+                *slot = None;
+            }
+        }
+        self.record_tombstone(bundle_id);
+        self.record_seen(bundle_id);
+        true
+    }
+
+    /// Returns the next forwarding copy (`hop_count + 1`, `local_origin = false`),
+    /// preempting `Bulk` bundles whenever any `Control` bundle is ready.
+    #[must_use]
+    pub fn next_prioritized_for_forward(&self, now_ns: i64) -> Option<SnDtnSpoolSlot> {
+        let mut best_ctrl: Option<SnDtnSpoolSlot> = None;
+        let mut best_bulk: Option<SnDtnSpoolSlot> = None;
+        for entry_opt in &self.slots {
+            let Some(entry) = *entry_opt else {
+                continue;
+            };
+            if entry.expires_ns <= now_ns || entry.hop_count >= entry.max_hops {
+                continue;
+            }
+            let target = if entry.is_control() {
+                &mut best_ctrl
+            } else {
+                &mut best_bulk
+            };
+            *target = match *target {
+                None => Some(entry),
+                Some(cur) if entry.expires_ns < cur.expires_ns => Some(entry),
+                Some(cur) => Some(cur),
+            };
+        }
+        best_ctrl.or(best_bulk).map(|mut entry| {
+            entry.hop_count = entry.hop_count.saturating_add(1);
+            entry.local_origin = false;
+            entry
+        })
+    }
+
+    /// Builds a fail-closed [`SnDtnSpoolTelemetry`] snapshot for `transport_mode`.
+    #[must_use]
+    pub fn telemetry(&self, transport_mode: u8) -> SnDtnSpoolTelemetry {
+        if transport_mode == DTN_TRANSPORT_DISABLED || transport_mode > DTN_TRANSPORT_L2CAP_COC {
+            return SnDtnSpoolTelemetry::disabled();
+        }
+        let mut control_bundles = 0u32;
+        let mut bulk_bundles = 0u32;
+        for entry in self.slots.iter().flatten() {
+            if entry.is_control() {
+                control_bundles = control_bundles.saturating_add(1);
+            } else {
+                bulk_bundles = bulk_bundles.saturating_add(1);
+            }
+        }
+        SnDtnSpoolTelemetry {
+            transport_mode,
+            queued_bundles: control_bundles.saturating_add(bulk_bundles),
+            control_bundles,
+            bulk_bundles,
+            tombstones: self.tomb_len as u32,
+        }
+    }
+}

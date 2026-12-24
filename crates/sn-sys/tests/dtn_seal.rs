@@ -161,3 +161,79 @@ fn dtn_spool_telemetry_contract_fails_closed() {
         Err(CryptoError::VerificationFailed)
     );
 }
+
+#[test]
+fn dtn_spool_ring_preempts_control_protects_local_and_enforces_tombstones() {
+    use sn_sys::{SN_DTN_CONTROL_MAX_BYTES, SN_DTN_MAX_HOPS, SnDtnSpoolRing, SnDtnSpoolSlot};
+
+    let now = 1_000i64;
+    let mut ring: SnDtnSpoolRing<2> = SnDtnSpoolRing::new();
+    let bulk_id = [0x11u8; 32];
+    let ctrl_id = [0x22u8; 32];
+    let relay_id = [0x33u8; 32];
+
+    let bulk = SnDtnSpoolSlot {
+        bundle_id: bulk_id,
+        payload_len: SN_DTN_CONTROL_MAX_BYTES + 1,
+        hop_count: 0,
+        max_hops: SN_DTN_MAX_HOPS,
+        expires_ns: now + 100,
+        local_origin: true,
+    };
+    let ctrl = SnDtnSpoolSlot {
+        bundle_id: ctrl_id,
+        payload_len: 512,
+        hop_count: 0,
+        max_hops: SN_DTN_MAX_HOPS,
+        expires_ns: now + 500,
+        local_origin: true,
+    };
+    assert_eq!(ring.insert(bulk, now), Ok(true));
+    assert_eq!(ring.insert(ctrl, now), Ok(true));
+    // Replay rejected.
+    assert_eq!(ring.insert(ctrl, now), Ok(false));
+
+    // Control preempts bulk even though bulk expires earlier.
+    let next = ring.next_prioritized_for_forward(now);
+    assert_eq!(next.map(|s| s.bundle_id), Some(ctrl_id));
+    assert_eq!(next.map(|s| s.hop_count), Some(1));
+    assert_eq!(next.map(|s| s.local_origin), Some(false));
+
+    // Relayed bundle cannot evict local-origin slots when ring is full.
+    let relay = SnDtnSpoolSlot {
+        bundle_id: relay_id,
+        payload_len: 256,
+        hop_count: 1,
+        max_hops: SN_DTN_MAX_HOPS,
+        expires_ns: now + 1_000,
+        local_origin: false,
+    };
+    assert_eq!(ring.insert(relay, now), Ok(false));
+    assert_eq!(ring.len(), 2);
+
+    // Tombstone purges ctrl and suppresses re-insert.
+    assert!(!ring.mark_tombstoned([0u8; 32]));
+    assert!(ring.mark_tombstoned(ctrl_id));
+    assert_eq!(ring.len(), 1);
+    assert!(ring.is_tombstoned(&ctrl_id));
+    assert_eq!(ring.insert(ctrl, now), Ok(false));
+
+    // Telemetry disabled is zeroed; active reports exact counts and validates cleanly.
+    assert_eq!(
+        ring.telemetry(DTN_TRANSPORT_DISABLED),
+        SnDtnSpoolTelemetry::disabled()
+    );
+    let active_tel = ring.telemetry(DTN_TRANSPORT_L2CAP_COC);
+    assert_eq!(active_tel.queued_bundles, 1);
+    assert_eq!(active_tel.control_bundles, 0);
+    assert_eq!(active_tel.bulk_bundles, 1);
+    assert_eq!(active_tel.tombstones, 1);
+    assert_eq!(active_tel.validate(), Ok(()));
+
+    // Relayed bundle now fits into freed slot; expiry clears both.
+    assert_eq!(ring.insert(relay, now), Ok(true));
+    assert_eq!(ring.evict_expired(now + 200), 1);
+    assert_eq!(ring.len(), 1);
+    assert_eq!(ring.evict_expired(now + 1_000), 1);
+    assert!(ring.is_empty());
+}
