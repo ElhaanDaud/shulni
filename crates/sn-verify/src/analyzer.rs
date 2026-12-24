@@ -1291,10 +1291,19 @@ impl<'a> Analyzer<'a> {
             } => {
                 let lt = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
                 let rt = self.resolve_ty(rhs).or_else(|| self.infer_expr_ty(rhs));
+                let is_signed =
+                    |t: &IrTy| matches!(t, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64);
+                let lhs_lit = matches!(lhs.as_ref(), Expr::Int(_, _));
+                let rhs_lit = matches!(rhs.as_ref(), Expr::Int(_, _));
                 match (
                     lt.as_ref().map(unwrap_ref_ty),
                     rt.as_ref().map(unwrap_ref_ty),
                 ) {
+                    // Backend Tier 1 computes signed arithmetic in `int64_t`; a literal
+                    // operand takes the type of the other operand.
+                    (_, Some(b)) if lhs_lit && is_signed(b) => Some(IrTy::I64),
+                    (Some(a), _) if rhs_lit && is_signed(a) => Some(IrTy::I64),
+                    (Some(a), Some(b)) if is_signed(a) && is_signed(b) => Some(IrTy::I64),
                     (Some(a), Some(b))
                         if a == b && matches!(a, IrTy::U8 | IrTy::U16 | IrTy::U32) =>
                     {

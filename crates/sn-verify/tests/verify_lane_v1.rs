@@ -1375,3 +1375,55 @@ pub fn good_guarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} requires x <= 
     }
     Ok(())
 }
+
+#[test]
+fn v1_does_not_prove_signed_min_div_neg_one_for_compound_dividend() -> Result<(), String> {
+    let src = "\
+pub fn div_add(a: I64, b: I64) -> I64 ! {} requires b != 0 {
+    (a + 0) / b
+}
+
+pub fn rem_add(a: I64, b: I64) -> I64 ! {} requires b != 0 {
+    (a + 0) % b
+}
+
+pub fn div_lit_left(a: I64, b: I64) -> I64 ! {} requires b != 0 {
+    (0 + a) / b
+}
+
+pub fn div_sub(a: I64, c: I64, b: I64) -> I64 ! {} requires b != 0 {
+    (a - c) / b
+}
+
+pub fn div_positive_divisor(a: I64, b: I64) -> I64 ! {} requires b > 0 {
+    (a + 0) / b
+}
+
+pub fn div_unsigned(a: U64, b: U64) -> U64 ! {} requires b != 0 {
+    (a + 0) / b
+}
+";
+    let report = verify_source("signed_div.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["div_add", "rem_add", "div_lit_left", "div_sub"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "must not prove I64 MIN / -1 safe in '{name}': {rep:#?}"
+        );
+    }
+    for name in ["div_positive_divisor", "div_unsigned"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' proved, got {rep:#?}"
+        );
+    }
+    Ok(())
+}
