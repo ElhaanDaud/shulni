@@ -226,6 +226,37 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
         v2_stdout.contains("\"verdict\":\"unavailable\""),
         "got: {v2_stdout}"
     );
+
+    let sarif_res = std::process::Command::new(bin)
+        .args(["verify", "check"])
+        .arg(&smt_in)
+        .arg("--sarif")
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify sarif: {e}"))?;
+    assert!(
+        sarif_res.status.success(),
+        "expected exit 0 from verify sarif: {}",
+        String::from_utf8_lossy(&sarif_res.stderr)
+    );
+    let sarif_stdout = String::from_utf8_lossy(&sarif_res.stdout);
+    assert!(
+        sarif_stdout.contains("\"version\":\"2.1.0\""),
+        "got: {sarif_stdout}"
+    );
+
+    let sum_res = std::process::Command::new(bin)
+        .args(["verify", "pkg-check"])
+        .arg(&manifest)
+        .args(["--summary", "--json"])
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify summary: {e}"))?;
+    assert!(
+        sum_res.status.success(),
+        "expected exit 0 from verify summary: {}",
+        String::from_utf8_lossy(&sum_res.stderr)
+    );
+    let sum_stdout = String::from_utf8_lossy(&sum_res.stdout);
+    assert!(sum_stdout.contains("\"total_fns\":"), "got: {sum_stdout}");
     let _ = std::fs::remove_dir_all(&smt_dir);
     Ok(())
 }

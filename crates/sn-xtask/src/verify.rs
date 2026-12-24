@@ -31,6 +31,8 @@ pub enum VerifyAction {
 pub struct VerifyArgs {
     pub action: VerifyAction,
     pub json: bool,
+    pub sarif: bool,
+    pub summary: bool,
     pub cache_dir: Option<PathBuf>,
     pub strict_no_trap: bool,
     pub lane: Option<String>,
@@ -51,6 +53,8 @@ pub fn print_usage() {
     println!("  --rlimit <n>            Deterministic cvc5 resource limit (default: 100000)");
     println!("  --timeout-ms <ms>       Per-obligation cvc5 wall-clock timeout (default: 2000)");
     println!("  --json                  Emit K-INV-12 scrubbed JSONL lines");
+    println!("  --sarif                 Emit SARIF 2.1.0 JSON report");
+    println!("  --summary               Emit compact module/package summary");
     println!("  --cache-dir <dir>       Enable opt-in SHA-256 verdict cache");
     println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
 }
@@ -63,6 +67,8 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
         return Ok(VerifyArgs {
             action: VerifyAction::Help,
             json: false,
+            sarif: false,
+            summary: false,
             cache_dir: None,
             strict_no_trap: false,
             lane: None,
@@ -73,6 +79,8 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     }
 
     let mut json = false;
+    let mut sarif = false;
+    let mut summary = false;
     let mut all = false;
     let mut cache_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
@@ -86,6 +94,8 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     while i < args.len() {
         match args[i].as_str() {
             "--json" => json = true,
+            "--sarif" => sarif = true,
+            "--summary" => summary = true,
             "--all" => all = true,
             "--strict-no-trap" => strict_no_trap = true,
             "--lane" => {
@@ -150,6 +160,8 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 return Ok(VerifyArgs {
                     action: VerifyAction::Help,
                     json: false,
+                    sarif: false,
+                    summary: false,
                     cache_dir: None,
                     strict_no_trap: false,
                     lane: None,
@@ -208,6 +220,8 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     Ok(VerifyArgs {
         action,
         json,
+        sarif,
+        summary,
         cache_dir,
         strict_no_trap,
         lane,
@@ -253,6 +267,12 @@ fn invoke_sn_verify(
         .arg(target);
     if args.json {
         cmd.arg("--json");
+    }
+    if args.sarif {
+        cmd.arg("--sarif");
+    }
+    if args.summary {
+        cmd.arg("--summary");
     }
     if let Some(dir) = &args.cache_dir {
         cmd.arg("--cache-dir").arg(dir);
@@ -452,6 +472,15 @@ mod tests {
             assert_eq!(a.timeout_ms, Some(1_500));
         } else {
             panic!("expected valid v2 parse");
+        }
+
+        let rep = parse_args(&strs(&["stdlib", "--sarif", "--summary", "--json"]));
+        if let Ok(a) = rep {
+            assert!(a.sarif);
+            assert!(a.summary);
+            assert!(a.json);
+        } else {
+            panic!("expected valid sarif/summary parse");
         }
     }
 
