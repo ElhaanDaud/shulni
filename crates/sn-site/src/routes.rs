@@ -822,7 +822,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
     format!(
         "<div id=\"arcade-root\" class=\"arcade-root\">\n\
 <div class=\"arcade-stage\" aria-label=\"{label}\">\n\
-<div class=\"arcade-canvas-wrap\">\n\
+<div class=\"arcade-canvas-wrap\" tabindex=\"0\">\n\
 <canvas id=\"arcade-canvas\" class=\"arcade-canvas\" width=\"960\" height=\"540\" aria-label=\"{label} canvas\"></canvas>\n\
 <div class=\"arcade-veil\" role=\"alert\">{veil}</div>\n\
 <div class=\"arcade-result arcade-result--win\" role=\"status\">EFFECTS VERIFIED &mdash; Click to Replay or Copy Rank Summary</div>\n\
@@ -846,13 +846,15 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <span><strong>Octahedron</strong> Deny (F/1)</span>\
 <span><strong>Hex Prism</strong> Allow (P/2)</span>\
 <span><strong>Double Torus</strong> Cap (E/3)</span>\
-<span><strong>Gold Ring</strong> Perfect (+150)</span>\
+<span><strong>Gold Ring</strong> Perfect (+150/+250)</span>\
 <span><strong>Click / Swipe</strong> Switch Lane</span>\
 </div>\n\
 <div class=\"arcade-controls\" role=\"group\" aria-label=\"Tactical actions\">\n\
+<button type=\"button\" class=\"btn\" data-act=\"1\" aria-label=\"Lane left\">&larr; Lane</button>\n\
 <button type=\"button\" class=\"btn\" data-act=\"4\">Deny (F)</button>\n\
 <button type=\"button\" class=\"btn\" data-act=\"8\">Allow (P)</button>\n\
 <button type=\"button\" class=\"btn\" data-act=\"16\">Cap (E)</button>\n\
+<button type=\"button\" class=\"btn\" data-act=\"2\" aria-label=\"Lane right\">Lane &rarr;</button>\n\
 <button type=\"button\" class=\"btn\" data-act=\"32\">Focus (Space)</button>\n\
 <button type=\"button\" id=\"arcade-cvd\" class=\"btn\" aria-pressed=\"false\">CVD-Safe</button>\n\
 </div>\n\
