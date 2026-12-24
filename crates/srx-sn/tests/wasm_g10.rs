@@ -327,6 +327,100 @@ fn g10_ten_thousand_program_c11_vs_wasm_differential_parity() -> Result<(), Stri
 }
 
 #[test]
+fn g10_compound_assign_if_operand_parity_c11_vs_wasm() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let tmp = TempDir::new("cassign")?;
+    let src = "\
+pub fn div_if(d: U64, c: Bool) -> U64 ! {} {
+    let y: U8 = 200
+    y /= (if c { d } else { 1 })
+    y
+}
+pub fn rem_if(d: U64, c: Bool) -> U64 ! {} {
+    let y: U8 = 200
+    y %= (if c { d } else { 7 })
+    y
+}
+pub fn shr_if(s: U64, c: Bool) -> U64 ! {} {
+    let y: U8 = 128
+    y >>= (if c { s } else { 0 })
+    y
+}
+pub fn div_if_i8(d: I64, c: Bool) -> I64 ! {} {
+    let y: I8 = 100
+    y /= (match c { true => d, _ => 1 })
+    y
+}
+pub fn idx_rem_if(d: U64, c: Bool) -> U64 ! {} {
+    let a: [U8; 2] = [200, 1]
+    a[0] %= (if c { d } else { 7 })
+    a[0]
+}
+";
+    let ir = check_source("cassign.sn", src).map_err(|e| format!("{e:?}"))?;
+    let c_art = c11::emit_c11_with_options(&ir, "cassign", C11Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm_with_options(&ir, "cassign", WasmOptions::default())
+        .map_err(|e| format!("{e:?}"))?;
+    let abi_dir = tmp.path.join("abi");
+    let out_dir = tmp.path.join("out");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "cassign")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "cassign")?;
+    let wasm_path = out_dir.join("cassign.wasm");
+    let c_path = out_dir.join("cassign.c");
+
+    // (label, fn, C args, JS args, expected value or None for a trap)
+    let cases: &[(&str, &str, &str, &str, Option<&str>)] = &[
+        ("div", "div_if", "256ull, 1u", "256n, 1", Some("0")),
+        ("rem256", "rem_if", "256ull, 1u", "256n, 1", Some("200")),
+        ("rem300", "rem_if", "300ull, 1u", "300n, 1", Some("200")),
+        ("shr1", "shr_if", "1ull, 1u", "1n, 1", Some("64")),
+        ("shr257", "shr_if", "257ull, 1u", "257n, 1", None),
+        ("div_i8", "div_if_i8", "256ll, 1u", "256n, 1", Some("0")),
+        (
+            "idx_rem",
+            "idx_rem_if",
+            "300ull, 1u",
+            "300n, 1",
+            Some("200"),
+        ),
+    ];
+    for (label, f, c_args, js_args, expected) in cases {
+        let drv_c = format!(
+            "#include <stdio.h>\n#include \"cassign.h\"\n\
+             int main(void) {{ printf(\"%lld\\n\", (long long)sn_{f}({c_args})); return 0; }}\n"
+        );
+        let drv_path = out_dir.join(format!("drv_{label}.c"));
+        fs::write(&drv_path, drv_c).map_err(|e| e.to_string())?;
+        let c_res = compile_and_run_c11(&out_dir, &abi_dir, &[&c_path, &drv_path], label)?;
+        let c_got = c_res
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&c_res.stdout).trim().to_owned());
+        let js = format!(
+            "const fs = require('fs');\n\
+             const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n\
+             try {{ console.log(BigInt(e.{f}({js_args})).toString()); }}\n\
+             catch (err) {{ if (!(err instanceof WebAssembly.RuntimeError)) throw err; }}\n",
+            js_path(&wasm_path)
+        );
+        let w_res = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(w_res.status.success(), "{label}: node failed");
+        let w_out = String::from_utf8_lossy(&w_res.stdout).trim().to_owned();
+        let w_got = (!w_out.is_empty()).then_some(w_out);
+        let want = expected.map(str::to_owned);
+        assert_eq!(c_got, want, "{label}: C11 value (None = trap)");
+        assert_eq!(w_got, want, "{label}: wasm value (None = trap)");
+    }
+    Ok(())
+}
+
+#[test]
 fn g10_deterministic_trap_parity_c11_vs_wasm() -> Result<(), String> {
     if !has_node() {
         return Ok(());

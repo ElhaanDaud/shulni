@@ -1215,6 +1215,21 @@ fn is_float_ty(ty: &IrTy) -> bool {
     matches!(ty, IrTy::F32 | IrTy::F64)
 }
 
+/// Expected type for the value of `target op= value`. The divisor of `/=`
+/// and `%=` and the count of `<<=` and `>>=` are not narrowed to an integer
+/// target type, the same as for `target / value`.
+fn assign_value_expected(op: crate::frontend::AssignOp, target_ty: &IrTy) -> Option<&IrTy> {
+    let keeps_width = matches!(
+        op.to_bin_op(),
+        Some(BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr)
+    );
+    if keeps_width && is_int_ty(target_ty) {
+        None
+    } else {
+        Some(target_ty)
+    }
+}
+
 fn unify_expr_tys(a: IrTy, b: IrTy) -> IrTy {
     if matches!(a, IrTy::Unit) {
         return b;
@@ -2823,7 +2838,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         }
                         (lhs_expr, target_ty)
                     });
-                    let expected = target_info.as_ref().map(|(_, t)| t);
+                    let expected = target_info
+                        .as_ref()
+                        .and_then(|(_, t)| assign_value_expected(*op, t));
                     let (val_expr, val_ty) = self.lower_expr_expected(value, indent, expected);
                     if let Some((lhs_expr, target_ty)) = target_info {
                         self.emit_assign_op(
@@ -2869,8 +2886,11 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     if let Some((lhs_expr, IrTy::Array(elem_ty, len), deref_data)) = target_info {
                         let trap = self.trap_stmt(SnFaultKind::Bounds, *span);
                         self.writeln(indent, &format!("if ({idx_tmp} >= {len}u) {{ {trap} }}"));
-                        let (val_expr, val_ty) =
-                            self.lower_expr_expected(value, indent, Some(&elem_ty));
+                        let (val_expr, val_ty) = self.lower_expr_expected(
+                            value,
+                            indent,
+                            assign_value_expected(*op, &elem_ty),
+                        );
                         if len > 0 && !matches!(elem_ty.as_ref(), IrTy::Unit) {
                             let sep = if deref_data { "->" } else { "." };
                             let lhs = format!("{lhs_expr}{sep}data[(size_t){idx_tmp}]");
