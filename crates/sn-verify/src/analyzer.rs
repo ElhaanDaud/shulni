@@ -195,36 +195,16 @@ impl<'a> Analyzer<'a> {
         env
     }
 
+    /// Resolves a call target by exact name. The package loader already
+    /// rewrites every call to the mangled callee name, so a call that does
+    /// not match a summary key exactly (an extern or an effectful function)
+    /// has no summary and must stay opaque.
     fn lookup_summary(&self, callee: &str) -> Option<&'a FnSummary> {
-        if let Some(s) = self.summaries.get(callee) {
-            return Some(s);
-        }
-        let mut matched: Option<&'a FnSummary> = None;
-        for (name, s) in self.summaries {
-            if name.ends_with(&format!("_{callee}")) || name.ends_with(&format!("::{callee}")) {
-                if matched.is_some() {
-                    return None;
-                }
-                matched = Some(s);
-            }
-        }
-        matched
+        self.summaries.get(callee)
     }
 
     fn lookup_fn_ir(&self, callee: &str) -> Option<&'a FnIr> {
-        if let Some(f) = self.module.functions.iter().find(|f| f.name == callee) {
-            return Some(f);
-        }
-        let mut matched: Option<&'a FnIr> = None;
-        for f in &self.module.functions {
-            if f.name.ends_with(&format!("_{callee}")) || f.name.ends_with(&format!("::{callee}")) {
-                if matched.is_some() {
-                    return None;
-                }
-                matched = Some(f);
-            }
-        }
-        matched
+        self.module.functions.iter().find(|f| f.name == callee)
     }
 
     fn refine_result_pred(&self, env: &mut RelEnv, cond: &Expr, mut truth: bool) {
