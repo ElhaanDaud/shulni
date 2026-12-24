@@ -4,7 +4,7 @@ schema_version = 1
 key = "e-v02-prangri-host"
 kind = "epic"
 title = "Modules, Generics, 3-Stratum Memory, and Prangri Hosting"
-status = "todo"
+status = "in_progress"
 priority = "p1"
 
 [ext]
