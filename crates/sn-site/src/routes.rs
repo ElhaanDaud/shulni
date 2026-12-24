@@ -482,7 +482,7 @@ pub fn emit_site(
     insert(
         "/waves/invariants/",
         "Negative-Invariant Rejection Proofs",
-        "Build-time verified compiler rejections for EFF_LEAK, SN_IR_02, SN_INV_01, and C11_NO_CRYPTO.",
+        "Build-time verified compiler rejections for EFF_LEAK, SN_IR_02, SN_INV_01, C11_NO_CRYPTO, and SN_NO_TRAP_VIOLATION.",
         &render_invariants_page(bundle, resolver),
     );
 
@@ -2039,6 +2039,8 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 <option value=\"1\">Effectful Io Probe</option>\
 <option value=\"2\">Reject: EFF_LEAK</option>\
 <option value=\"3\">Reject: C11_NO_CRYPTO</option>\
+<option value=\"4\">Seam Contract (@no_trap)</option>\
+<option value=\"5\">Reject: SN_NO_TRAP_VIOLATION</option>\
 </select></label>\n\
 <label class=\"sn-studio-field\" for=\"sn-mode\">Output Mode<select id=\"sn-mode\" class=\"sn-studio-select\">\
 <option value=\"0\" selected>Strict ISO C11 (.c)</option>\

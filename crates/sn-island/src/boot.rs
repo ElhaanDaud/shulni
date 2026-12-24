@@ -24,6 +24,16 @@ pub fn leaky(v: I64) -> I64 ! {} {
 pub fn kem_step() -> U64 ! {} {
     0
 }
+`,
+`@no_trap
+pub fn safe_div(n: U64, d: U64) -> U64 ! {} requires d > 0 else 0 {
+    n / d
+}
+`,
+`@no_trap
+pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
+    n / d
+}
 `
 ];
 const s=document.querySelector('script[data-island="studio"]');

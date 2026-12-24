@@ -370,6 +370,27 @@ pub fn kem_step() -> U64 ! {} {
         remediation: "Compile cryptographic kernels in external -fno-lto archives and pass opaque uint64_t handles.".to_owned(),
     });
 
+    // 5. Seam Contract @no_trap violation (SN_NO_TRAP_VIOLATION / G9 / G16)
+    let nt_src = "\
+@no_trap
+pub fn raw_div(n: U64, d: U64) -> U64 ! {} {
+    n / d
+}
+";
+    let nt_diag = expect_check_code("no_trap_div.sn", nt_src, "SN_NO_TRAP_VIOLATION")?;
+    proofs.push(NegativeProof {
+        slug: "no-trap-violation".to_owned(),
+        title: "Seam Contract @no_trap Violation".to_owned(),
+        expected_code: "SN_NO_TRAP_VIOLATION".to_owned(),
+        gate_ref: "G9 / G16".to_owned(),
+        source_file: "no_trap_div.sn".to_owned(),
+        sn_source: nt_src.to_owned(),
+        diagnostic_jsonl: cas::format_diagnostic_jsonl(&nt_diag, 7, "@fn:0", 1),
+        message: nt_diag.message,
+        remediation: "Add requires d > 0 else 0 so the divisor is proved non-zero before division."
+            .to_owned(),
+    });
+
     Ok(proofs)
 }
 

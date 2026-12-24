@@ -89,8 +89,10 @@ impl CompilerStudio {
                 Ok(artifacts) => match out_mode {
                     1 => artifacts.header_source,
                     3 => format!(
-                        "{{\"status\":\"ok\",\"fns\":{},\"structs\":{},\"enums\":{},\"max_frame_bytes\":{}}}",
+                        "{{\"status\":\"ok\",\"fns\":{},\"no_trap_fns\":{},\"requires_guard_fns\":{},\"structs\":{},\"enums\":{},\"max_frame_bytes\":{}}}",
                         module_ir.functions.len(),
+                        module_ir.no_trap_fns,
+                        module_ir.requires_guard_fns,
                         module_ir.structs.len(),
                         module_ir.enums.len(),
                         max_frame_bytes
@@ -117,8 +119,9 @@ impl CompilerStudio {
 
         self.output = body.into_bytes();
         self.status = format!(
-            "OK · fns:{} · structs:{} · max_frame:{} B · {mode_lbl} · 0 Hz idle",
+            "OK · fns:{} · no_trap:{} · structs:{} · max_frame:{} B · {mode_lbl} · 0 Hz idle",
             module_ir.functions.len(),
+            module_ir.no_trap_fns,
             module_ir.structs.len(),
             max_frame_bytes
         )
@@ -209,6 +212,48 @@ mod tests {
             out2.contains("C11_NO_CRYPTO"),
             "missing C11_NO_CRYPTO: {out2}"
         );
+    }
+
+    #[test]
+    fn seam_contract_presets_verify_and_reject_no_trap_violation() {
+        let safe = "@no_trap\npub fn safe_div(n: U64, d: U64) -> U64 ! {} requires d > 0 else 0 {\n    n / d\n}\n";
+        let (rc0, c11, st0) = run_snippet(safe, 0);
+        assert_eq!(rc0, 1);
+        assert!(c11.contains("sn_safe_div"), "missing sn_safe_div: {c11}");
+        let guard_pos = c11.find("return (uint64_t)0ull;").unwrap_or(usize::MAX);
+        let div_pos = c11.find("sn_div_u64((uint64_t)(sn_v_n)").unwrap_or(0);
+        assert!(
+            guard_pos < div_pos,
+            "requires-else guard must precede division: {c11}"
+        );
+        assert!(st0.contains("no_trap:1"), "missing no_trap:1: {st0}");
+
+        let (rc2, yaml, _) = run_snippet(safe, 2);
+        assert_eq!(rc2, 1);
+        assert!(
+            yaml.contains("schema_version: 3"),
+            "expected sidecar v3: {yaml}"
+        );
+
+        let (rc3, jsonl, _) = run_snippet(safe, 3);
+        assert_eq!(rc3, 1);
+        assert!(
+            jsonl.contains("\"no_trap_fns\":1"),
+            "missing no_trap_fns: {jsonl}"
+        );
+        assert!(
+            jsonl.contains("\"requires_guard_fns\":1"),
+            "missing requires_guard_fns: {jsonl}"
+        );
+
+        let bad = "@no_trap\npub fn raw_div(n: U64, d: U64) -> U64 ! {} {\n    n / d\n}\n";
+        let (rc_bad, out_bad, st_bad) = run_snippet(bad, 0);
+        assert_eq!(rc_bad, 2);
+        assert!(
+            out_bad.contains("SN_NO_TRAP_VIOLATION"),
+            "missing SN_NO_TRAP_VIOLATION: {out_bad}"
+        );
+        assert!(st_bad.contains("REJECTED"), "unexpected status: {st_bad}");
     }
 
     #[test]

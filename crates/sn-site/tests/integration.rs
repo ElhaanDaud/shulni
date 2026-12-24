@@ -80,7 +80,13 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     // Negative-invariant gallery emits real compiler error codes.
     let inv_html =
         fs::read_to_string(out.join("waves/invariants/index.html")).map_err(|e| e.to_string())?;
-    for code in ["EFF_LEAK", "SN_IR_02", "SN_INV_01", "C11_NO_CRYPTO"] {
+    for code in [
+        "EFF_LEAK",
+        "SN_IR_02",
+        "SN_INV_01",
+        "C11_NO_CRYPTO",
+        "SN_NO_TRAP_VIOLATION",
+    ] {
         assert!(inv_html.contains(code), "missing diagnostic {code}");
     }
 
@@ -685,6 +691,8 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
         fs::read_to_string(def_out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
     assert!(def_studio.contains("nx-island-stage"));
     assert!(def_studio.contains("sn-studio-editor"));
+    assert!(def_studio.contains("Seam Contract (@no_trap)"));
+    assert!(def_studio.contains("Reject: SN_NO_TRAP_VIOLATION"));
     assert!(!def_studio.to_ascii_lowercase().contains("<script"));
     assert!(!def_studio.to_ascii_lowercase().contains("<noscript"));
     let def_headers = fs::read_to_string(def_out.join("_headers")).map_err(|e| e.to_string())?;
