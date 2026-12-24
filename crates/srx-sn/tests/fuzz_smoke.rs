@@ -24,13 +24,72 @@ const SEEDS: &[&str] = &[
     "pub enum Opt { None, Some(U64) }\npub fn f(o: Opt) -> U64 ! {} { match o { Opt::None => 0, Opt::Some(v) => v } }\n",
     "pub fn loop_sum(n: U64) -> U64 ! {} { let s = 0\n for i in 0..n { s += i }\n s }\n",
     "pub fn guard(x: U64) -> U64 ! {} requires x < 10 ensures result > 0 { x + 1 }\n",
+    "@no_trap\npub fn safe_div(a: U64, b: U64) -> U64 ! {} requires b > 0 else 7 ensures result >= 0 { a / b }\n",
+    "@no_trap\n@trusted_extern\nextern fn hw_step(x: U64) -> U64 ! {}\n@no_trap\npub fn call_hw(x: U64) -> U64 ! {} requires x > 0 else 1 { hw_step(x) }\n",
+    "@no_trap\npub fn mask_idx(buf: [U8; 8], i: U64) -> U8 ! {} { let k: U8 = i & 7\n buf[k] }\n",
 ];
 
 const TOKENS: &[&str] = &[
-    "pub ", "fn ", "let ", "if ", "else ", "match ", "struct ", "enum ", "const ", "return ",
-    "while ", "for ", "in ", "0", "1", "42", "x", "y", "a", "b", "U32", "U64", "Bool", "Unit", "(",
-    ")", "{", "}", "[", "]", "<", ">", ",", ":", ";", "->", "=>", "!", "==", "!=", "+", "-", "*",
-    "/", "%", "&", "|", "^", "<<", ">>", "?", "::", "\n", " ",
+    "pub ",
+    "fn ",
+    "let ",
+    "if ",
+    "else ",
+    "match ",
+    "struct ",
+    "enum ",
+    "const ",
+    "return ",
+    "while ",
+    "for ",
+    "in ",
+    "@no_trap ",
+    "@trusted_extern ",
+    "@allow_secret ",
+    "@crypto_leaf ",
+    "requires ",
+    "ensures ",
+    "0",
+    "1",
+    "42",
+    "x",
+    "y",
+    "a",
+    "b",
+    "U32",
+    "U64",
+    "Bool",
+    "Unit",
+    "(",
+    ")",
+    "{",
+    "}",
+    "[",
+    "]",
+    "<",
+    ">",
+    ",",
+    ":",
+    ";",
+    "->",
+    "=>",
+    "!",
+    "==",
+    "!=",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+    "&",
+    "|",
+    "^",
+    "<<",
+    ">>",
+    "?",
+    "::",
+    "\n",
+    " ",
 ];
 
 #[test]
@@ -88,6 +147,16 @@ fn srx_sn_deterministic_fuzz_smoke_500_inputs() -> Result<(), String> {
                     ..C11Options::default()
                 },
             );
+            if let Ok(plat) = c11::emit_c11_with_options(
+                &ir,
+                "fuzz_mod",
+                C11Options {
+                    trap_sink: c11::TrapSink::Platform,
+                    ..C11Options::default()
+                },
+            ) {
+                let _ = c11::parse_source_map_v2_yaml(&plat.source_map_yaml);
+            }
             if let Ok(w) = wasm::emit_wasm_with_options(
                 &ir,
                 "fuzz_mod",
@@ -100,6 +169,7 @@ fn srx_sn_deterministic_fuzz_smoke_500_inputs() -> Result<(), String> {
             }
         }
         let _ = dwarf::parse_wasm_source_map_yaml(&src);
+        let _ = c11::parse_source_map_v2_yaml(&src);
     }
     assert!(parsed_ok >= SEEDS.len(), "expected valid seeds to parse");
     Ok(())

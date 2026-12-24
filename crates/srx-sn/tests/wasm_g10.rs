@@ -145,7 +145,22 @@ fn generate_program(idx: usize, rng: &mut u64) -> (String, u64, u64) {
     let b = xorshift64(rng) % 1000 + 1;
     let c = xorshift64(rng) % 60 + 1;
     let k = (xorshift64(rng) % 6) + 1;
-    let kind = idx % 10;
+    let kind = idx % 12;
+    if kind == 10 {
+        let thresh = (a.wrapping_add(b)) % 1000;
+        let y_arg = if idx.is_multiple_of(6) { 0 } else { b };
+        let decl = format!(
+            "@no_trap\npub fn f_{idx}(x: U64, y: U64) -> U64 ! {{}} requires x > {thresh} else {c} requires y > 0 else {b} ensures false {{\n    (x / y) + (x & 255)\n}}\n"
+        );
+        return (decl, a, y_arg);
+    }
+    if kind == 11 {
+        let thresh = (a.wrapping_add(b)) % 1000;
+        let decl = format!(
+            "@no_trap\npub fn f_{idx}(x: U64, y: U64) -> U64 ! {{}} requires (x ^ y) != {a} else {b} requires y > {thresh} else {c} {{\n    let arr = [x, y, {a}, {b}]\n    let slot = (x + y) & 3\n    arr[slot] + (x << (y & 15))\n}}\n"
+        );
+        return (decl, a, b);
+    }
     let body = match kind {
         0 => format!("(x + y) ^ ((x * {c}) + (y ^ {a}))"),
         1 => format!("((x + {a}) - (y % {b})) + ((x & {a}) | (y ^ {b}))"),
@@ -219,6 +234,12 @@ fn g10_ten_thousand_program_c11_vs_wasm_differential_parity() -> Result<(), Stri
         let crate_name = format!("m_{m}");
         let ir = check_source(&format!("{crate_name}.sn"), &src)
             .map_err(|e| format!("module {m} check failed: {e:?}"))?;
+        assert!(
+            ir.no_trap_fns >= 80 && ir.requires_guard_fns >= 80,
+            "module {m} expected >= 80 @no_trap guarded fns, got no_trap={} guards={}",
+            ir.no_trap_fns,
+            ir.requires_guard_fns
+        );
         let c_art = c11::emit_c11(&ir, &crate_name)
             .map_err(|e| format!("module {m} c11 emit failed: {e:?}"))?;
         c11::write_artifacts(&c_art, &c_dir, &abi_dir, &crate_name)?;
@@ -328,6 +349,9 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
     }
     x + 1
 }
+pub fn shl_u8(a: U8, b: U64) -> U8 ! {} { a << b }
+@no_trap
+pub fn guard_bypass(x: U64) -> U64 ! {} requires x > 0 else 77 ensures false { x + 1 }
 ";
     let ir = check_source("traps.sn", src).map_err(|e| format!("{e:?}"))?;
     let c_art = c11::emit_c11_with_options(
@@ -376,6 +400,8 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
         ("idx_arr", "4ull", "4n"),
         ("req_pos_req", "0ull", "0n"),
         ("req_pos_ens", "1ull", "1n"),
+        ("shl_u8", "1u, 8ull", "1, 8n"),
+        ("guard_bypass_ens", "5ull", "5n"),
     ];
 
     let wasm_path = out_dir.join("traps.wasm");
@@ -386,6 +412,7 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
             "div_s_ovf" => "div_s",
             "rem_s_ovf" => "rem_s",
             "req_pos_req" | "req_pos_ens" => "req_pos",
+            "guard_bypass_ens" => "guard_bypass",
             other => other,
         };
         let drv_c = format!(
@@ -415,6 +442,38 @@ pub fn req_pos(x: U64) -> U64 ! {} requires x > 0 ensures result > x {
             String::from_utf8_lossy(&w_res.stderr)
         );
     }
+
+    // Verify requires ... else <err> bypasses `ensures false` identically in C11 and WASM.
+    let ok_drv = out_dir.join("drv_guard_bypass_ok.c");
+    fs::write(
+        &ok_drv,
+        "#include \"traps.h\"\nint main(void) { return sn_guard_bypass(0ull) == 77ull ? 0 : 1; }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let c_ok = compile_and_run_c11(&out_dir, &abi_dir, &[&c_path, &ok_drv], "guard_bypass_ok")?;
+    assert!(
+        c_ok.status.success(),
+        "guard_bypass(0) failed in C11 under ContractMode::Trap: code={:?} stderr={}",
+        c_ok.status.code(),
+        String::from_utf8_lossy(&c_ok.stderr)
+    );
+    let ok_js = format!(
+        "const fs = require('fs');\n\
+         const m = new WebAssembly.Module(fs.readFileSync('{}'));\n\
+         const inst = new WebAssembly.Instance(m);\n\
+         if (inst.exports.guard_bypass(0n) !== 77n) process.exit(2);\n",
+        js_path(&wasm_path)
+    );
+    let w_ok = Command::new("node")
+        .args(["-e", &ok_js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        w_ok.status.success(),
+        "guard_bypass(0) failed in WASM under ContractMode::Trap: code={:?} stderr={}",
+        w_ok.status.code(),
+        String::from_utf8_lossy(&w_ok.stderr)
+    );
     Ok(())
 }
 
