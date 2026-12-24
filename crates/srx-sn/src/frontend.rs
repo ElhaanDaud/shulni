@@ -3399,7 +3399,14 @@ fn fmt_effects(effs: &[Effect], out: &mut String) {
 }
 
 fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
+    // `;` is optional and newlines are whitespace, so the parser continues a
+    // statement into the next one when that one starts with `-` or `&`, and a
+    // bare `return` takes the next statement as its value. Keep `;` there.
+    // `prev_end`: byte index of the `\n` that ends the previous statement, and
+    // whether that statement continues into any next statement.
+    let mut prev_end: Option<(usize, bool)> = None;
     for st in stmts {
+        let start = out.len();
         for _ in 0..indent {
             out.push_str("    ");
         }
@@ -3502,6 +3509,22 @@ fn fmt_stmts(stmts: &[Stmt], out: &mut String, indent: usize) {
                 out.push('\n');
             }
         }
+        if let Some((nl, any_next)) = prev_end {
+            let first = out[start..].trim_start().chars().next();
+            if any_next || matches!(first, Some('-' | '&')) {
+                out.insert(nl, ';');
+            }
+        }
+        let end = out.len() - 1;
+        prev_end = match st {
+            Stmt::Return { value: None, .. } => Some((end, true)),
+            Stmt::Let { .. }
+            | Stmt::Assign { .. }
+            | Stmt::IndexAssign { .. }
+            | Stmt::Return { .. }
+            | Stmt::Expr(_) => Some((end, false)),
+            Stmt::While { .. } | Stmt::ForRange { .. } | Stmt::Break(_) | Stmt::Continue(_) => None,
+        };
     }
 }
 

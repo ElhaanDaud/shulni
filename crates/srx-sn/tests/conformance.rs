@@ -9245,3 +9245,60 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert_eq!(String::from_utf8_lossy(&out.stdout), gbnf);
     Ok(())
 }
+
+/// Formats `src`, then checks both versions and compares each function's
+/// span-free body hash, so the formatted program must keep the same AST.
+fn assert_fmt_keeps_bodies(file: &str, src: &str) -> Result<String, String> {
+    let before = check_source(file, src).map_err(|e| format!("{file} before fmt: {e:?}"))?;
+    let ast = parse_module(file, src).map_err(|e| format!("{e:?}"))?;
+    let formatted = format_module(&ast);
+    let after = check_source(file, &formatted)
+        .map_err(|e| format!("{file} after fmt: {e:?}\n{formatted}"))?;
+    let hashes = |m: &srx_sn::ir::ModuleIr| {
+        m.functions
+            .iter()
+            .map(|f| (f.name.clone(), f.body_hash.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        hashes(&before),
+        hashes(&after),
+        "fmt changed a function body:\n{formatted}"
+    );
+    let ast2 = parse_module(file, &formatted).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(formatted, format_module(&ast2), "formatter not idempotent");
+    Ok(formatted)
+}
+
+#[test]
+fn fmt_keeps_semicolons_that_end_statements() -> Result<(), String> {
+    let src = "\
+fn g(x: I32) -> I32 {
+    let a: I32 = x;
+    a;
+    -1
+}
+
+fn k(x: I32) -> I32 {
+    let t: I32 = x * 2;
+    -t
+}
+
+fn h(x: I32) -> Unit {
+    return;
+    let y: I32 = x;
+}
+
+fn r(x: I32) -> I32 {
+    let a: I32 = x
+    a
+}
+";
+    let formatted = assert_fmt_keeps_bodies("semi.sn", src)?;
+    // `;` is written only where the next statement would continue this one.
+    assert!(
+        formatted.contains("    let a: I32 = x\n    a\n}"),
+        "unneeded `;` added:\n{formatted}"
+    );
+    Ok(())
+}
