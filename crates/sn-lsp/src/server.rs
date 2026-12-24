@@ -103,7 +103,14 @@ impl LspServer {
         };
         let id = msg.get("id").cloned();
         let params = msg.get("params");
+        let request_id = id.clone();
+        self.dispatch(method, id, params)
+            .into_iter()
+            .filter_map(|outgoing| fit_message_limit(outgoing, request_id.as_ref()))
+            .collect()
+    }
 
+    fn dispatch(&mut self, method: &str, id: Option<Json>, params: Option<&Json>) -> Vec<String> {
         match method {
             "initialize" => {
                 if let Some(prof_str) = params
@@ -570,6 +577,26 @@ fn error_response(id: Json, code: i64, message: &str) -> String {
     json::to_json_string(&resp)
 }
 
+/// Keeps `outgoing` inside the transport frame limit, so one large result cannot stop the server.
+///
+/// An oversized reply to request `id` becomes a `-32603` error. An oversized notification,
+/// or an error that is still too large, is dropped.
+fn fit_message_limit(outgoing: String, id: Option<&Json>) -> Option<String> {
+    if outgoing.len() <= transport::MAX_LSP_MESSAGE_BYTES {
+        return Some(outgoing);
+    }
+    let error = error_response(
+        id?.clone(),
+        -32603,
+        &format!(
+            "Response of {} bytes exceeds the {} byte LSP message limit.",
+            outgoing.len(),
+            transport::MAX_LSP_MESSAGE_BYTES
+        ),
+    );
+    (error.len() <= transport::MAX_LSP_MESSAGE_BYTES).then_some(error)
+}
+
 fn publish_diagnostics(uri: &str, version: Option<i64>, diagnostics: Json) -> String {
     let mut params = vec![("uri", Json::s(uri)), ("diagnostics", diagnostics)];
     if let Some(v) = version {
@@ -581,4 +608,49 @@ fn publish_diagnostics(uri: &str, version: Option<i64>, diagnostics: Json) -> St
         ("params", Json::obj(params)),
     ]);
     json::to_json_string(&notif)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_message_limit;
+    use crate::json::{self, Json};
+    use crate::transport::MAX_LSP_MESSAGE_BYTES;
+
+    #[test]
+    fn message_within_limit_is_unchanged() {
+        let msg = r#"{"jsonrpc":"2.0","id":1,"result":null}"#.to_owned();
+        assert_eq!(
+            fit_message_limit(msg.clone(), Some(&Json::Number(1))),
+            Some(msg)
+        );
+    }
+
+    #[test]
+    fn oversized_reply_becomes_internal_error_for_same_id() -> Result<(), String> {
+        let big = "x".repeat(MAX_LSP_MESSAGE_BYTES + 1);
+        let out = fit_message_limit(big, Some(&Json::Number(7))).ok_or("reply dropped")?;
+        let parsed = json::parse_json(&out)?;
+        assert_eq!(parsed.get("id").and_then(Json::as_i64), Some(7));
+        assert_eq!(
+            parsed
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Json::as_i64),
+            Some(-32603)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_notification_is_dropped() {
+        let big = "x".repeat(MAX_LSP_MESSAGE_BYTES + 1);
+        assert_eq!(fit_message_limit(big, None), None);
+    }
+
+    #[test]
+    fn oversized_reply_with_oversized_id_is_dropped() {
+        let big = "x".repeat(MAX_LSP_MESSAGE_BYTES + 1);
+        let id = Json::s("i".repeat(MAX_LSP_MESSAGE_BYTES));
+        assert_eq!(fit_message_limit(big, Some(&id)), None);
+    }
 }

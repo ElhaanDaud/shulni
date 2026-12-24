@@ -2,6 +2,7 @@
 //! definitions, formatting, completion, and `fix-plan` code actions.
 
 use crate::json::Json;
+use crate::text_pos::{LineIndex, Utf16Cursor};
 use crate::workspace::{self, WorkspaceScope};
 use srx_sn::frontend::{self, Diagnostic, Effect, FixKind, Module, Span, Ty};
 use srx_sn::guide;
@@ -214,36 +215,11 @@ pub fn analyze_document_with_depot(
 }
 
 /// Converts a 1-based `srx-sn` [`Span`] into a 0-based LSP range `(start_line, start_col, end_line, end_col)`.
+///
+/// This builds a [`LineIndex`] for one span. Build one index and call
+/// [`LineIndex::range`] to convert many spans of the same text.
 pub fn span_to_lsp_range(text: &str, span: Span) -> (u32, u32, u32, u32) {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let max_line = lines.len().saturating_sub(1);
-    let start_line = span.line.saturating_sub(1).min(max_line);
-    let start_col = span.col.saturating_sub(1);
-    let end_line = span.end_line.max(span.line).saturating_sub(1).min(max_line);
-    let line_len = lines
-        .get(start_line)
-        .map(|l| l.trim_end_matches('\r').chars().count())
-        .unwrap_or(0);
-    let clamped_start = start_col.min(line_len);
-    let end_col = if end_line == start_line {
-        let raw_span_len = span.end_byte.saturating_sub(span.start_byte);
-        if raw_span_len > 0 {
-            clamped_start.saturating_add(raw_span_len).min(line_len)
-        } else {
-            clamped_start.saturating_add(1).min(line_len)
-        }
-    } else {
-        lines
-            .get(end_line)
-            .map(|l| l.trim_end_matches('\r').chars().count())
-            .unwrap_or(0)
-    };
-    (
-        u32::try_from(start_line).unwrap_or(0),
-        u32::try_from(clamped_start).unwrap_or(0),
-        u32::try_from(end_line).unwrap_or(0),
-        u32::try_from(end_col.max(clamped_start)).unwrap_or(0),
-    )
+    LineIndex::new(text).range(span)
 }
 
 fn lsp_range_json(start_line: u32, start_col: u32, end_line: u32, end_col: u32) -> Json {
@@ -398,13 +374,21 @@ fn count_contracts(contracts: &[frontend::Contract]) -> (usize, usize, usize) {
     (guards, plain_requires, ensures)
 }
 
+/// Maximum compiler diagnostics published for one document.
+pub const MAX_PUBLISHED_DIAGNOSTICS: usize = 1_000;
+
 /// Renders LSP `Diagnostic[]` with `K-INV-12` secret scrubbing.
+///
+/// Publishes at most [`MAX_PUBLISHED_DIAGNOSTICS`] compiler diagnostics. When more
+/// exist, one `LSP_DIAGNOSTICS_TRUNCATED` warning at the document start gives the count.
 pub fn diagnostics_json(doc: &DocumentState) -> Json {
-    let items = doc
+    let index = LineIndex::new(&doc.text);
+    let mut items: Vec<Json> = doc
         .diagnostics
         .iter()
+        .take(MAX_PUBLISHED_DIAGNOSTICS)
         .map(|d| {
-            let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, d.span);
+            let (sl, sc, el, ec) = index.range(d.span);
             let scrubbed_msg = inspect::scrub_secret_text(&d.message);
             let mut full_msg = scrubbed_msg;
             if !d.delta.is_empty() {
@@ -419,6 +403,24 @@ pub fn diagnostics_json(doc: &DocumentState) -> Json {
             ])
         })
         .collect();
+    let hidden = doc
+        .diagnostics
+        .len()
+        .saturating_sub(MAX_PUBLISHED_DIAGNOSTICS);
+    if hidden > 0 {
+        items.push(Json::obj([
+            ("range", lsp_range_json(0, 0, 0, 0)),
+            ("severity", Json::Number(2)),
+            ("code", Json::s("LSP_DIAGNOSTICS_TRUNCATED")),
+            ("source", Json::s("sn-lsp")),
+            (
+                "message",
+                Json::s(format!(
+                    "{hidden} more diagnostics are not shown. sn-lsp shows the first {MAX_PUBLISHED_DIAGNOSTICS}."
+                )),
+            ),
+        ]));
+    }
     Json::Array(items)
 }
 
@@ -427,10 +429,11 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
     let Some(ast) = &doc.ast else {
         return Json::Array(Vec::new());
     };
+    let index = LineIndex::new(&doc.text);
     let mut items = Vec::new();
 
     for s in &ast.structs {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, s.span);
+        let (sl, sc, el, ec) = index.range(s.span);
         let detail = doc
             .ir
             .as_ref()
@@ -449,7 +452,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
         ]));
     }
     for en in &ast.enums {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, en.span);
+        let (sl, sc, el, ec) = index.range(en.span);
         items.push(Json::obj([
             ("name", Json::s(en.name.clone())),
             (
@@ -465,7 +468,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
         ]));
     }
     for iface in &ast.interfaces {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, iface.span);
+        let (sl, sc, el, ec) = index.range(iface.span);
         items.push(Json::obj([
             ("name", Json::s(iface.name.clone())),
             ("detail", Json::s("interface")),
@@ -478,7 +481,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
         ]));
     }
     for c in &ast.consts {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, c.span);
+        let (sl, sc, el, ec) = index.range(c.span);
         items.push(Json::obj([
             ("name", Json::s(c.name.clone())),
             ("detail", Json::s(format_ty(&c.ty))),
@@ -491,7 +494,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
         ]));
     }
     for ex in &ast.externs {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, ex.span);
+        let (sl, sc, el, ec) = index.range(ex.span);
         let attrs = format_item_attrs(ex.attrs);
         let detail = if attrs.is_empty() {
             format!("extern fn {}", format_effects(&ex.effects))
@@ -510,7 +513,7 @@ pub fn document_symbols_json(doc: &DocumentState) -> Json {
         ]));
     }
     for f in &ast.functions {
-        let (sl, sc, el, ec) = span_to_lsp_range(&doc.text, f.span);
+        let (sl, sc, el, ec) = index.range(f.span);
         let eff_text = f
             .effects
             .as_deref()
@@ -1038,11 +1041,12 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
         }
         let line_u32 = u32::try_from(line_idx).unwrap_or(u32::MAX);
         let bytes = line.as_bytes();
+        let mut cols = Utf16Cursor::default();
         let mut i = 0usize;
         while i < bytes.len() && !buf.is_full() {
             let b = bytes[i];
             if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                let col_u16 = line[..i].encode_utf16().count() as u32;
+                let col_u16 = cols.column(line, i);
                 let len_u16 = line[i..].encode_utf16().count() as u32;
                 buf.emit(line_u32, col_u16, len_u16, TOK_COMMENT, 0);
                 break;
@@ -1057,7 +1061,7 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                 while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
-                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let col_u16 = cols.column(line, start);
                 let len_u16 = line[start..i].encode_utf16().count() as u32;
                 buf.emit(line_u32, col_u16, len_u16, TOK_DECORATOR, 0);
                 continue;
@@ -1078,7 +1082,7 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                         break;
                     }
                 }
-                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let col_u16 = cols.column(line, start);
                 let len_u16 = line[start..i].encode_utf16().count() as u32;
                 buf.emit(line_u32, col_u16, len_u16, TOK_STRING, 0);
                 continue;
@@ -1091,7 +1095,7 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                 {
                     i += 1;
                 }
-                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let col_u16 = cols.column(line, start);
                 let len_u16 = line[start..i].encode_utf16().count() as u32;
                 buf.emit(line_u32, col_u16, len_u16, TOK_NUMBER, 0);
                 continue;
@@ -1103,7 +1107,7 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                     i += 1;
                 }
                 let word = &line[start..i];
-                let col_u16 = line[..start].encode_utf16().count() as u32;
+                let col_u16 = cols.column(line, start);
                 let len_u16 = line[start..i].encode_utf16().count() as u32;
                 if keywords.contains(word) {
                     buf.emit(line_u32, col_u16, len_u16, TOK_KEYWORD, 0);
@@ -1122,7 +1126,7 @@ pub fn semantic_tokens_full_json(doc: &DocumentState) -> Json {
                 b,
                 b'=' | b':' | b'+' | b'-' | b'*' | b'/' | b'!' | b'<' | b'>' | b'&' | b'|' | b'?'
             ) {
-                let col_u16 = line[..i].encode_utf16().count() as u32;
+                let col_u16 = cols.column(line, i);
                 buf.emit(line_u32, col_u16, 1, TOK_OPERATOR, 0);
                 i += 1;
                 continue;
@@ -1402,14 +1406,10 @@ pub fn workspace_symbols_in_scope_json(scope: WorkspaceScope<'_>, query: &str) -
             continue;
         };
         let uri = workspace::path_to_file_uri(path);
+        let index = LineIndex::new(text);
         let mut push_sym = |name: &str, kind: i64, span: Span| {
             if needle.is_empty() || name.to_ascii_lowercase().contains(&needle) {
-                hits.push((
-                    name.to_owned(),
-                    uri.clone(),
-                    kind,
-                    span_to_lsp_range(text, span),
-                ));
+                hits.push((name.to_owned(), uri.clone(), kind, index.range(span)));
             }
         };
         for s in &ast.structs {
@@ -1452,8 +1452,23 @@ pub fn workspace_symbols_in_scope_json(scope: WorkspaceScope<'_>, query: &str) -
     )
 }
 
+/// Maximum locations returned by `textDocument/references` and `textDocument/documentHighlight`,
+/// and maximum edits in one `textDocument/rename`.
+pub const MAX_OCCURRENCE_RESULTS: usize = 10_000;
+
 /// Scans `text` for exact identifier occurrences matching `target`, skipping comments and strings.
 fn find_ident_occurrences(text: &str, target: &str) -> Vec<(u32, u32, u32, u32)> {
+    find_ident_occurrence_bytes(text, target)
+        .into_iter()
+        .map(|(range, _, _)| range)
+        .collect()
+}
+
+/// LSP range `(start_line, start_col, end_line, end_col)` plus the `start..end` byte range.
+type IdentOccurrence = ((u32, u32, u32, u32), usize, usize);
+
+/// Like [`find_ident_occurrences`], and also returns the byte range of each occurrence in `text`.
+fn find_ident_occurrence_bytes(text: &str, target: &str) -> Vec<IdentOccurrence> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -1510,7 +1525,7 @@ fn find_ident_occurrences(text: &str, target: &str) -> Vec<(u32, u32, u32, u32)>
                 col = col.saturating_add(1);
             }
             if &text[start..i] == target {
-                out.push((line, start_col, line, col));
+                out.push(((line, start_col, line, col), start, i));
             }
             continue;
         }
@@ -1565,24 +1580,25 @@ pub fn references_in_scope_json(
     let mut locs = Vec::new();
     for (path, text) in &sources {
         let uri = workspace::path_to_file_uri(path);
+        let skipped_decl_line = decl_loc
+            .as_ref()
+            .filter(|(decl_path, _, _)| path == decl_path)
+            .and_then(|&(_, decl_line, _)| {
+                let line_str = text.split('\n').nth(decl_line as usize)?;
+                ["fn", "struct", "enum", "interface", "const"]
+                    .iter()
+                    .any(|kw| line_str.contains(&format!("{kw} {word}")))
+                    .then_some(decl_line)
+            });
         for (sl, sc, el, ec) in find_ident_occurrences(text, &word) {
-            if let Some((ref decl_path, decl_line, _)) = decl_loc
-                && path == decl_path
-                && sl == decl_line
-                && let Some(line_str) = text.split('\n').nth(sl as usize)
-                && (line_str.contains(&format!("fn {word}"))
-                    || line_str.contains(&format!("struct {word}"))
-                    || line_str.contains(&format!("enum {word}"))
-                    || line_str.contains(&format!("interface {word}"))
-                    || line_str.contains(&format!("const {word}")))
-            {
-                let _ = sc;
+            if skipped_decl_line == Some(sl) {
                 continue;
             }
             locs.push((uri.clone(), sl, sc, el, ec));
         }
     }
     locs.sort();
+    locs.truncate(MAX_OCCURRENCE_RESULTS);
     Json::Array(
         locs.into_iter()
             .map(|(uri, sl, sc, el, ec)| {
@@ -1873,39 +1889,36 @@ fn word_span_at_position(text: &str, line0: usize, col0: usize) -> Option<(Strin
     Some((word, u32::try_from(start).ok()?, u32::try_from(end).ok()?))
 }
 
-fn is_write_occurrence(line: &str, sc: u32, ec: u32) -> bool {
-    let chars: Vec<char> = line.chars().collect();
-    let start = sc as usize;
-    let end = ec as usize;
-    if start <= chars.len() {
-        let prefix: String = chars[..start].iter().collect();
-        let trimmed = prefix.trim_end();
-        for kw in [
-            "fn",
-            "struct",
-            "enum",
-            "interface",
-            "const",
-            "let mut",
-            "let",
-        ] {
-            if let Some(before) = trimmed.strip_suffix(kw)
-                && before.chars().last().is_none_or(|ch| !is_ident_char(ch))
-            {
-                return true;
-            }
-        }
-    }
-    if end <= chars.len() {
-        let mut idx = end;
-        while idx < chars.len() && chars[idx].is_ascii_whitespace() {
-            idx += 1;
-        }
-        if chars.get(idx) == Some(&'=') && chars.get(idx + 1) != Some(&'=') {
+/// Reports whether the occurrence at bytes `start..end` of `text` declares or assigns the name.
+///
+/// Reads only the whitespace and keyword next to the occurrence on its own line, so the
+/// cost does not grow with the line length.
+fn is_write_occurrence(text: &str, start: usize, end: usize) -> bool {
+    let is_line_space = |ch: char| ch.is_whitespace() && ch != '\n';
+    let trimmed = text
+        .get(..start)
+        .unwrap_or("")
+        .trim_end_matches(is_line_space);
+    for kw in [
+        "fn",
+        "struct",
+        "enum",
+        "interface",
+        "const",
+        "let mut",
+        "let",
+    ] {
+        if let Some(before) = trimmed.strip_suffix(kw)
+            && before.chars().last().is_none_or(|ch| !is_ident_char(ch))
+        {
             return true;
         }
     }
-    false
+    let after = text
+        .get(end..)
+        .unwrap_or("")
+        .trim_start_matches(|ch: char| ch.is_ascii_whitespace() && ch != '\n');
+    after.starts_with('=') && !after.starts_with("==")
 }
 
 /// Renders LSP `DocumentHighlight[]` for all in-document occurrences of the symbol at `(line0, col0)`.
@@ -1916,13 +1929,12 @@ pub fn document_highlights_json(doc: &DocumentState, line0: usize, col0: usize) 
     if !is_valid_rename_ident(&word) {
         return Json::Array(Vec::new());
     }
-    let lines: Vec<&str> = doc.text.split('\n').collect();
     let mut out = Vec::new();
-    for (sl, sc, el, ec) in find_ident_occurrences(&doc.text, &word) {
-        let kind = if lines
-            .get(sl as usize)
-            .is_some_and(|line| is_write_occurrence(line, sc, ec))
-        {
+    for ((sl, sc, el, ec), start, end) in find_ident_occurrence_bytes(&doc.text, &word)
+        .into_iter()
+        .take(MAX_OCCURRENCE_RESULTS)
+    {
+        let kind = if is_write_occurrence(&doc.text, start, end) {
             3i64 // Write
         } else {
             2i64 // Read
@@ -2088,13 +2100,21 @@ pub fn rename_in_scope_json(
     }
     let sources = workspace::collect_workspace_sources_with_depot(Some(doc), scope);
     let mut changes: BTreeMap<String, Json> = BTreeMap::new();
+    let mut edit_count = 0usize;
     for (path, text) in &sources {
         if let Some(depot) = scope.depot_dir
             && workspace::is_path_inside_dir(path, depot)
         {
             continue;
         }
-        let edits: Vec<Json> = find_ident_occurrences(text, &word)
+        let occurrences = find_ident_occurrences(text, &word);
+        edit_count = edit_count.saturating_add(occurrences.len());
+        if edit_count > MAX_OCCURRENCE_RESULTS {
+            return Err(format!(
+                "symbol has more than {MAX_OCCURRENCE_RESULTS} occurrences; rename refused"
+            ));
+        }
+        let edits: Vec<Json> = occurrences
             .into_iter()
             .map(|(sl, sc, el, ec)| {
                 Json::obj([
