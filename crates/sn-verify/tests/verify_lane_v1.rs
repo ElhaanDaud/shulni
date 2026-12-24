@@ -1505,3 +1505,48 @@ pub fn outer_i32_after_for(a: I32) -> I32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v1_does_not_refine_mixed_sign_cmp_on_math_values() -> Result<(), String> {
+    let src = "\
+pub fn mixed_lt(x: I64, y: U64) -> U64 ! {} {
+    let a: [U64; 8] = [1; 8]
+    if x < y {
+        0
+    } else {
+        a[y >> 60]
+    }
+}
+
+pub fn mixed_eq(x: I64, y: U64) -> U64 ! {} {
+    let a: [U64; 8] = [1; 8]
+    if x == y {
+        a[y >> 60]
+    } else {
+        0
+    }
+}
+
+pub fn mixed_small(x: I64, y: U64) -> U64 ! {} requires y < 8 {
+    let a: [U64; 8] = [1; 8]
+    if x < y {
+        0
+    } else {
+        a[y]
+    }
+}
+";
+    let report = verify_source("mixed_sign.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["mixed_lt", "mixed_eq"] {
+        let rep = report.find_fn(name).ok_or(format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "unsound proof from a signed I64/U64 comparison: {rep:#?}"
+        );
+    }
+    let small = report.find_fn("mixed_small").ok_or("missing mixed_small")?;
+    assert_eq!(small.verdict, VerifyVerdict::Proved, "got {small:#?}");
+    Ok(())
+}

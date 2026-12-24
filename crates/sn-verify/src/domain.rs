@@ -776,7 +776,31 @@ impl RelEnv {
         }
     }
 
+    /// Returns `true` when Backend Tier 1 C11 compares `lhs` and `rhs` as `int64_t`
+    /// and an operand can hold a value that the cast to `int64_t` changes.
+    ///
+    /// C11 casts both operands to `int64_t` when either one is signed, so a `U64`
+    /// value above `i64::MAX` compares as a negative value. The refinements below
+    /// use the mathematical values, so they are not sound for such a comparison.
+    fn is_cmp_reinterpreted(
+        &self,
+        lhs: &Expr,
+        rhs: &Expr,
+        consts: &BTreeMap<String, i128>,
+    ) -> bool {
+        if !(self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts)) {
+            return false;
+        }
+        let (li, _) = self.eval_interval(lhs, consts);
+        let (ri, _) = self.eval_interval(rhs, consts);
+        let i64_max = i128::from(i64::MAX);
+        li.hi > i64_max || ri.hi > i64_max
+    }
+
     fn refine_cmp(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, consts: &BTreeMap<String, i128>) {
+        if self.is_cmp_reinterpreted(lhs, rhs, consts) {
+            return;
+        }
         // Handle `x <= C - y` and `x < C - y` sum-bound forms only when `C - y` cannot wrap.
         if let Some(lx) = expr_to_path(lhs)
             && let Expr::Bin {
