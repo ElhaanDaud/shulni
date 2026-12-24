@@ -453,6 +453,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 let seed = 42u64 + seed_idx as u64;
                 let temp = if cfg.seeds == 1 { 0.0 } else { 0.2 };
                 let trial = run_single_trial(
+                    repo_root,
                     cfg.backend,
                     &endpoint,
                     &cfg.model,
@@ -859,37 +860,94 @@ fn check_blood_compiler(
     }
 }
 
+fn sn_uses_stdlib(code: &str) -> bool {
+    code.lines().any(|line| {
+        let t = line.trim_start();
+        t.starts_with("use sn_base::")
+            || t.starts_with("pub use sn_base::")
+            || t.starts_with("use sn_sys::")
+            || t.starts_with("pub use sn_sys::")
+    })
+}
+
+fn escape_toml_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
 fn check_sn_compiler(
+    repo_root: &Path,
     srx_sn: &Path,
     tmp_dir: &Path,
     task: &TaskSpec,
     seed: u64,
     code: &str,
 ) -> (bool, String) {
-    let file = tmp_dir.join(format!("{}_{seed}.sn", task.id));
-    if let Err(e) = fs::write(&file, code) {
-        return (false, format!("write failed: {e}"));
-    }
-    let out = match Command::new(srx_sn).args(["check"]).arg(&file).output() {
-        Ok(o) => o,
-        Err(e) => return (false, format!("spawn srx-sn failed: {e}")),
+    let base_dir = repo_root.join("stdlib/sn-base");
+    let sys_dir = repo_root.join("stdlib/sn-sys");
+    let out = if sn_uses_stdlib(code)
+        && base_dir.join("sn.toml").is_file()
+        && sys_dir.join("sn.toml").is_file()
+    {
+        let pkg_dir = tmp_dir.join(format!("sn_pkg_{}_{seed}", task.id));
+        let src_dir = pkg_dir.join("src");
+        let _ = fs::remove_dir_all(&pkg_dir);
+        if let Err(e) = fs::create_dir_all(&src_dir) {
+            return (false, format!("mkdir failed: {e}"));
+        }
+        let manifest = pkg_dir.join("sn.toml");
+        let manifest_body = format!(
+            "[package]\nname = \"g2eval\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{}\" }}\nsn_sys = {{ path = \"{}\" }}\n",
+            escape_toml_path(&base_dir),
+            escape_toml_path(&sys_dir),
+        );
+        if let Err(e) = fs::write(&manifest, manifest_body) {
+            let _ = fs::remove_dir_all(&pkg_dir);
+            return (false, format!("write sn.toml failed: {e}"));
+        }
+        if let Err(e) = fs::write(src_dir.join("lib.sn"), code) {
+            let _ = fs::remove_dir_all(&pkg_dir);
+            return (false, format!("write src/lib.sn failed: {e}"));
+        }
+        let res = Command::new(srx_sn)
+            .args(["pkg-check"])
+            .arg(&manifest)
+            .output();
+        let _ = fs::remove_dir_all(&pkg_dir);
+        match res {
+            Ok(o) => o,
+            Err(e) => return (false, format!("spawn srx-sn pkg-check failed: {e}")),
+        }
+    } else {
+        let file = tmp_dir.join(format!("{}_{seed}.sn", task.id));
+        if let Err(e) = fs::write(&file, code) {
+            return (false, format!("write failed: {e}"));
+        }
+        let res = Command::new(srx_sn).args(["check"]).arg(&file).output();
+        let _ = fs::remove_file(&file);
+        match res {
+            Ok(o) => o,
+            Err(e) => return (false, format!("spawn srx-sn failed: {e}")),
+        }
     };
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let _ = fs::remove_file(&file);
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let diag = if !stderr.is_empty() { stderr } else { stdout };
     if task.verifier == "sn_inv_01_reject" {
-        let ok = !out.status.success() && stderr.contains("SN_INV_01");
+        let ok = !out.status.success() && diag.contains("SN_INV_01");
         let detail = if ok {
             "rejected with SN_INV_01 as expected".to_owned()
         } else if out.status.success() {
             "expected SN_INV_01 rejection, but srx-sn check passed".to_owned()
         } else {
-            stderr
+            diag
         };
         (ok, detail)
     } else if out.status.success() {
         (true, "srx-sn check passed".to_owned())
     } else {
-        (false, stderr)
+        (false, diag)
     }
 }
 
@@ -907,6 +965,7 @@ fn parse_llama_chat_response(body: &str) -> Result<(String, u64, u64), String> {
 
 #[allow(clippy::too_many_arguments)]
 fn run_single_trial(
+    repo_root: &Path,
     backend: Backend,
     endpoint: &Endpoint,
     model: &str,
@@ -992,7 +1051,8 @@ fn run_single_trial(
         } else {
             match arm {
                 Arm::ShulniMinimal | Arm::ShulniWithGuidePull => {
-                    let (c_ok, cm) = check_sn_compiler(srx_sn, tmp_dir, task, seed, &code);
+                    let (c_ok, cm) =
+                        check_sn_compiler(repo_root, srx_sn, tmp_dir, task, seed, &code);
                     (Some(c_ok), cm)
                 }
                 Arm::RawRust | Arm::ConstrainedRust => {
@@ -2087,6 +2147,18 @@ mod tests {
         assert!(reply.contains("pub fn f()"));
         assert_eq!(pt, 123);
         assert_eq!(ct, 17);
+        assert!(sn_uses_stdlib(
+            "use sn_base::math::trap_add_u64\npub fn f() -> U64 ! {} { 0 }"
+        ));
+        assert!(sn_uses_stdlib("  pub use sn_sys::spsc::spsc_new"));
+        assert!(!sn_uses_stdlib("pub fn f() -> U64 ! {} { 0 }"));
+        assert!(!sn_uses_stdlib(
+            "// use sn_base::math::trap_add_u64\npub fn f() -> U64 ! {} { 0 }"
+        ));
+        assert_eq!(
+            escape_toml_path(Path::new("/tmp/a\"b\\c")),
+            "/tmp/a\\\"b\\\\c"
+        );
         Ok(())
     }
 }

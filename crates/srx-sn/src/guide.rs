@@ -45,8 +45,10 @@ rules:
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
   bindings_rule: \"Variables are mutable by default: write let x: U64 = 0, NEVER let mut x = 0\"
-  imports_rule: \"Standalone .sn files need no use; NEVER write grouped imports use a::{b, c} (single-path use a::b only)\"
-  types_rule: \"Declare custom struct/enum/const locally; NEVER write &[T], [T], (), or tuples (use Bytes, ArenaSlice, [T; N], Unit); @allow_secret is valid ONLY on extern fn\"
+  imports_rule: \"Import stdlib items one path per line (use sn_base::math::TrapKind); NEVER write grouped use a::{b, c}\"
+  types_rule: \"ArenaSlice, FrameArena, SlabPool are non-generic builtins; declare other custom struct/enum/const locally or import via use; NEVER write &[T], [T], (), tuples, or lowercase types (u8/u32/bool); @allow_secret is valid ONLY on extern fn\"
+  methods_rule: \"Only Handle<T> has methods (.index(), .generation(), .is_valid()); use free functions or match, NEVER .len(), .is_ok(), .is_err(), .unwrap()\"
+  no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"
   forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
   secrets: \"SN-INV-01: Secret<T> bans Clone, Debug, Eq, and indexing; use ct_eq and zeroize; Backend Tier 1 C11 rejects @crypto_leaf\"
   cas: \"edit-CAS uses @fn:k handles, atomic K<=4 batches, and hash-free JSONL diagnostics\"
@@ -301,21 +303,21 @@ path-ident ::= ident ("::" ident)*
 expr-path ::= ident ("::" ("<" ws type-list ws ">" | ident))*
 
 type-params ::= "<" ws type-param (ws "," ws type-param)* (ws ",")? ws ">"
-type-param ::= ("const" ws1)? ident (ws ":" ws path-ident)?
+type-param ::= ("const" hws1)? type-ident (hws ":" hws type-path)?
 
 const-def ::= vis? "const" ws1 ident ws ":" ws type-expr ws "=" ws expr ws ";"?
 
-struct-def ::= vis? "struct" ws1 ident ws type-params? ws "{" ws field-list? ws "}"
+struct-def ::= vis? "struct" hws1 type-ident hws type-params? ws "{" ws field-list? ws "}"
 field-list ::= field (ws "," ws field)* (ws ",")?
 field ::= ident ws ":" ws type-expr
 
-enum-def ::= vis? "enum" ws1 ident ws type-params? ws "{" ws variant-list? ws "}"
+enum-def ::= vis? "enum" hws1 type-ident hws type-params? ws "{" ws variant-list? ws "}"
 variant-list ::= variant (ws "," ws variant)* (ws ",")?
 variant ::= ident (ws "(" ws type-expr ws ")")?
 
-interface-def ::= vis? "interface" ws1 ident ws "{" ws (interface-method ws)* ws "}"
+interface-def ::= vis? "interface" hws1 type-ident ws "{" ws (interface-method ws)* ws "}"
 interface-method ::= "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
-impl-def ::= "impl" ws1 path-ident ws1 "for" ws1 type-expr ws "{" ws (fn-def ws)* ws "}"
+impl-def ::= "impl" hws1 type-path hws1 "for" hws1 type-expr ws "{" ws (fn-def ws)* ws "}"
 
 extern-fn-def ::= extern-attrs "extern" ws1 "fn" ws1 ident ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? (ws effect-clause)? ws ";"?
 fn-def ::= fn-attrs vis? "fn" ws1 ident ws type-params? ws "(" ws param-list? ws ")" (ws "->" ws type-expr)? ws effect-clause (ws contract)* ws block
@@ -360,7 +362,7 @@ cf-postfix ::= cf-primary (ws (field-suffix | cf-index-suffix))*
 cf-index-suffix ::= "[" ws contract-fallback-expr ws "]"
 cf-primary ::= int | string | bool | call-expr | array-lit | path-ident | "(" ws expr ws ")"
 
-type-expr ::= "&" ws ("mut" ws1)? type-expr | "[" ws type-expr ws ";" ws (int | ident) ws "]" | path-ident (ws "<" ws type-list ws ">")?
+type-expr ::= "&" hws ("mut" hws1)? type-expr | "[" ws type-expr ws ";" ws (int | type-ident | ident) ws "]" | type-path (hws "<" ws type-list ws ">")?
 type-arg ::= type-expr | int
 type-list ::= type-arg (ws "," ws type-arg)* (ws ",")?
 
@@ -414,6 +416,8 @@ field-init-list ::= field-init (ws "," ws field-init)* (ws ",")?
 field-init ::= ident ws ":" ws expr
 
 bool ::= "true" | "false"
+type-ident ::= [A-Z] [A-Za-z0-9_]*
+type-path ::= (ident "::")* type-ident
 ident ::= [A-Za-z_] [A-Za-z0-9_]*
 int ::= "0" [xX] [0-9A-Fa-f_]+ | "0" [bB] [01_]+ | "0" [oO] [0-7_]+ | [0-9] [0-9_]*
 string ::= "\"" ([^"\\\n] | "\\" [^])* "\""
@@ -797,6 +801,7 @@ apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
 invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04).\"
 example: |
+  use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
 "
@@ -811,7 +816,8 @@ summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError
 apis: [arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_remaining, arena_reset, arena_validate_slice]
 invariants: \"Bounds-checked against arena_id and offset+len; reset reclaims in O(1).\"
 example: |
-  use sn_base::slice::{arena_new, arena_alloc_zeroed, arena_reset}
+  use sn_base::slice::arena_new
+  use sn_base::slice::arena_reset
   pub fn demo() -> U32 ! {} { let a = arena_new(1); arena_reset(&mut a); 0 }
 "
             .to_owned()
@@ -825,7 +831,9 @@ summary: \"Generational Stratum-3 slab pool (SlabPool16, Handle<U64>, LeaseState
 apis: [slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live, slab_state_of]
 invariants: \"Stale or double-released generations return Err(LeaseError).\"
 example: |
-  use sn_base::lease::{slab_new, slab_acquire, slab_release_live}
+  use sn_base::lease::LeaseError
+  use sn_base::lease::slab_new
+  use sn_base::lease::slab_acquire
   pub fn demo() -> Result<Handle<U64>, LeaseError> ! {} { let p = slab_new(1); slab_acquire(&mut p) }
 "
             .to_owned()
@@ -839,7 +847,7 @@ summary: \"Checked trapping and wrapping arithmetic plus TrapKind and SRX_ABI_VE
 apis: [SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64]
 invariants: \"TrapKind covers AddOverflow, SubUnderflow, MulOverflow, DivByZero, DivOverflow, ShiftRange, Bounds.\"
 example: |
-  use sn_base::math::{trap_div_u64, wrap_add_u64}
+  use sn_base::math::wrap_add_u64
   pub fn demo(x: U64) -> U64 ! {} { wrap_add_u64(x, 1) }
 "
             .to_owned()
@@ -876,7 +884,8 @@ summary: \"Zero-Alloc OS and hardware primitives (stdlib/sn-sys, depends on sn-b
 apis: [spsc, entropy, reactor]
 invariants: \"spsc and reactor pass McuStaticVault; crypto leaves stay outside Tier 1 C11.\"
 example: |
-  use sn_sys::spsc::{spsc_new, spsc_is_empty}
+  use sn_sys::spsc::spsc_new
+  use sn_sys::spsc::spsc_is_empty
   pub fn demo() -> Bool ! {} { let r = spsc_new(); spsc_is_empty(&r) }
 "
             .to_owned()
@@ -890,7 +899,9 @@ summary: \"SP 800-90B-aligned RCT/APT monitor and RP2350 PCN 28 warm-up (Entropy
 apis: [entropy_new, entropy_with_cutoffs, entropy_feed_raw_sample, entropy_is_ready, entropy_consume_budget, entropy_notify_power_loss, entropy_reset_and_reseed]
 invariants: \"Faults latch until entropy_reset_and_reseed; power loss clears readiness.\"
 example: |
-  use sn_sys::entropy::{entropy_new, entropy_is_ready, SiliconStepping}
+  use sn_sys::entropy::SiliconStepping
+  use sn_sys::entropy::entropy_new
+  use sn_sys::entropy::entropy_is_ready
   pub fn demo() -> Bool ! {} { let e = entropy_new(SiliconStepping::HostOs); entropy_is_ready(&e) }
 "
             .to_owned()
@@ -904,7 +915,8 @@ summary: \"Tickless CoreReactor16 and partitioned Net/Fs/Db BlockFfiPools (G12).
 apis: [PERIODIC_IDLE_TIMERS, SQPOLL_ENABLED, block_pools_new, block_pools_acquire, block_pools_release, reactor_new, reactor_submit_io, reactor_cancel_io, reactor_sweep_stuck_drains]
 invariants: \"PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false; hold zero LockGuard across yield.\"
 example: |
-  use sn_sys::reactor::{reactor_new, IdleWaitMode}
+  use sn_sys::reactor::IdleWaitMode
+  use sn_sys::reactor::reactor_new
   pub fn demo() -> U32 ! {} { let _r = reactor_new(1, IdleWaitMode::WfiWfeTickless); 0 }
 "
             .to_owned()
@@ -918,7 +930,9 @@ summary: \"Wait-free bounded FIFO SpscRing16 for RP2350 dual-core messaging (G11
 apis: [SPSC_RING_16_CAP, SpscRing16, RingError, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full]
 invariants: \"Single producer, single consumer; full push returns Err(RingError).\"
 example: |
-  use sn_sys::spsc::{spsc_new, spsc_push, spsc_pop}
+  use sn_sys::spsc::spsc_new
+  use sn_sys::spsc::spsc_push
+  use sn_sys::spsc::spsc_pop
   pub fn demo() -> Option<U64> ! {} { let r = spsc_new(); let _ = spsc_push(&mut r, 7); spsc_pop(&mut r) }
 "
             .to_owned()

@@ -9124,6 +9124,80 @@ pub fn main() -> U64 ! {} { f::<U8, 2>(1) }
 }
 
 #[test]
+fn cp5_guide_card_examples_parse_and_check() -> Result<(), String> {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| "missing repo root".to_owned())?;
+    let escape_toml = |p: std::path::PathBuf| -> String {
+        p.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    let base_abs = escape_toml(repo_root.join("stdlib/sn-base"));
+    let sys_abs = escape_toml(repo_root.join("stdlib/sn-sys"));
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let work =
+        std::env::temp_dir().join(format!("srx-sn-guide-cards-{}-{stamp}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+
+    for topic in srx_sn::guide::GUIDE_TOPICS {
+        let card = srx_sn::guide::render_guide_card(topic)?;
+        assert!(
+            !card.contains("::{"),
+            "guide card '{topic}' contains invalid grouped import:\n{card}"
+        );
+        let (_, rest) = card
+            .split_once("example: |\n")
+            .ok_or_else(|| format!("guide card '{topic}' missing example block"))?;
+        let mut example = String::new();
+        for line in rest.lines() {
+            if let Some(stripped) = line.strip_prefix("  ") {
+                example.push_str(stripped);
+                example.push('\n');
+            } else if line.trim().is_empty() {
+                example.push('\n');
+            } else {
+                break;
+            }
+        }
+        assert!(
+            !example.trim().is_empty(),
+            "guide card '{topic}' has empty example"
+        );
+        let module = srx_sn::frontend::parse_module("guide_example.sn", &example)
+            .map_err(|e| format!("guide card '{topic}' failed parse: {e:?}\n{example}"))?;
+
+        if topic == "crypto" {
+            let _ir = srx_sn::ir::lower_and_check(&module, &example)
+                .map_err(|e| format!("guide card '{topic}' failed ir check: {e:?}\n{example}"))?;
+        } else {
+            let pkg_dir = work.join(topic);
+            let src_dir = pkg_dir.join("src");
+            fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+            let manifest = pkg_dir.join("sn.toml");
+            fs::write(
+                &manifest,
+                format!(
+                    "[package]\nname = \"guide_{topic}\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\nsn_base = {{ path = \"{base_abs}\" }}\nsn_sys = {{ path = \"{sys_abs}\" }}\n"
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+            fs::write(src_dir.join("lib.sn"), &example).map_err(|e| e.to_string())?;
+            let (_pkg, _ir) = srx_sn::pkg::check_package(&manifest)
+                .map_err(|e| format!("guide card '{topic}' failed pkg check: {e:?}\n{example}"))?;
+        }
+    }
+
+    let _ = fs::remove_dir_all(&work);
+    Ok(())
+}
+
+#[test]
 fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     let gbnf = srx_sn::guide::render_llama_gbnf();
     let rules = srx_sn::guide::validate_gbnf_grammar(gbnf)?;
@@ -9132,6 +9206,8 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("let-name ::="));
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
+    assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
+    assert!(gbnf.contains("type-path ::= (ident \"::\")* type-ident"));
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let out = Command::new(bin)
