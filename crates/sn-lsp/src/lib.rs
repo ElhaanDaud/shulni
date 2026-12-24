@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod json;
 pub mod server;
+pub mod text_pos;
 pub mod transport;
 pub mod workspace;
 

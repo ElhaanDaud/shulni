@@ -1,0 +1,194 @@
+//! Regression tests: large documents and large results keep `sn-lsp` running and linear.
+//!
+//! The documents below are sized so a per-item rescan of the line or the document does not
+//! finish in a test run. The tests do not measure time.
+
+use sn_lsp::LspServer;
+use sn_lsp::analysis::{self, MAX_OCCURRENCE_RESULTS, MAX_PUBLISHED_DIAGNOSTICS};
+use sn_lsp::json::{self, Json};
+use sn_lsp::transport;
+use srx_sn::ir::TargetProfile;
+use std::collections::BTreeMap;
+use std::io::{BufReader, Cursor};
+
+fn frame_all(msgs: &[Json]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for msg in msgs {
+        transport::write_message(&mut out, &json::to_json_string(msg))?;
+    }
+    Ok(out)
+}
+
+fn read_all_frames(bytes: &[u8]) -> Result<Vec<Json>, String> {
+    let mut reader = BufReader::new(Cursor::new(bytes));
+    let mut out = Vec::new();
+    while let Some(raw) = transport::read_message(&mut reader)? {
+        out.push(json::parse_json(&raw)?);
+    }
+    Ok(out)
+}
+
+fn request(id: i64, method: &str, params: Json) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(id)),
+        ("method", Json::s(method)),
+        ("params", params),
+    ])
+}
+
+fn notification(method: &str, params: Json) -> Json {
+    Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s(method)),
+        ("params", params),
+    ])
+}
+
+fn did_open(uri: &str, text: &str) -> Json {
+    notification(
+        "textDocument/didOpen",
+        Json::obj([(
+            "textDocument",
+            Json::obj([
+                ("uri", Json::s(uri)),
+                ("version", Json::Number(1)),
+                ("text", Json::s(text)),
+            ]),
+        )]),
+    )
+}
+
+fn open(text: &str) -> analysis::DocumentState {
+    analysis::analyze_document(
+        "file:///tmp/sn-lsp-bounds.sn",
+        1,
+        text.to_owned(),
+        TargetProfile::HostOsSlab,
+    )
+}
+
+#[test]
+fn did_open_with_too_many_diagnostics_keeps_stdio_server_running() -> Result<(), String> {
+    // Given: 60_000 lines of `$`, one lexer error per line (over 8 MiB as full diagnostics).
+    let uri = "file:///tmp/sn-lsp-bounds-dollars.sn";
+    let text = "$\n".repeat(60_000);
+    let input = frame_all(&[
+        request(1, "initialize", Json::obj([])),
+        did_open(uri, &text),
+        did_open(uri, &text),
+        request(
+            2,
+            "textDocument/documentSymbol",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+        request(3, "shutdown", Json::Null),
+        notification("exit", Json::Null),
+    ])?;
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let mut output = Vec::new();
+
+    // When: the stdio loop handles the open, the reopen, and later requests.
+    let code = server.run_stdio(&mut BufReader::new(Cursor::new(input)), &mut output)?;
+
+    // Then: the server answers every request and exits only on `exit`.
+    assert_eq!(code, 0);
+    let frames = read_all_frames(&output)?;
+    let ids: Vec<i64> = frames
+        .iter()
+        .filter_map(|f| f.get("id").and_then(Json::as_i64))
+        .collect();
+    assert_eq!(ids, vec![1, 2, 3]);
+    let published: Vec<&[Json]> = frames
+        .iter()
+        .filter(|f| {
+            f.get("method").and_then(Json::as_str) == Some("textDocument/publishDiagnostics")
+        })
+        .filter_map(|f| f.get("params")?.get("diagnostics")?.as_array())
+        .collect();
+    assert_eq!(published.len(), 2);
+    for diags in published {
+        assert_eq!(diags.len(), MAX_PUBLISHED_DIAGNOSTICS + 1);
+        let last_line = diags[MAX_PUBLISHED_DIAGNOSTICS - 1]
+            .get("range")
+            .and_then(|r| r.get("start"))
+            .and_then(|s| s.get("line"))
+            .and_then(Json::as_i64);
+        assert_eq!(last_line, Some(999));
+        let marker = &diags[MAX_PUBLISHED_DIAGNOSTICS];
+        assert_eq!(
+            marker.get("code").and_then(Json::as_str),
+            Some("LSP_DIAGNOSTICS_TRUNCATED")
+        );
+        assert!(
+            marker
+                .get("message")
+                .and_then(Json::as_str)
+                .is_some_and(|m| m.starts_with("59000 more diagnostics"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn semantic_tokens_on_long_line_of_plain_identifiers_report_utf16_column() {
+    // Given: one line with 200_000 lowercase non-keyword identifiers, then `😀 let`.
+    let pairs = 200_000usize;
+    let doc = open(&format!("{}😀 let", "a ".repeat(pairs)));
+
+    // When: the editor requests full semantic tokens.
+    let res = analysis::semantic_tokens_full_json(&doc);
+
+    // Then: only `let` is a token, at the UTF-16 column after the emoji (2 units).
+    let data: Vec<i64> = res
+        .get("data")
+        .and_then(Json::as_array)
+        .map(|d| d.iter().filter_map(Json::as_i64).collect())
+        .unwrap_or_default();
+    let expected_col = i64::try_from(pairs * 2 + 3).unwrap_or(i64::MAX);
+    assert_eq!(data, vec![0, expected_col, 3, 0, 0]);
+}
+
+#[test]
+fn document_highlight_on_long_line_stops_at_result_cap() {
+    // Given: one line with 200_000 occurrences of `a`, the first one assigned.
+    let doc = open(&format!("let a = 1 {}", "a ".repeat(200_000)));
+
+    // When: the caret rests on the first `a`.
+    let res = analysis::document_highlights_json(&doc, 0, 4);
+
+    // Then: the result holds the cap, the write first and reads after it.
+    let items = res.as_array().unwrap_or(&[]);
+    assert_eq!(items.len(), MAX_OCCURRENCE_RESULTS);
+    let kinds: Vec<i64> = items
+        .iter()
+        .take(3)
+        .filter_map(|h| h.get("kind").and_then(Json::as_i64))
+        .collect();
+    assert_eq!(kinds, vec![3, 2, 2]);
+}
+
+#[test]
+fn references_stop_at_result_cap() {
+    // Given: one document with more occurrences of `a` than the cap.
+    let doc = open(&"a\n".repeat(MAX_OCCURRENCE_RESULTS + 5));
+
+    // When: the editor requests references for `a`.
+    let res = analysis::references_json(&doc, &BTreeMap::new(), None, 0, 0, true);
+
+    // Then: the list holds exactly the cap, in document order.
+    let items = res.as_array().unwrap_or(&[]);
+    assert_eq!(items.len(), MAX_OCCURRENCE_RESULTS);
+}
+
+#[test]
+fn rename_with_more_edits_than_cap_is_refused() {
+    // Given: one document with more occurrences of `a` than the cap.
+    let doc = open(&"a\n".repeat(MAX_OCCURRENCE_RESULTS + 1));
+
+    // When: the editor renames `a`.
+    let res = analysis::rename_json(&doc, &BTreeMap::new(), None, 0, 0, "b");
+
+    // Then: the rename fails as a whole; it never applies a partial edit.
+    assert!(res.is_err_and(|msg| msg.contains("rename refused")));
+}
