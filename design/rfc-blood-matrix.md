@@ -2,8 +2,8 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex.jatasra@gmail.com`)
 * **Version:** `0.0.1`
-* **Status:** Draft
-* **Date:** `2026-12-23`
+* **Status:** Active
+* **Date:** `2026-12-24`
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Blood Dossier](../dossiers/blood/README.md) | [Compiler Spec](../specs/sn.md) | [Memory Spec](../specs/memory.md) | [WASI Spec](../specs/wasm.md) | [Roadmap](./roadmap.md) | [Deferred Register](../DEFERRED.md) | [Gates Ledger](../.srx/gates.yaml)
 
@@ -86,7 +86,9 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 
 ### Open Questions
 
-* None at Checkpoint 4. Promote `Status: Draft` to `Active` after physical `G0` and `G2` runs conclude.
+* None. All Phases 0–3, pure-Rust `cargo xtask bench` and `cargo xtask g2` tools (zero `.py` scripts), and `t-v01-blood-eval` are complete.
+* **Hardware receipts ([RESULTS.md](../crates/srx-sn/bench/blood/RESULTS.md)):** `G0` ARM64 matches C11 `switch` at `189,000 ns` (`+0.00%`, `0x22940573bdb2c518`); `G1` `10k LOC` `p99 = 55.478 ms`; `RP2350` `G5` SRAM uses `36,904 / 262,144 B` with zero heap symbols; pinned Blood `-O3` runs at `152,607 ns` median (`0` allocs).
+* **Symmetric `G2` receipts ([G2_RESULTS.md](../crates/srx-sn/bench/blood/G2_RESULTS.md)):** `srx-sn check` beats pinned `blood check` on both `7B` and `14B` (`revision_trigger: null`). On `14B`, `shulni_with_guide_pull` reaches `100.00%` `pqc_opacity` `pass@repair`.
 
 ---
 

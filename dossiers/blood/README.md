@@ -8,7 +8,7 @@
 * **Source:** [anomalyco/blood](https://github.com/anomalyco/blood)
 * **License:** `MIT`
 * **Shulni Verdict:** **`Interop`** / **`Supersede`** (bounded `G0` wave study)
-* **Verified Snapshot:** `anomalyco/blood` | `4,542` stars | pushed `2026-12-23` | verified `2026-12-23`
+* **Verified Snapshot:** `anomalyco/blood` | `4,542` stars | pushed `2026-12-23` | verified `2026-12-24`
 
 ## Surface Audit
 
@@ -38,7 +38,9 @@ flowchart LR
 ## Release Evolution & Empirical Metrics
 
 * Active `MIT` repo (`4,542` stars), self-hosting `compiler/`, and pure-Blood zero-`unsafe` CLI replacements (`bgrep`, `bfd`, `bdu`, `bjq`, `bawk`), informing Shulni's `G0` spike (`crates/srx-sn/probes/blood/main.sn`).
-* **Head-to-head benchmark vs. Shulni:** `Unmeasured` (physical ARM64 `G0` run pending under `SN-DEF-007`).
+* **Head-to-head `G0` (`100,000` rounds, Apple M5 Max):** Shulni C11 `-O2` matches C11 `switch` at `189,000 ns` (`+0.00%`, checksum `0x22940573bdb2c518`). Pinned Blood `-O3` (`5b223545`) runs at `152,607 ns` median with `0` allocs ([RESULTS.md](../../crates/srx-sn/bench/blood/RESULTS.md)).
+* **Bare-metal `RP2350` `G5` SRAM:** Shulni uses `36,904 / 262,144 B` (`14.1%`) under `arm-none-eabi-gcc 16.2.0` with zero heap symbols. Blood does not target `RP2350`.
+* **Symmetric `G2` (`qwen2.5-coder:7b` and `14b`, real compiler checks):** Shulni beats pinned `blood check` by `+13.34 pp` (`7B`) and `+11.11 pp` (`14B`) on `pass@1`. On `14B`, `shulni_with_guide_pull` reaches `100.00%` `pqc_opacity` `pass@repair` ([G2_RESULTS.md](../../crates/srx-sn/bench/blood/G2_RESULTS.md)).
 
 ## Toolchain and Agent Workflow Contract
 
