@@ -25,7 +25,11 @@
 //! Monomorphization rewrites interface method calls into function calls
 //! before this pass, so the function call rule checks their arguments.
 //! Contract predicates reject float types in `validate_contract_ir_expr`.
+//!
+//! The same walk runs the integer narrowing check (`int_narrow.rs`) at each
+//! sink: `IR_INT_RANGE` (error) and `IR_INT_NARROW` (warning).
 
+use super::int_narrow::{Binding, Env, Narrowing};
 use super::{
     IrTy, IrTypeCtx, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_signed_ir_int,
     lookup_local_ty, make_diag,
@@ -39,7 +43,10 @@ pub(super) struct FloatCheck<'a> {
     pub(super) fn_name: &'a str,
     pub(super) ret_ty: &'a IrTy,
     pub(super) scopes: Vec<BTreeMap<String, IrTy>>,
+    /// Extra facts for the integer narrowing check, one map for each scope.
+    pub(super) bindings: Vec<BTreeMap<String, Binding>>,
     pub(super) errs: &'a mut Vec<Diagnostic>,
+    pub(super) warns: &'a mut Vec<Diagnostic>,
 }
 
 fn rejects_float(op: BinOp) -> bool {
@@ -92,6 +99,24 @@ impl<'a> FloatCheck<'a> {
         infer_ir_expr_ty(expr, &self.scopes, self.ty_ctx)
     }
 
+    fn env(&self) -> Env<'_> {
+        Env {
+            scopes: &self.scopes,
+            bindings: &self.bindings,
+            ty_ctx: self.ty_ctx,
+        }
+    }
+
+    fn push_scope(&mut self, scope: BTreeMap<String, IrTy>, bindings: BTreeMap<String, Binding>) {
+        self.scopes.push(scope);
+        self.bindings.push(bindings);
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+        self.bindings.pop();
+    }
+
     fn diag(&mut self, code: &str, span: Span, message: String) {
         self.errs.push(make_diag(
             code,
@@ -101,6 +126,20 @@ impl<'a> FloatCheck<'a> {
             message,
             FixKind::Mechanical,
         ));
+    }
+
+    fn narrowing(&mut self, fault: Narrowing, span: Span) {
+        match fault {
+            Narrowing::Range(message) => self.diag("IR_INT_RANGE", span, message),
+            Narrowing::Narrow(message) => self.warns.push(make_diag(
+                "IR_INT_NARROW",
+                self.file,
+                span,
+                self.fn_name,
+                message,
+                FixKind::Mechanical,
+            )),
+        }
     }
 
     fn float_op(&mut self, sym: &str, operand_ty: &IrTy, span: Span) {
@@ -183,11 +222,18 @@ impl<'a> FloatCheck<'a> {
         {
             self.float_to_int(&value_ty, target, value.span());
         }
+        let value_can_widen = matches!(
+            bin_op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitOr | BinOp::BitXor
+        );
+        if value_can_widen && let Some(fault) = self.env().narrowing(value, target) {
+            self.narrowing(fault, value.span());
+        }
     }
 
     /// Walks a block. The tail expression flows into `tail_ty`.
     fn block(&mut self, stmts: &[Stmt], tail_ty: Option<&IrTy>) {
-        self.scopes.push(BTreeMap::new());
+        self.push_scope(BTreeMap::new(), BTreeMap::new());
         let tail_idx = stmts.len().checked_sub(1);
         for (i, st) in stmts.iter().enumerate() {
             match st {
@@ -195,7 +241,7 @@ impl<'a> FloatCheck<'a> {
                 _ => self.stmt(st),
             }
         }
-        self.scopes.pop();
+        self.pop_scope();
     }
 
     fn stmt(&mut self, st: &Stmt) {
@@ -205,9 +251,22 @@ impl<'a> FloatCheck<'a> {
             } => {
                 let declared = ty.as_ref().map(IrTy::from_surface);
                 self.expr(value, declared.as_ref());
-                let binding_ty = declared.unwrap_or_else(|| self.ty(value));
+                let (binding_ty, binding) = match declared {
+                    Some(declared) => (declared, None),
+                    None => {
+                        let inferred = self.ty(value);
+                        let binding = self.env().let_binding(value, &inferred);
+                        (inferred, binding)
+                    }
+                };
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.insert(name.clone(), binding_ty);
+                }
+                if let Some(bindings) = self.bindings.last_mut() {
+                    match binding {
+                        Some(binding) => bindings.insert(name.clone(), binding),
+                        None => bindings.remove(name),
+                    };
                 }
             }
             Stmt::Assign {
@@ -254,9 +313,13 @@ impl<'a> FloatCheck<'a> {
                     };
                 self.expr(start, Some(&loop_ty));
                 self.expr(end, Some(&loop_ty));
-                self.scopes.push(BTreeMap::from([(var.clone(), loop_ty)]));
+                let binding = self.env().for_binding(start, end);
+                self.push_scope(
+                    BTreeMap::from([(var.clone(), loop_ty)]),
+                    BTreeMap::from([(var.clone(), binding)]),
+                );
                 self.block(body, None);
-                self.scopes.pop();
+                self.pop_scope();
             }
             Stmt::Return { value, .. } => {
                 if let Some(e) = value {
@@ -295,6 +358,11 @@ impl<'a> FloatCheck<'a> {
                     && self.ty_ctx.has_int_repr(ret_err)
                 {
                     self.float_to_int(&err_ty, ret_err, *span);
+                }
+                if let IrTy::Result(_, ret_err) = ret_ty
+                    && let Some(fault) = self.env().try_narrowing(inner, ret_err)
+                {
+                    self.narrowing(fault, *span);
                 }
             }
             Expr::Index { target, index, .. } => {
@@ -378,6 +446,11 @@ impl<'a> FloatCheck<'a> {
                 self.float_to_int(&value_ty, target, e.span());
             }
         }
+        if let Some(target) = expected
+            && let Some(fault) = self.env().narrowing(e, target)
+        {
+            self.narrowing(fault, e.span());
+        }
     }
 
     /// The type that each `if` or `match` branch value flows into, as the C11 backend selects it.
@@ -391,15 +464,20 @@ impl<'a> FloatCheck<'a> {
 
     fn arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], result_ty: Option<&IrTy>) {
         let scrutinee_ty = self.ty(scrutinee);
+        let arm_fact = self.env().arm_binding(scrutinee);
         for arm in arms {
             let mut scope = BTreeMap::new();
+            let mut facts = BTreeMap::new();
             if let Some(binding) = &arm.binding {
                 let binding_ty = arm_binding_ty(&scrutinee_ty, &arm.pat, self.ty_ctx);
                 scope.insert(binding.clone(), binding_ty);
+                if let Some(fact) = &arm_fact {
+                    facts.insert(binding.clone(), fact.clone());
+                }
             }
-            self.scopes.push(scope);
+            self.push_scope(scope, facts);
             self.expr(&arm.expr, result_ty);
-            self.scopes.pop();
+            self.pop_scope();
         }
     }
 
