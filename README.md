@@ -27,6 +27,8 @@
 
 <p align="center">
   <a href="https://shulni.dev/"><strong>Website</strong></a> &nbsp;·&nbsp;
+  <a href="https://shulni.dev/learn/studio/"><strong>Live Studio</strong></a> &nbsp;·&nbsp;
+  <a href="https://shulni.dev/showcase/">Morph Showcase</a> &nbsp;·&nbsp;
   <a href="#why-shulni">Why Shulni</a> &nbsp;·&nbsp;
   <a href="#pipeline">Pipeline</a> &nbsp;·&nbsp;
   <a href="#language-preview">Language</a> &nbsp;·&nbsp;
@@ -42,7 +44,7 @@
 <p align="center"><sub>Live <code>srx-sn</code> session on <code>probes/rp2350/main.sn</code> — static check, RP2350 SRAM budget, and strict ISO C11 output.</sub></p>
 
 > [!NOTE]
-> **Runtime note (`VERSION 0.0.1`):** Documentation and core routes on [shulni.dev](https://shulni.dev/) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. Six interactive labs under `/learn/` load SRI-pinned WebGL2 WASM. The mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni) ships `0 B` JS and `0 B` WASM on every route.
+> **Runtime note (`VERSION 0.0.1`):** Documentation and core routes on [shulni.dev](https://shulni.dev/) ship `0 B` JS and `0 B` WASM under `script-src 'none'`. The sandboxed in-browser [Compiler Studio](https://shulni.dev/learn/studio/) (`sn-island`) runs locally under `connect-src 'self'` with `SHA-256` SRI, and six interactive labs under `/learn/` load SRI-pinned WebGL2 WASM. The mirror at [sharbhdev.github.io/shulni](https://sharbhdev.github.io/shulni) ships `0 B` JS and `0 B` WASM on every route.
 
 ---
 
@@ -50,10 +52,10 @@
 
 Zero hidden state makes `.sn` code statically bounded for small hardware and predictable for small local models:
 
-1. **Arenas and Explicit Effects:** Lexical arenas and `Handle<T>` slots replace lifetimes and garbage collectors. Public functions declare all side effects.
-2. **ISO C11 and WASI 0.3 Backends:** The compiler emits strict ISO C11 with tracked `abi/*.h` headers and WASI 0.3 modules with differential parity.
-3. **Contracts and Secret Opacity:** Opt-in `requires` and `ensures` clauses check pure functions. `SN-INV-01` isolates `Secret<T>` values inside non-LTO PQC archives.
-4. **Agent-Ready Patches and LSP:** Local `7B`-`14B` models patch functions via `@fn:k` leases and JSONL diagnostics. The `sn-lsp` server adds editor support.
+1. **Arenas, Explicit Effects, and `@no_trap` Proofs:** Lexical arenas, `Handle<T>` slots, and `4/4` `@no_trap` and `requires-else` stdlib seam guards (`sn-base`, `sn-sys`, `sharbh-core`, `prangri-core`). Test rules directly in the browser [Compiler Studio](https://shulni.dev/learn/studio/).
+2. **ISO C11, WASI 0.3, and Blood `-O3` Parity:** The compiler emits strict ISO C11 (native `uint32` loop/switch lowering, tracked `abi/*.h`, `G2 Run 4` Blood `-O3` receipts) and `WASI 0.3` with C11 differential soundness checks.
+3. **SMT Formal Verification and `SARIF 2.1.0`:** Built-in pure-Rust verifier (`cargo xtask verify stdlib --summary`) runs with zero external tools. Optional `Verify Lane V2` invokes out-of-process `cvc5` with an incremental `.v2` cache and zero-dependency `SARIF 2.1.0` output.
+4. **Air-Gapped Depots, `PQC_ENVELOPE_V2`, and Local AI Patches:** Offline `--depot sn.depot.yaml` resolution, `SN-BUNDLE-V1` verified bundles, `DTN` preemption pools, `BLE GATT` contracts, `SN-INV-01` `PQC_ENVELOPE_V2` secret opacity, and `@fn:k` edit-CAS leases with `sn-lsp`.
 
 ---
 
@@ -100,9 +102,14 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Check and emit strict ISO C11 for a probe
+# Check and emit strict ISO C11 for a probe (Built Today · Zero External Tools)
 cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn
 cargo run -p srx-sn -- emit-c11 --out-dir target/sn/blood --abi-dir target/sn/blood/abi crates/srx-sn/probes/blood/main.sn
+
+# Run formal verification on all 4 stdlib/ packages (Built Today · Zero External Tools)
+cargo xtask verify stdlib --summary
+# Optional interop (requires cvc5 on PATH):
+# cargo xtask verify stdlib --lane=v2 --cvc5 cvc5 --sarif
 
 # Verify docs, plan DAG, .agents projections, gates, and static site
 cargo xtask docs check
@@ -127,7 +134,7 @@ cargo xtask site check
 | [`sn-reg`](./crates/sn-reg) | Pure Rust `std` | `Apache-2.0` | Zero-dependency pure-Rust SHA-256 content-addressed package registry for Shulni (.sn). |
 <!-- srx:sync:end:workspace_crates -->
 
-Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `crates/sn-site`, `crates/sn-verify`, `crates/sn-arcade`, and `crates/sn-arcade-sys`.
+Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `crates/sn-site`, `crates/sn-verify`, `crates/sn-arcade`, `crates/sn-arcade-sys`, `crates/sn-island`, and `crates/sn-island-sys`.
 
 ---
 

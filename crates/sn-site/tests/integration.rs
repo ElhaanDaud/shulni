@@ -789,3 +789,50 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
     let _ = fs::remove_dir_all(&big_out);
     Ok(())
 }
+
+#[test]
+fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result<(), String> {
+    let repo = repo_root();
+
+    // 1. Default gh-pages build stays 0 B JS/WASM, dynamic crate count, no "next-gen", cushioned CTA.
+    let gh_out = temp_out("feature-surfacing-gh");
+    let gh_m = build_site(&BuildOptions {
+        target: SiteTarget::GhPages,
+        repo: repo.clone(),
+        out: gh_out.clone(),
+        origin: "https://sharbhdev.github.io".to_owned(),
+        base_path: "/shulni/".to_owned(),
+        arcade_dir: None,
+        island_dir: None,
+    })
+    .map_err(|e| e.to_string())?;
+    assert_eq!(gh_m.js_file_count, 0);
+    assert_eq!(gh_m.wasm_file_count, 0);
+    let gh_home = fs::read_to_string(gh_out.join("index.html")).map_err(|e| e.to_string())?;
+    assert!(gh_home.contains("6 core workspace crates"));
+    assert!(gh_home.contains("6 workspace crates enforce"));
+    assert!(!gh_home.contains("Five workspace crates"));
+    assert!(!gh_home.contains("five core workspace crates"));
+    assert!(!gh_home.contains("next-gen"));
+    assert!(gh_home.contains("/waves/invariants/"));
+    assert!(gh_home.contains("Inspect Compile-Time Proofs"));
+    assert!(!gh_home.contains("Launch Live Compiler Studio"));
+    assert!(gh_home.contains("SARIF 2.1.0"));
+    assert!(gh_home.contains("SN-BUNDLE-V1"));
+    assert!(gh_home.contains("cargo xtask verify stdlib --summary"));
+    let _ = fs::remove_dir_all(&gh_out);
+
+    // 2. README surfaces live studio, morph showcase, SARIF/cvc5, SN-BUNDLE-V1, and verify CLI.
+    let readme = fs::read_to_string(repo.join("README.md")).map_err(|e| e.to_string())?;
+    for needle in [
+        "https://shulni.dev/learn/studio/",
+        "https://shulni.dev/showcase/",
+        "SARIF 2.1.0",
+        "SN-BUNDLE-V1",
+        "sn-island",
+        "cargo xtask verify stdlib --summary",
+    ] {
+        assert!(readme.contains(needle), "README.md missing '{needle}'");
+    }
+    Ok(())
+}

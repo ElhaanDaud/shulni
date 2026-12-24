@@ -470,7 +470,16 @@ pub fn emit_site(
 
     // Home page
     let arcade_enabled = arcade.is_some();
-    let home = render_home(data, bundle, drills.len(), arcade_enabled, target, resolver);
+    let island_enabled = island.is_some() && target == SiteTarget::Website;
+    let home = render_home(
+        data,
+        bundle,
+        drills.len(),
+        arcade_enabled,
+        island_enabled,
+        target,
+        resolver,
+    );
     insert(
         "/",
         &data.messaging.title,
@@ -549,7 +558,7 @@ pub fn emit_site(
         "/learn/",
         "Interactive Labs and Zero-JS Drills",
         "Live Rust-WASM Shulni compiler studio, WebGL2 games, and pure-CSS drills for Shulni.",
-        &render_learn_hub(drills, arcade_enabled, resolver),
+        &render_learn_hub(drills, arcade_enabled, island_enabled, resolver),
     );
     let mut pending_arcade_pages: Vec<(String, String)> = Vec::new();
     {
@@ -872,7 +881,12 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
     )
 }
 
-fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> String {
+fn render_shulni_nx_sections(
+    crate_count: usize,
+    drill_count: usize,
+    island_enabled: bool,
+    resolver: &UrlResolver,
+) -> String {
     use crate::nx::{
         NxAccordionItem, NxBadge, NxCompare, NxCompareRow, NxGauge, NxIslandCta, NxStep, NxStepper,
         NxTone, render_accordion, render_compare, render_gauges, render_island_cta, render_stepper,
@@ -996,9 +1010,9 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
             },
         ],
         evidence_summary: Some("Methodology: Measured facts vs. Target budgets"),
-        evidence_body: Some(
-            "Zero unsafe blocks in the five core workspace crates and ABI header parity are verified during every site build. RP2350 SRAM (<=256 KiB), SBC RSS (<=32 MiB), and 10k LOC static check latency (p99 <=100 ms) are target engineering budgets tracked in /gates/.",
-        ),
+        evidence_body: Some(&format!(
+            "Zero unsafe blocks in the {crate_count} core workspace crates and ABI header parity are verified during every site build. RP2350 SRAM (<=256 KiB), SBC RSS (<=32 MiB), and 10k LOC static check latency (p99 <=100 ms) are target engineering budgets tracked in /gates/."
+        )),
     });
 
     let gauges = render_gauges(&[
@@ -1055,36 +1069,76 @@ fn render_shulni_nx_sections(drill_count: usize, resolver: &UrlResolver) -> Stri
     );
 
     let lab_label = format!("Open {drill_count} Interactive Labs");
-    let island_body = format!(
-        "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the airlocked /learn/studio/ compiler studio or play {drill_count} interactive labs under /learn/."
-    );
+    let (
+        island_eyebrow,
+        island_title,
+        island_body,
+        island_primary_href,
+        island_primary_label,
+        island_badges,
+    ) = if island_enabled {
+        (
+            "Sandboxed In-Browser Compiler Studio",
+            "Compile Real .sn Source Inside a Scoped WASM Studio",
+            format!(
+                "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the sandboxed /learn/studio/ WebAssembly studio (connect-src 'self', SHA-256 SRI, 0 Hz idle) or play {drill_count} interactive labs under /learn/."
+            ),
+            resolver.href("/learn/studio/"),
+            "Launch Live Compiler Studio",
+            [
+                NxBadge {
+                    label: "SHA-256 SRI",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "0 Hz Idle",
+                    tone: NxTone::Info,
+                },
+                NxBadge {
+                    label: "<= 200 KiB WASM",
+                    tone: NxTone::Accent,
+                },
+            ],
+        )
+    } else {
+        (
+            "Zero-JS Compile-Time Proofs",
+            "Inspect Verified .sn Proofs With Zero JavaScript",
+            format!(
+                "This build ships 0 B JS and 0 B WASM on every route. Inspect compile-time rejection proofs under /waves/invariants/ or run {drill_count} zero-JS self-checks under /learn/."
+            ),
+            resolver.href("/waves/invariants/"),
+            "Inspect Compile-Time Proofs",
+            [
+                NxBadge {
+                    label: "0 B JS",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "0 B WASM",
+                    tone: NxTone::Info,
+                },
+                NxBadge {
+                    label: "script-src 'none'",
+                    tone: NxTone::Accent,
+                },
+            ],
+        )
+    };
     let island = render_island_cta(&NxIslandCta {
-        eyebrow: "Airlocked Compiler Studio & Labs",
-        title: "Compile Real .sn Source Inside a Scoped WASM Studio",
+        eyebrow: island_eyebrow,
+        title: island_title,
         body: &island_body,
-        primary_href: &resolver.href("/learn/studio/"),
-        primary_label: "Launch Live Compiler Studio",
+        primary_href: &island_primary_href,
+        primary_label: island_primary_label,
         secondary_href: Some(&resolver.href("/learn/")),
         secondary_label: Some(&lab_label),
-        badges: &[
-            NxBadge {
-                label: "SHA-256 SRI",
-                tone: NxTone::Ok,
-            },
-            NxBadge {
-                label: "0 Hz Idle",
-                tone: NxTone::Info,
-            },
-            NxBadge {
-                label: "<= 200 KiB WASM",
-                tone: NxTone::Accent,
-            },
-        ],
+        badges: &island_badges,
     });
 
     format!(
         "<section class=\"reveal-card nx-section\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">STANDARDIZED COMPILATION FLOW</div><h2>Trace One .sn Module From Effects to C11 and WASI</h2><p class=\"muted\">Shared Trinity next-gen stepper across sharbh.dev, prangri.dev, and shulni.dev — zero JavaScript.</p></div></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">STANDARDIZED COMPILATION FLOW</div><h2>Trace One .sn Module From Effects to C11 and WASI</h2><p class=\"muted\">Shared zero-JavaScript interactive stepper across sharbh.dev, prangri.dev, and shulni.dev.</p></div></div>\n\
 {stepper}\n</section>\n\
 <section class=\"reveal-card nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">HEAD-TO-HEAD COMPARISON</div><h2>Unsafe C / GC Runtime vs. Shulni</h2><p class=\"muted\">Toggle Split, Unsafe C / GC, or Shulni Target to compare SRAM, isolation, and patch stability.</p></div></div>\n\
@@ -1100,6 +1154,7 @@ fn render_home(
     bundle: &WaveBundle,
     drill_count: usize,
     arcade_enabled: bool,
+    island_enabled: bool,
     target: SiteTarget,
     resolver: &UrlResolver,
 ) -> String {
@@ -1148,6 +1203,18 @@ fn render_home(
         String::new()
     };
 
+    let (third_cta_href, third_cta_label) = if island_enabled {
+        (
+            resolver.href("/learn/studio/"),
+            "Open Live Compiler Studio".to_owned(),
+        )
+    } else {
+        (
+            resolver.href("/learn/"),
+            format!("Play {drill_count} Interactive Labs"),
+        )
+    };
+
     format!(
         "<section class=\"hero-center\">\n\
 <img class=\"hero-mark\" src=\"{}\" alt=\"Shulni geometric mark\" width=\"76\" height=\"76\">\n\
@@ -1157,7 +1224,7 @@ fn render_home(
 <div class=\"btn-row\">\
 <a class=\"btn btn-primary\" href=\"#quick-start\">{} Quick Start {}</a>\
 <a class=\"btn\" href=\"{}\">{} Inspect Compiled Examples</a>\
-<a class=\"btn\" href=\"{}\">Play {drill_count} Interactive Labs</a>\
+<a class=\"btn\" href=\"{third_cta_href}\">{third_cta_label}</a>\
 </div>\n\
 <div class=\"forge-beam\"><div class=\"stage-card\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
@@ -1250,7 +1317,7 @@ fn render_home(
 </div></div>\
 <div class=\"card\"><div class=\"eyebrow\">OPEN VERIFICATION STATUS</div>\
 <h3>Honest Pre-GA Progress</h3>\
-<p class=\"muted\">Five workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/SharbhDev/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
+<p class=\"muted\">{} workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/SharbhDev/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
 <p class=\"muted\">{runtime_note}</p>\
 </div></div>\n\
 </section>\n\
@@ -1267,11 +1334,21 @@ fn render_home(
 </section>\n\
 {pitch_section}\
 {nx_sections}\
+<section>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">VERIFIED COMPILER CAPABILITIES</div><h2>Built Today Across Verification, Depots, and C11 Parity</h2></div></div>\
+<div class=\"grid grid-2\">\
+<div class=\"card\"><div class=\"eyebrow\">01 &middot; STDLIB SEAM PROOFS</div><h3><code>@no_trap</code> Seam Proofs (4/4 Stdlib)</h3><p class=\"muted\">Compile-time no-panic checks and <code>requires-else</code> guards across <code>sn-base</code>, <code>sn-sys</code>, <code>sharbh-core</code>, and <code>prangri-core</code>.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">02 &middot; FORMAL CHECKS &amp; CI</div><h3>SMT Verification and <code>SARIF 2.1.0</code></h3><p class=\"muted\">Built-in pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>) plus optional out-of-process <code>cvc5</code> with <code>.v2</code> cache and zero-dependency <code>SARIF 2.1.0</code> output.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; SECRETS</div><h3>Air-Gapped Depots and <code>PQC_ENVELOPE_V2</code></h3><p class=\"muted\">Offline <code>--depot</code> resolution, <code>SN-BUNDLE-V1</code> verified archives, <code>DTN</code> preemption pools, <code>BLE GATT</code> contracts, and opaque <code>SN-INV-01</code> secrets.</p></div>\
+<div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING</div><h3>Blood <code>-O3</code> C11 Parity and Live Studio</h3><p class=\"muted\">Native <code>uint32</code> loop and switch lowering, C11 differential soundness checks, and <code>G2 Run 4</code> benchmark receipts.</p></div>\
+</div>\n\
+</section>\n\
 <section id=\"quick-start\" class=\"repro-section\"><div class=\"card\"><h2>Quick Start</h2>\
-<p class=\"muted\">Build the compiler workspace and verify this static site with Rust stable (no Node or npm).</p>\
+<p class=\"muted\">Build the compiler workspace, check all four stdlib packages, and verify this static site with Rust stable (no Node or npm).</p>\
 <div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
 <pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/SharbhDev/shulni.git &amp;&amp; cd shulni</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo test --workspace &amp;&amp; cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo .</span></span></code></pre></div>\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check crates/srx-sn/probes/blood/main.sn &amp;&amp; cargo xtask verify stdlib --summary</span></span>\n\
+<span class=\"cli-line\"><span class=\"cli-cmd\">cargo test --workspace &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
 </div></section>\n",
         html_escape(&resolver.asset("brand/mark.svg")),
         html_escape(&m.hero_eyebrow),
@@ -1283,7 +1360,6 @@ fn render_home(
         icon("arrow-right"),
         resolver.href("/waves/"),
         icon("code"),
-        resolver.href("/learn/"),
         data.crates.len(),
         html_escape(&m.backends),
         resolver.href("/reference/"),
@@ -1294,6 +1370,7 @@ fn render_home(
         render_compiler_pipeline_svg(),
         resolver.href("/gates/"),
         icon("arrow-right"),
+        data.crates.len(),
         resolver.href("/gates/"),
         icon("sparkles"),
         resolver.href("/learn/"),
@@ -1304,7 +1381,8 @@ fn render_home(
         html_escape(&m.trinity_prangri),
         icon("arrow-right"),
         html_escape(&m.trinity_shulni),
-        nx_sections = render_shulni_nx_sections(drill_count, resolver),
+        nx_sections =
+            render_shulni_nx_sections(data.crates.len(), drill_count, island_enabled, resolver),
     )
 }
 
@@ -2309,7 +2387,12 @@ fn swap_og_image(html: &mut String, resolver: &UrlResolver, rel: &str) {
     *html = html.replace(&old, &new);
 }
 
-fn render_learn_hub(drills: &[Drill], arcade_enabled: bool, resolver: &UrlResolver) -> String {
+fn render_learn_hub(
+    drills: &[Drill],
+    arcade_enabled: bool,
+    island_enabled: bool,
+    resolver: &UrlResolver,
+) -> String {
     let total_rounds: usize = drills.iter().map(|d| d.rounds.len()).sum();
     let count = drills.len();
     let lead = if arcade_enabled {
@@ -2321,16 +2404,26 @@ fn render_learn_hub(drills: &[Drill], arcade_enabled: bool, resolver: &UrlResolv
             "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. This build ships pure-HTML/CSS self-checks with 0 B JS and 0 B WASM."
         )
     };
+    let studio_card = if island_enabled {
+        format!(
+            "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">SANDBOXED WASM &middot; SN-ISLAND</div><h3>Live Shulni Compiler Studio</h3><p class=\"muted\">Edit <code>.sn</code> source and emit strict ISO C11, ABI headers, edit-CAS YAML, or JSONL diagnostics inside a 0 Hz event-driven WASM studio.</p></div><span class=\"card-foot\">Launch Live Compiler Studio</span></a>\n",
+            resolver.href("/learn/studio/"),
+        )
+    } else {
+        format!(
+            "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">0 B JS &middot; COMPILE-TIME PROOFS</div><h3>Negative-Invariant Rejection Proofs</h3><p class=\"muted\">Inspect verified compiler rejections for <code>EFF_LEAK</code>, <code>SN_IR_02</code>, <code>SN_INV_01</code>, and <code>SN_NO_TRAP_VIOLATION</code> with zero JavaScript.</p></div><span class=\"card-foot\">Inspect Compile-Time Proofs</span></a>\n",
+            resolver.href("/waves/invariants/"),
+        )
+    };
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
 <div class=\"eyebrow\">{} {count} SHULNI INTERACTIVE LABS &middot; {total_rounds} ROUNDS</div>\n\
 <h1>Learn Shulni by Compiler Rule</h1>\n\
 <p class=\"lead\">{lead}</p>\n\
 <div class=\"grid grid-2\">\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">WAVE 2B &middot; SN-ISLAND WASM</div><h3>Live Shulni Compiler Studio</h3><p class=\"muted\">Edit <code>.sn</code> source and emit strict ISO C11, ABI headers, edit-CAS YAML, or JSONL diagnostics inside a 0 Hz event-driven WASM island.</p></div><span class=\"card-foot\">Launch Live Compiler Studio</span></a>\n",
+{studio_card}",
         resolver.href("/"),
         icon("compass"),
-        resolver.href("/learn/studio/"),
     );
     for d in drills {
         let foot = match d.slug.as_str() {

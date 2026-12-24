@@ -149,6 +149,10 @@ jobs:
           if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
+            if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "::error::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID on push to main; refusing to silently skip shulni.dev deploy."
+              exit 1
+            fi
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Missing SharbhDev org secrets CLOUDFLARE_API_TOKEN and/or CLOUDFLARE_ACCOUNT_ID; skipping live Cloudflare Pages deploy to shulni.dev."
             {
