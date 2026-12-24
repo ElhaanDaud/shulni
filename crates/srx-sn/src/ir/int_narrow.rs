@@ -1,0 +1,238 @@
+//! Integer narrowing checks: `IR_INT_NARROW` and `IR_INT_RANGE`.
+//!
+//! `specs/sn.md` permits zero implicit coercions except integer-to-float.
+//! The C11 backend lowers an integer value that flows into a narrower or
+//! differently signed integer type through a raw C cast, which silently
+//! reduces the value modulo `2^N`. The wasm backend wraps non-literal values
+//! the same way, but it stores an out-of-range literal unchanged, so the two
+//! backends disagree. `FloatCheck` calls this module at each value sink:
+//!
+//! * `IR_INT_RANGE` (error): a value that comes from integer literals and is
+//!   out of the range of the target type (for example `300` into `U8`). The
+//!   value is wrong in every backend, so no backend sees this form.
+//! * `IR_INT_NARROW` (warning): a value whose range comes from an integer
+//!   type that the target type cannot hold (for example `U64` into `U8`, or
+//!   `I64` into `U64`). Both backends wrap such a value modulo `2^N`. This
+//!   is a warning because tracked Stage 2 sources still use this form.
+//!
+//! The pass tracks a value range, not only a type. A mask with a
+//! non-negative operand (`x & 255`), a remainder or a quotient by a positive
+//! literal, and a right shift by a literal reduce the range, so these forms
+//! are the explicit way to narrow a value. Arithmetic wraps in the type of
+//! its operands, and a literal operand takes the type of the other operand.
+//!
+//! The pass reports only values with an exact declared type: a parameter, an
+//! annotated `let`, a `const`, a function or `extern fn` result, and fields,
+//! elements, and `?` payloads of these values. A value that the IR type
+//! inference only guesses (an unannotated `let` of a literal, a unit enum
+//! variant, a method call) is not checked.
+
+use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
+use super::{IrTy, IrTypeCtx, is_ir_int};
+use crate::frontend::{BinOp, Expr, UnOp};
+use std::collections::BTreeMap;
+
+/// What the pass knows about a local binding beyond its scope type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Binding {
+    /// The scope type is a guess of the IR type inference.
+    Inexact,
+    /// The value range of a `for` variable.
+    Range(IntVal),
+}
+
+/// The scopes of one function body, as `FloatCheck` walks them.
+/// `bindings[i]` holds extra facts for the names in `scopes[i]`.
+pub(super) struct Env<'a> {
+    pub(super) scopes: &'a [BTreeMap<String, IrTy>],
+    pub(super) bindings: &'a [BTreeMap<String, Binding>],
+    pub(super) ty_ctx: &'a IrTypeCtx,
+}
+
+impl Env<'_> {
+    fn local(&self, name: &str) -> Option<(&IrTy, Option<&Binding>)> {
+        self.scopes.iter().enumerate().rev().find_map(|(i, scope)| {
+            let ty = scope.get(name)?;
+            Some((ty, self.bindings.get(i).and_then(|b| b.get(name))))
+        })
+    }
+
+    /// The type of `e` when it comes from a declaration, not from a guess.
+    fn exact_ty(&self, e: &Expr) -> Option<IrTy> {
+        match e {
+            Expr::Ident(name, _) => match self.local(name) {
+                Some((ty, None)) => Some(ty.clone()),
+                Some((_, Some(Binding::Range(v)))) => v.ty.clone(),
+                Some((_, Some(Binding::Inexact))) => None,
+                None => self.ty_ctx.consts_ty.get(name).cloned(),
+            },
+            Expr::Field { target, name, .. } => match strip_refs(self.exact_ty(target)?) {
+                IrTy::Named(struct_name) => self
+                    .ty_ctx
+                    .struct_fields
+                    .get(&struct_name)?
+                    .get(name)
+                    .cloned(),
+                IrTy::Str | IrTy::Bytes if name == "len" => Some(IrTy::U32),
+                _ => None,
+            },
+            Expr::Index { target, .. } => match strip_refs(self.exact_ty(target)?) {
+                IrTy::Array(elem, _) => Some(*elem),
+                _ => None,
+            },
+            Expr::Call { callee, .. } => self
+                .ty_ctx
+                .fn_rets
+                .get(callee)
+                .or_else(|| self.ty_ctx.extern_rets.get(callee))
+                .cloned(),
+            Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
+            Expr::Try(inner, _) => match self.exact_ty(inner)? {
+                IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
+                _ => None,
+            },
+            Expr::Bin { .. } | Expr::Unary { .. } => self.int_val(e)?.ty,
+            _ => None,
+        }
+    }
+
+    fn int_val(&self, e: &Expr) -> Option<IntVal> {
+        match e {
+            Expr::Int(n, _) => Some(IntVal::range((*n).into(), (*n).into())),
+            Expr::Ident(name, _) => match self.local(name) {
+                Some((_, Some(Binding::Range(v)))) => Some(v.clone()),
+                _ => IntVal::of_ty(self.exact_ty(e)?),
+            },
+            Expr::Unary { op, expr, .. } => {
+                let inner = self.int_val(expr)?;
+                let typed = inner.ty.clone().and_then(IntVal::of_ty);
+                match (op, typed) {
+                    (UnOp::Neg, None) => Some(IntVal::range(-inner.hi, -inner.lo)),
+                    // The negation of a signed value has its type. The pass does not
+                    // check the negation of an unsigned value.
+                    (UnOp::Neg, Some(t)) if t.lo < 0 => Some(t),
+                    (UnOp::BitNot, Some(t)) => Some(t),
+                    (UnOp::Neg | UnOp::BitNot | UnOp::Not, _) => None,
+                }
+            }
+            Expr::Bin { op, lhs, rhs, .. } => match op {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr => bin_val(*op, self.int_val(lhs), self.int_val(rhs)),
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => None,
+            },
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Call { .. } | Expr::Try(..) => {
+                IntVal::of_ty(self.exact_ty(e)?)
+            }
+            // Each `if` and `match` branch value is checked at its own sink.
+            Expr::If { .. }
+            | Expr::Match { .. }
+            | Expr::Loop { .. }
+            | Expr::MethodCall { .. }
+            | Expr::Bool(..)
+            | Expr::Str(..)
+            | Expr::Borrow { .. }
+            | Expr::ArrayLit(..)
+            | Expr::ArrayRepeat { .. }
+            | Expr::StructLit { .. } => None,
+        }
+    }
+
+    /// The fact for an unannotated `let` whose scope type is `scope_ty`.
+    pub(super) fn let_binding(&self, value: &Expr, scope_ty: &IrTy) -> Option<Binding> {
+        let exact = if is_ir_int(scope_ty) {
+            self.int_val(value)
+                .is_some_and(|v| v.ty.as_ref() == Some(scope_ty))
+        } else {
+            self.exact_ty(value).is_some()
+        };
+        (!exact).then_some(Binding::Inexact)
+    }
+
+    /// The fact for the variable of `for _ in start..end`.
+    pub(super) fn for_binding(&self, start: &Expr, end: &Expr) -> Binding {
+        match (self.int_val(start), self.int_val(end)) {
+            (Some(s), Some(e)) if s.is_literal() && e.is_literal() => {
+                Binding::Range(IntVal::range(s.lo, s.lo.max(e.hi - 1)))
+            }
+            (Some(s), Some(e)) => typed_join(&s, &e).map_or(Binding::Inexact, Binding::Range),
+            _ => Binding::Inexact,
+        }
+    }
+
+    /// The fact for a `match` arm binding of `scrutinee`.
+    pub(super) fn arm_binding(&self, scrutinee: &Expr) -> Option<Binding> {
+        self.exact_ty(scrutinee)
+            .is_none()
+            .then_some(Binding::Inexact)
+    }
+
+    /// The narrowing fault when the value of `e` can be out of the range of
+    /// the integer type `target`.
+    pub(super) fn narrowing(&self, e: &Expr, target: &IrTy) -> Option<Narrowing> {
+        let (tlo, thi) = int_bounds(target)?;
+        let v = self.int_val(e)?;
+        if v.lo >= tlo && v.hi <= thi {
+            return None;
+        }
+        Some(match &v.ty {
+            Some(from) => Narrowing::Narrow(narrow_message(from, target)),
+            None if v.lo == v.hi => Narrowing::Range(format!(
+                "Integer value {} is out of the range of {target:?} ({tlo}..={thi}). Use a value in range or a wider target type.",
+                v.lo
+            )),
+            None => Narrowing::Range(format!(
+                "Integer value range {}..={} is out of the range of {target:?} ({tlo}..={thi}). Use a wider target type, or reduce the value with a mask such as '& {thi}'.",
+                v.lo, v.hi
+            )),
+        })
+    }
+
+    /// The narrowing fault when the `?` error payload of `inner` does not fit
+    /// in the error type `ret_err` of the function.
+    pub(super) fn try_narrowing(&self, inner: &Expr, ret_err: &IrTy) -> Option<Narrowing> {
+        let IrTy::Result(_, err_ty) = self.exact_ty(inner)? else {
+            return None;
+        };
+        let ((flo, fhi), (tlo, thi)) = (int_bounds(&err_ty)?, int_bounds(ret_err)?);
+        (flo < tlo || fhi > thi).then(|| Narrowing::Narrow(narrow_message(&err_ty, ret_err)))
+    }
+}
+
+pub(super) enum Narrowing {
+    /// `IR_INT_RANGE` (error): a literal-derived value is out of range.
+    Range(String),
+    /// `IR_INT_NARROW` (warning): a typed value can be out of range.
+    Narrow(String),
+}
+
+fn strip_refs(mut ty: IrTy) -> IrTy {
+    while let IrTy::Ref { inner, .. } = ty {
+        ty = *inner;
+    }
+    ty
+}
+
+fn narrow_message(from: &IrTy, to: &IrTy) -> String {
+    let hint = int_bounds(to)
+        .filter(|(lo, _)| *lo == 0)
+        .map(|(_, hi)| format!(", or reduce the value with a mask such as '& {hi}'"))
+        .unwrap_or_default();
+    format!(
+        "Implicit integer conversion from {from:?} to {to:?} can change the value. Use a target type that holds every {from:?} value{hint}."
+    )
+}

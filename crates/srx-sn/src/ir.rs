@@ -8,6 +8,8 @@ use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod float_check;
+mod int_narrow;
+mod int_range;
 
 /// Typed basic-block index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1495,7 +1497,9 @@ pub fn lower_and_check_with_config(
             fn_name: &c.name,
             ret_ty: &c.ty,
             scopes: Vec::new(),
+            bindings: Vec::new(),
             errs: &mut errs,
+            warns: &mut warnings,
         }
         .check_const(&c.value);
         let empty_secrets = BTreeSet::new();
@@ -2266,7 +2270,9 @@ pub fn lower_and_check_with_config(
                     .map(|(name, ty, _)| (name.clone(), ty.clone()))
                     .collect(),
             ],
+            bindings: vec![BTreeMap::new()],
             errs: &mut errs,
+            warns: &mut warnings,
         }
         .check_body(&f.body);
 
