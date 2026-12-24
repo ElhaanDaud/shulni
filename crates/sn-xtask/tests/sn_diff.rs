@@ -275,10 +275,18 @@ fn sn_diff_stdlib_math_result_and_unit_enum() -> Result<(), String> {
     let math_path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/sn-base/src/math.sn");
     let full_src = fs::read_to_string(&math_path).map_err(|e| e.to_string())?;
-    // Strip `pub fn wrap_*` whose unmangled single-file C11 names collide with `c11.rs` static helpers.
+    // Strip `pub fn wrap_*` (and their preceding `@no_trap`) whose unmangled single-file C11 names collide with `c11.rs` static helpers.
+    let lines: Vec<&str> = full_src.lines().collect();
     let mut src = String::new();
     let mut skip_fn = false;
-    for line in full_src.lines() {
+    for (idx, line) in lines.iter().enumerate() {
+        if line.trim() == "@no_trap"
+            && lines
+                .get(idx + 1)
+                .is_some_and(|next| next.starts_with("pub fn wrap_"))
+        {
+            continue;
+        }
         if line.starts_with("pub fn wrap_") {
             skip_fn = true;
             continue;
@@ -299,12 +307,12 @@ fn sn_diff_stdlib_math_result_and_unit_enum() -> Result<(), String> {
     let cand_bad = tmp.path.join("math_bad.sn");
     fs::write(&base, &src).map_err(|e| e.to_string())?;
     let eq_src = src.replace(
-        "if a > U64_MAX - b {\n        return Err(TrapKind::AddOverflow)\n    }",
-        "if b > U64_MAX - a {\n        return Err(TrapKind::AddOverflow)\n    }",
+        "requires a <= U64_MAX - b else Err(TrapKind::AddOverflow)",
+        "requires b <= U64_MAX - a else Err(TrapKind::AddOverflow)",
     );
     assert_ne!(
         eq_src, src,
-        "expected trap_add_u64 guard pattern in math.sn"
+        "expected trap_add_u64 requires-else pattern in math.sn"
     );
     fs::write(&cand_ok, &eq_src).map_err(|e| e.to_string())?;
     let (ok, json) = run_sn_diff(&base, &cand_ok, "trap_add_u64", &["--samples", "500"])?;
@@ -316,12 +324,12 @@ fn sn_diff_stdlib_math_result_and_unit_enum() -> Result<(), String> {
 
     // Buggy candidate missing overflow check.
     let bad_src = src.replace(
-        "if a > U64_MAX - b {\n        return Err(TrapKind::AddOverflow)\n    }",
-        "if a == 0 && b == 0 && a > 0 {\n        return Err(TrapKind::AddOverflow)\n    }",
+        " requires a <= U64_MAX - b else Err(TrapKind::AddOverflow)",
+        "",
     );
     assert_ne!(
         bad_src, src,
-        "expected trap_add_u64 guard pattern in math.sn"
+        "expected trap_add_u64 requires-else pattern in math.sn"
     );
     fs::write(&cand_bad, &bad_src).map_err(|e| e.to_string())?;
     let (ok, json) = run_sn_diff(&base, &cand_bad, "trap_add_u64", &["--samples", "500"])?;
