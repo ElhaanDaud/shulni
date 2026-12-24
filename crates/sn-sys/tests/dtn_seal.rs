@@ -311,3 +311,128 @@ fn dtn_anti_entropy_three_node_relay_preempts_control_and_respects_tombstones_an
     let have_c2 = node_c.have_summary::<8>();
     assert_eq!(carrier_b.next_missing_for_peer(&have_c2, now), None);
 }
+
+#[test]
+fn sn_dtn_telemetry_and_have_summary_wire_codec_roundtrip_and_fail_closed() {
+    use sn_sys::{
+        SN_DTN_HAVE_HEADER_BYTES, SN_DTN_HAVE_PREFIX_BYTES, SN_DTN_HAVE_WIRE_VERSION,
+        SN_DTN_TELEMETRY_WIRE_BYTES, SnDtnHaveSummary,
+    };
+
+    // Telemetry wire round-trip: disabled and active L2CAP CoC.
+    let mut tel_buf = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES];
+    let disabled = SnDtnSpoolTelemetry::disabled();
+    assert_eq!(
+        disabled.encode_into(&mut tel_buf),
+        Ok(SN_DTN_TELEMETRY_WIRE_BYTES)
+    );
+    assert_eq!(SnDtnSpoolTelemetry::decode_from(&tel_buf), Ok(disabled));
+
+    let active = SnDtnSpoolTelemetry {
+        transport_mode: DTN_TRANSPORT_L2CAP_COC,
+        queued_bundles: 7,
+        control_bundles: 2,
+        bulk_bundles: 4,
+        tombstones: 3,
+    };
+    assert_eq!(
+        active.encode_into(&mut tel_buf),
+        Ok(SN_DTN_TELEMETRY_WIRE_BYTES)
+    );
+    assert_eq!(SnDtnSpoolTelemetry::decode_from(&tel_buf), Ok(active));
+
+    // Telemetry fail-closed checks.
+    let mut short_buf = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES - 1];
+    assert_eq!(
+        active.encode_into(&mut short_buf),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        SnDtnSpoolTelemetry::decode_from(&tel_buf[..SN_DTN_TELEMETRY_WIRE_BYTES - 1]),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut trailing = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES + 1];
+    trailing[..SN_DTN_TELEMETRY_WIRE_BYTES].copy_from_slice(&tel_buf);
+    assert_eq!(
+        SnDtnSpoolTelemetry::decode_from(&trailing),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_mode = tel_buf;
+    bad_mode[0] = 9;
+    assert_eq!(
+        SnDtnSpoolTelemetry::decode_from(&bad_mode),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    let mut bad_disabled = [0u8; SN_DTN_TELEMETRY_WIRE_BYTES];
+    bad_disabled[0] = DTN_TRANSPORT_DISABLED;
+    bad_disabled[1..5].copy_from_slice(&1u32.to_le_bytes());
+    assert_eq!(
+        SnDtnSpoolTelemetry::decode_from(&bad_disabled),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_queued = tel_buf;
+    bad_queued[1..5].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(
+        SnDtnSpoolTelemetry::decode_from(&bad_queued),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Have summary wire round-trip: empty (3 bytes) and 3 prefixes (27 bytes).
+    let empty: SnDtnHaveSummary<4> = SnDtnHaveSummary::new();
+    let mut have_buf = [0u8; SN_DTN_HAVE_HEADER_BYTES + 4 * SN_DTN_HAVE_PREFIX_BYTES];
+    assert_eq!(empty.encoded_len(), SN_DTN_HAVE_HEADER_BYTES);
+    assert_eq!(empty.encode_into(&mut have_buf), Ok(3));
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&have_buf[..3]),
+        Ok(empty)
+    );
+
+    let mut summary: SnDtnHaveSummary<4> = SnDtnHaveSummary::new();
+    let p1 = [0x01u8; SN_DTN_HAVE_PREFIX_BYTES];
+    let p2 = [0x02u8; SN_DTN_HAVE_PREFIX_BYTES];
+    let p3 = [0x03u8; SN_DTN_HAVE_PREFIX_BYTES];
+    assert!(summary.push_prefix(p1));
+    assert!(summary.push_prefix(p2));
+    assert!(summary.push_prefix(p3));
+    assert_eq!(summary.encoded_len(), 27);
+    assert_eq!(summary.encode_into(&mut have_buf), Ok(27));
+    assert_eq!(have_buf[0], SN_DTN_HAVE_WIRE_VERSION);
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&have_buf[..27]),
+        Ok(summary)
+    );
+
+    // Have summary fail-closed checks.
+    assert_eq!(
+        summary.encode_into(&mut have_buf[..26]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    let mut bad_ver = have_buf;
+    bad_ver[0] = SN_DTN_HAVE_WIRE_VERSION + 1;
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&bad_ver[..27]),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&have_buf[..2]),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    let mut over_cap = have_buf;
+    over_cap[1..3].copy_from_slice(&5u16.to_le_bytes());
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&over_cap[..27]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&have_buf[..28]),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut dup = have_buf;
+    dup[SN_DTN_HAVE_HEADER_BYTES + SN_DTN_HAVE_PREFIX_BYTES
+        ..SN_DTN_HAVE_HEADER_BYTES + 2 * SN_DTN_HAVE_PREFIX_BYTES]
+        .copy_from_slice(&p1);
+    assert_eq!(
+        SnDtnHaveSummary::<4>::decode_from(&dup[..27]),
+        Err(CryptoError::VerificationFailed)
+    );
+}

@@ -20,6 +20,12 @@ pub const DTN_XWING_ENVELOPE_VERSION: u8 = 1;
 pub const DTN_XWING_HEADER_BYTES: usize = 1 + 16 + CHACHA20_NONCE_BYTES + XWING_CT_BYTES;
 /// Total envelope overhead: `DTN_XWING_HEADER_BYTES + POLY1305_TAG_BYTES`.
 pub const DTN_XWING_OVERHEAD_BYTES: usize = DTN_XWING_HEADER_BYTES + POLY1305_TAG_BYTES;
+/// Fixed wire size for [`SnDtnSpoolTelemetry`] (`mode: u8` + four `u32` LE counters).
+pub const SN_DTN_TELEMETRY_WIRE_BYTES: usize = 1 + 4 * 4;
+/// Wire format version for [`SnDtnHaveSummary`] frames.
+pub const SN_DTN_HAVE_WIRE_VERSION: u8 = 1;
+/// Wire header size for [`SnDtnHaveSummary`] (`version: u8` + `count: u16` LE).
+pub const SN_DTN_HAVE_HEADER_BYTES: usize = 3;
 /// Disabled proximity transport mode (`AirgapLocal` or radio off).
 pub const DTN_TRANSPORT_DISABLED: u8 = 0;
 /// BLE GATT fallback transport mode (`<= 256 KiB`).
@@ -98,6 +104,36 @@ impl SnDtnSpoolTelemetry {
             return Err(CryptoError::VerificationFailed);
         }
         Ok(())
+    }
+
+    /// Encodes a validated telemetry snapshot into 17 little-endian bytes.
+    pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        self.validate()?;
+        if out.len() < SN_DTN_TELEMETRY_WIRE_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[0] = self.transport_mode;
+        out[1..5].copy_from_slice(&self.queued_bundles.to_le_bytes());
+        out[5..9].copy_from_slice(&self.control_bundles.to_le_bytes());
+        out[9..13].copy_from_slice(&self.bulk_bundles.to_le_bytes());
+        out[13..17].copy_from_slice(&self.tombstones.to_le_bytes());
+        Ok(SN_DTN_TELEMETRY_WIRE_BYTES)
+    }
+
+    /// Decodes and validates a 17-byte little-endian telemetry snapshot.
+    pub fn decode_from(raw: &[u8]) -> Result<Self, CryptoError> {
+        if raw.len() != SN_DTN_TELEMETRY_WIRE_BYTES {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let val = Self {
+            transport_mode: raw[0],
+            queued_bundles: u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]),
+            control_bundles: u32::from_le_bytes([raw[5], raw[6], raw[7], raw[8]]),
+            bulk_bundles: u32::from_le_bytes([raw[9], raw[10], raw[11], raw[12]]),
+            tombstones: u32::from_le_bytes([raw[13], raw[14], raw[15], raw[16]]),
+        };
+        val.validate()?;
+        Ok(val)
     }
 }
 
@@ -580,5 +616,57 @@ impl<const MAX: usize> SnDtnHaveSummary<MAX> {
         self.prefixes[self.len] = prefix;
         self.len += 1;
         true
+    }
+
+    /// Returns the exact encoded wire length of this summary in bytes.
+    #[must_use]
+    pub const fn encoded_len(&self) -> usize {
+        SN_DTN_HAVE_HEADER_BYTES + self.len * SN_DTN_HAVE_PREFIX_BYTES
+    }
+
+    /// Encodes this summary into `out` with zero heap allocation.
+    pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if self.len > u16::MAX as usize {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let needed = self.encoded_len();
+        if out.len() < needed {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[0] = SN_DTN_HAVE_WIRE_VERSION;
+        out[1..3].copy_from_slice(&(self.len as u16).to_le_bytes());
+        for (idx, prefix) in self.as_slice().iter().enumerate() {
+            let start = SN_DTN_HAVE_HEADER_BYTES + idx * SN_DTN_HAVE_PREFIX_BYTES;
+            out[start..start + SN_DTN_HAVE_PREFIX_BYTES].copy_from_slice(prefix);
+        }
+        Ok(needed)
+    }
+
+    /// Decodes a summary from `raw`, rejecting bad versions, overflows, trailing bytes, or duplicates.
+    pub fn decode_from(raw: &[u8]) -> Result<Self, CryptoError> {
+        if raw.len() < SN_DTN_HAVE_HEADER_BYTES || raw[0] != SN_DTN_HAVE_WIRE_VERSION {
+            return Err(CryptoError::InvalidDomainTag);
+        }
+        let count = u16::from_le_bytes([raw[1], raw[2]]) as usize;
+        if count > MAX {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let expected_len = SN_DTN_HAVE_HEADER_BYTES + count * SN_DTN_HAVE_PREFIX_BYTES;
+        if raw.len() != expected_len {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let mut summary = Self::new();
+        for idx in 0..count {
+            let start = SN_DTN_HAVE_HEADER_BYTES + idx * SN_DTN_HAVE_PREFIX_BYTES;
+            let mut prefix = [0u8; SN_DTN_HAVE_PREFIX_BYTES];
+            prefix.copy_from_slice(&raw[start..start + SN_DTN_HAVE_PREFIX_BYTES]);
+            if summary.as_slice().contains(&prefix) {
+                return Err(CryptoError::VerificationFailed);
+            }
+            if !summary.push_prefix(prefix) {
+                return Err(CryptoError::BufferTooSmall);
+            }
+        }
+        Ok(summary)
     }
 }
