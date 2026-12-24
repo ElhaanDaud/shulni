@@ -33,15 +33,23 @@ pub struct VerifyArgs {
     pub json: bool,
     pub cache_dir: Option<PathBuf>,
     pub strict_no_trap: bool,
+    pub lane: Option<String>,
+    pub cvc5: Option<PathBuf>,
+    pub rlimit: Option<u64>,
+    pub timeout_ms: Option<u64>,
 }
 
 pub fn print_usage() {
     println!("Usage: cargo xtask verify <subcommand> [flags]");
-    println!("  check <file.sn>         Run Verify Lane V1 on a single .sn file");
-    println!("  pkg-check <sn.toml>     Run Verify Lane V1 on a sn.toml package");
-    println!("  stdlib                  Run Verify Lane V1 on all 4 stdlib/ packages");
+    println!("  check <file.sn>         Run Verify Lane V1/V2 on a single .sn file");
+    println!("  pkg-check <sn.toml>     Run Verify Lane V1/V2 on a sn.toml package");
+    println!("  stdlib                  Run Verify Lane V1/V2 on all 4 stdlib/ packages");
     println!("  emit-smt2 <file|sn.toml> --out-dir <dir> [--all]");
     println!("                          Export QF_BV SMT-LIB 2.6 queries (Verify Lane V2 Phase 1)");
+    println!("  --lane=v1|v2            Select verification lane (default: v1)");
+    println!("  --cvc5 <path>           Path to optional out-of-process cvc5 binary");
+    println!("  --rlimit <n>            Deterministic cvc5 resource limit (default: 100000)");
+    println!("  --timeout-ms <ms>       Per-obligation cvc5 wall-clock timeout (default: 2000)");
     println!("  --json                  Emit K-INV-12 scrubbed JSONL lines");
     println!("  --cache-dir <dir>       Enable opt-in SHA-256 verdict cache");
     println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
@@ -57,6 +65,10 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
             json: false,
             cache_dir: None,
             strict_no_trap: false,
+            lane: None,
+            cvc5: None,
+            rlimit: None,
+            timeout_ms: None,
         });
     }
 
@@ -65,6 +77,10 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     let mut cache_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut strict_no_trap = false;
+    let mut lane: Option<String> = None;
+    let mut cvc5: Option<PathBuf> = None;
+    let mut rlimit: Option<u64> = None;
+    let mut timeout_ms: Option<u64> = None;
     let mut target: Option<PathBuf> = None;
     let mut i = 1usize;
     while i < args.len() {
@@ -72,6 +88,50 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
             "--json" => json = true,
             "--all" => all = true,
             "--strict-no-trap" => strict_no_trap = true,
+            "--lane" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --lane.".to_owned());
+                };
+                if !matches!(val.as_str(), "v1" | "v2") {
+                    return Err(format!("Invalid --lane value '{val}' (expected v1 or v2)."));
+                }
+                lane = Some(val.clone());
+            }
+            arg if arg.starts_with("--lane=") => {
+                let val = &arg["--lane=".len()..];
+                if !matches!(val, "v1" | "v2") {
+                    return Err(format!("Invalid --lane value '{val}' (expected v1 or v2)."));
+                }
+                lane = Some(val.to_owned());
+            }
+            "--cvc5" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --cvc5.".to_owned());
+                };
+                cvc5 = Some(PathBuf::from(val));
+            }
+            "--rlimit" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --rlimit.".to_owned());
+                };
+                let n = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid --rlimit value '{val}'."))?;
+                rlimit = Some(n);
+            }
+            "--timeout-ms" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --timeout-ms.".to_owned());
+                };
+                let n = val
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid --timeout-ms value '{val}'."))?;
+                timeout_ms = Some(n);
+            }
             "--cache-dir" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -92,6 +152,10 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                     json: false,
                     cache_dir: None,
                     strict_no_trap: false,
+                    lane: None,
+                    cvc5: None,
+                    rlimit: None,
+                    timeout_ms: None,
                 });
             }
             other if other.starts_with('-') => {
@@ -146,6 +210,10 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
         json,
         cache_dir,
         strict_no_trap,
+        lane,
+        cvc5,
+        rlimit,
+        timeout_ms,
     })
 }
 
@@ -191,6 +259,18 @@ fn invoke_sn_verify(
     }
     if args.strict_no_trap {
         cmd.arg("--strict-no-trap");
+    }
+    if let Some(ref lane) = args.lane {
+        cmd.arg(format!("--lane={lane}"));
+    }
+    if let Some(ref cvc5) = args.cvc5 {
+        cmd.arg("--cvc5").arg(cvc5);
+    }
+    if let Some(rlimit) = args.rlimit {
+        cmd.arg("--rlimit").arg(rlimit.to_string());
+    }
+    if let Some(timeout_ms) = args.timeout_ms {
+        cmd.arg("--timeout-ms").arg(timeout_ms.to_string());
     }
     let status = cmd
         .status()
@@ -353,6 +433,26 @@ mod tests {
                 all: true,
             })
         );
+
+        let v2 = parse_args(&strs(&[
+            "check",
+            "foo.sn",
+            "--lane=v2",
+            "--cvc5",
+            "/opt/cvc5",
+            "--rlimit",
+            "50000",
+            "--timeout-ms",
+            "1500",
+        ]));
+        if let Ok(a) = v2 {
+            assert_eq!(a.lane.as_deref(), Some("v2"));
+            assert_eq!(a.cvc5, Some(PathBuf::from("/opt/cvc5")));
+            assert_eq!(a.rlimit, Some(50_000));
+            assert_eq!(a.timeout_ms, Some(1_500));
+        } else {
+            panic!("expected valid v2 parse");
+        }
     }
 
     #[test]
@@ -364,6 +464,10 @@ mod tests {
         assert!(parse_args(&strs(&["emit-smt2"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--lane=v3"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--lane"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--rlimit", "abc"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--timeout-ms", "abc"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--bogus"])).is_err());
         assert!(parse_args(&strs(&["check", "a.sn", "--cache-dir"])).is_err());
         assert!(parse_args(&strs(&["unknown", "a.sn"])).is_err());

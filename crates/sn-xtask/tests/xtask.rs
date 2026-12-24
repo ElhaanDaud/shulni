@@ -180,7 +180,7 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
     let smt_out_dir = smt_dir.join("out");
     std::fs::write(
         &smt_in,
-        "pub fn idx_u32(a: [U64; 4], i: U32) -> U64 ! {} {\n    a[i]\n}\n",
+        "pub struct Buf4 {\n    len: U32,\n    data: [U64; 4],\n}\npub fn idx_u32(b: &Buf4, i: U32) -> U64 ! {} requires i < b.len {\n    b.data[i]\n}\n",
     )
     .map_err(|e| e.to_string())?;
     let smt_res = std::process::Command::new(bin)
@@ -208,6 +208,24 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
     assert!(!entries.is_empty(), "expected at least one .smt2 file");
     let content = std::fs::read_to_string(entries[0].path()).map_err(|e| e.to_string())?;
     assert!(content.contains("(set-logic QF_BV)"), "got:\n{content}");
+
+    let v2_res = std::process::Command::new(bin)
+        .args(["verify", "check"])
+        .arg(&smt_in)
+        .args(["--lane=v2", "--cvc5", "/nonexistent/cvc5", "--json"])
+        .output()
+        .map_err(|e| format!("failed spawning sn-xtask verify v2: {e}"))?;
+    assert!(
+        v2_res.status.success(),
+        "expected graceful exit 0 when cvc5 is missing: {}",
+        String::from_utf8_lossy(&v2_res.stderr)
+    );
+    let v2_stdout = String::from_utf8_lossy(&v2_res.stdout);
+    assert!(v2_stdout.contains("\"lane\":\"v2\""), "got: {v2_stdout}");
+    assert!(
+        v2_stdout.contains("\"verdict\":\"unavailable\""),
+        "got: {v2_stdout}"
+    );
     let _ = std::fs::remove_dir_all(&smt_dir);
     Ok(())
 }
