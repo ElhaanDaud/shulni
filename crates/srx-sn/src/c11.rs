@@ -681,7 +681,12 @@ pub fn emit_c11_with_options(
     let mut emitted_fwd = false;
     for f in &module.functions {
         if !f.is_pub {
-            let _ = write!(proto_and_impls, "static ");
+            let qual = if !f.has_yield {
+                "static inline "
+            } else {
+                "static "
+            };
+            let _ = write!(proto_and_impls, "{qual}");
             emit_fn_proto(f, &mod_ctx, &mut proto_and_impls);
             let _ = writeln!(proto_and_impls, ";");
             emitted_fwd = true;
@@ -910,7 +915,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.wrap_add_u64 {
         let _ = writeln!(
             c_src,
-            "static uint64_t sn_wrap_add_u64(uint64_t a, uint64_t b) {{"
+            "static inline uint64_t sn_wrap_add_u64(uint64_t a, uint64_t b) {{"
         );
         let _ = writeln!(c_src, "    return (uint64_t)(a + b);");
         let _ = writeln!(c_src, "}}");
@@ -919,7 +924,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.wrap_sub_u64 {
         let _ = writeln!(
             c_src,
-            "static uint64_t sn_wrap_sub_u64(uint64_t a, uint64_t b) {{"
+            "static inline uint64_t sn_wrap_sub_u64(uint64_t a, uint64_t b) {{"
         );
         let _ = writeln!(c_src, "    return (uint64_t)(a - b);");
         let _ = writeln!(c_src, "}}");
@@ -928,7 +933,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.wrap_mul_u64 {
         let _ = writeln!(
             c_src,
-            "static uint64_t sn_wrap_mul_u64(uint64_t a, uint64_t b) {{"
+            "static inline uint64_t sn_wrap_mul_u64(uint64_t a, uint64_t b) {{"
         );
         let _ = writeln!(c_src, "    return (uint64_t)(a * b);");
         let _ = writeln!(c_src, "}}");
@@ -1537,7 +1542,12 @@ fn emit_fn_impl(
     }
 
     if !f.is_pub {
-        let _ = write!(out, "static ");
+        let qual = if !f.has_yield {
+            "static inline "
+        } else {
+            "static "
+        };
+        let _ = write!(out, "{qual}");
     }
     emit_fn_proto(f, mod_ctx, out);
     let _ = writeln!(out, " {{");
@@ -3095,33 +3105,52 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     self.writeln(indent, &format!("uint64_t {tmp} = {call};"));
                                 }
                                 _ => {
-                                    let helper = match bin_op {
-                                        BinOp::Add => {
-                                            self.used_helpers.wrap_add_u64 = true;
-                                            "sn_wrap_add_u64"
-                                        }
-                                        BinOp::Sub => {
-                                            self.used_helpers.wrap_sub_u64 = true;
-                                            "sn_wrap_sub_u64"
-                                        }
-                                        BinOp::Mul => {
-                                            self.used_helpers.wrap_mul_u64 = true;
-                                            "sn_wrap_mul_u64"
-                                        }
-                                        _ => {
-                                            self.used_helpers.wrap_add_u64 = true;
-                                            "sn_wrap_add_u64"
-                                        }
-                                    };
-                                    self.writeln(
-                                        indent,
-                                        &format!(
-                                            "uint64_t {tmp} = {helper}((uint64_t)({lhs_expr}), (uint64_t)({val_expr}));"
-                                        ),
-                                    );
+                                    if matches!(target_ty, IrTy::U8 | IrTy::U16 | IrTy::U32)
+                                        && matches!(bin_op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                                    {
+                                        let sym = bin_op.as_str();
+                                        let cty = target_ty.c_name();
+                                        self.writeln(
+                                            indent,
+                                            &format!(
+                                                "{cty} {tmp} = ({cty})((uint32_t)({lhs_expr}) {sym} (uint32_t)({val_expr}));"
+                                            ),
+                                        );
+                                    } else {
+                                        let helper = match bin_op {
+                                            BinOp::Add => {
+                                                self.used_helpers.wrap_add_u64 = true;
+                                                "sn_wrap_add_u64"
+                                            }
+                                            BinOp::Sub => {
+                                                self.used_helpers.wrap_sub_u64 = true;
+                                                "sn_wrap_sub_u64"
+                                            }
+                                            BinOp::Mul => {
+                                                self.used_helpers.wrap_mul_u64 = true;
+                                                "sn_wrap_mul_u64"
+                                            }
+                                            _ => {
+                                                self.used_helpers.wrap_add_u64 = true;
+                                                "sn_wrap_add_u64"
+                                            }
+                                        };
+                                        self.writeln(
+                                            indent,
+                                            &format!(
+                                                "uint64_t {tmp} = {helper}((uint64_t)({lhs_expr}), (uint64_t)({val_expr}));"
+                                            ),
+                                        );
+                                    }
                                 }
                             }
-                            (tmp, IrTy::U64)
+                            if matches!(target_ty, IrTy::U8 | IrTy::U16 | IrTy::U32)
+                                && matches!(bin_op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                            {
+                                (tmp, target_ty.clone())
+                            } else {
+                                (tmp, IrTy::U64)
+                            }
                         }
                     }
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
@@ -3367,9 +3396,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "uint64_t {tmp} = (uint64_t)((uint32_t)({lval}) {sym} {k}u);"
+                                    "uint32_t {tmp} = (uint32_t)((uint32_t)({lval}) {sym} {k}u);"
                                 ),
                             );
+                            (tmp, IrTy::U32)
                         } else {
                             self.writeln(
                                 indent,
@@ -3377,8 +3407,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     "uint64_t {tmp} = (uint64_t)((uint64_t)({lval}) {sym} {k}ull);"
                                 ),
                             );
+                            (tmp, IrTy::U64)
                         }
-                        (tmp, IrTy::U64)
                     } else {
                         let tmp = self.fresh_tmp();
                         match op {
@@ -3490,6 +3520,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         format!("((double)({lval}) {sym} (double)({rval}))")
                     } else if is_signed_int_ty(&lty) || is_signed_int_ty(&rty) {
                         format!("((int64_t)({lval}) {sym} (int64_t)({rval}))")
+                    } else if lty == rty && matches!(lty, IrTy::U8 | IrTy::U16 | IrTy::U32) {
+                        let cty = lty.c_name();
+                        format!("(({cty})({lval}) {sym} ({cty})({rval}))")
                     } else {
                         format!("((uint64_t)({lval}) {sym} (uint64_t)({rval}))")
                     };
@@ -4037,8 +4070,19 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         self.writeln(indent, "}");
                     }
                     _ => {
+                        let is_u32 = matches!(s_ty, IrTy::U8 | IrTy::U16 | IrTy::U32);
                         let s_tmp = self.fresh_tmp();
-                        self.writeln(indent, &format!("uint64_t {s_tmp} = (uint64_t)({sval});"));
+                        if is_u32 {
+                            self.writeln(
+                                indent,
+                                &format!("uint32_t {s_tmp} = (uint32_t)({sval});"),
+                            );
+                        } else {
+                            self.writeln(
+                                indent,
+                                &format!("uint64_t {s_tmp} = (uint64_t)({sval});"),
+                            );
+                        }
                         self.writeln(indent, &format!("switch ({s_tmp}) {{"));
                         let mut seen_cases = BTreeSet::new();
                         let mut has_default = false;
@@ -4050,10 +4094,17 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 has_default = true;
                                 "default:".to_owned()
                             } else if let Some(val) = self.resolve_pattern_u64(&arm.pat) {
+                                if is_u32 && val > u64::from(u32::MAX) {
+                                    continue;
+                                }
                                 if !seen_cases.insert(val) {
                                     continue;
                                 }
-                                format!("case {val}ull:")
+                                if is_u32 {
+                                    format!("case {val}u:")
+                                } else {
+                                    format!("case {val}ull:")
+                                }
                             } else {
                                 continue;
                             };
