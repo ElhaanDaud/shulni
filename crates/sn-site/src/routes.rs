@@ -213,7 +213,10 @@ fn page_shell(
 <meta property=\"og:url\" content=\"{}\">\n\
 <meta property=\"og:type\" content=\"website\">\n\
 <meta property=\"og:image\" content=\"{}\">\n\
+<meta property=\"og:image:width\" content=\"1200\">\n\
+<meta property=\"og:image:height\" content=\"630\">\n\
 <meta name=\"twitter:card\" content=\"summary_large_image\">\n\
+<meta name=\"twitter:image\" content=\"{}\">\n\
 <link rel=\"icon\" type=\"image/svg+xml\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
 </head>\n<body>\n\
@@ -320,6 +323,7 @@ fn page_shell(
         html_escape(&page_title),
         html_escape(description),
         html_escape(&canonical),
+        html_escape(&og_image),
         html_escape(&og_image),
         html_escape(&ctx.resolver.asset("brand/mark.svg")),
         html_escape(&ctx.resolver.asset("site.css")),
