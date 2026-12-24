@@ -341,14 +341,14 @@ pub const SPEC_PQC: TitleSpec = TitleSpec {
 
 impl GameKind {
     pub fn spec(self) -> &'static TitleSpec {
-        match self {
-            Self::Effects => &SPEC_EFFECTS,
-            Self::Arena => &SPEC_ARENA,
-            Self::Secrets => &SPEC_SECRETS,
-            Self::Cas => &SPEC_CAS,
-            Self::Ffi => &SPEC_FFI,
-            Self::Pqc => &SPEC_PQC,
-        }
+        [
+            &SPEC_EFFECTS,
+            &SPEC_ARENA,
+            &SPEC_SECRETS,
+            &SPEC_CAS,
+            &SPEC_FFI,
+            &SPEC_PQC,
+        ][self as usize]
     }
 
     pub fn id(self) -> u32 {
@@ -356,15 +356,16 @@ impl GameKind {
     }
 
     pub fn from_id(v: u32) -> Option<Self> {
-        match v {
-            GAME_ID_EFFECTS => Some(Self::Effects),
-            GAME_ID_ARENA => Some(Self::Arena),
-            GAME_ID_SECRETS => Some(Self::Secrets),
-            GAME_ID_CAS => Some(Self::Cas),
-            GAME_ID_FFI => Some(Self::Ffi),
-            GAME_ID_PQC => Some(Self::Pqc),
-            _ => None,
-        }
+        [
+            Self::Effects,
+            Self::Arena,
+            Self::Secrets,
+            Self::Cas,
+            Self::Ffi,
+            Self::Pqc,
+        ]
+        .get(v.checked_sub(1)? as usize)
+        .copied()
     }
 }
 
@@ -520,6 +521,20 @@ pub struct Payload {
     pub boss_hp: u8,
 }
 
+impl Payload {
+    fn new(kind: PayloadKind, lane: u8, z: f32, speed: f32, boss_hp: u8) -> Self {
+        Self {
+            kind,
+            lane,
+            z,
+            speed,
+            mutated: boss_hp > 0,
+            active: true,
+            boss_hp,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Shard {
     x: f32,
@@ -599,15 +614,7 @@ impl EffectsGame {
 
     pub fn new_for(kind: GameKind, utc_day: u32, opts: u8) -> Self {
         let mut rng = SplitMix64::from_daily_seed(kind.id(), utc_day);
-        let first = Payload {
-            kind: PayloadKind::UndeclaredEffect,
-            lane: 1,
-            z: -16.0,
-            speed: 3.4,
-            mutated: false,
-            active: true,
-            boss_hp: 0,
-        };
+        let first = Payload::new(PayloadKind::UndeclaredEffect, 1, -16.0, 3.4, 0);
         let _ = rng.next_u64();
         Self {
             kind,
@@ -713,6 +720,30 @@ impl EffectsGame {
             .map(|(i, _)| i)
     }
 
+    fn apply_damage(&mut self, k: PayloadKind, mode: u8, audio: &mut Vec<u8>) {
+        let s = self.kind.spec();
+        if mode == 2 {
+            self.score = (self.score - 100).max(0);
+        } else {
+            self.hp = (self.hp - k.miss_damage()).max(0);
+            self.sram_kib = (self.sram_kib + k.sram_delta_kib()).min(256);
+        }
+        self.streak = 0;
+        if !self.reduced_motion {
+            self.shake_timer = 0.14;
+        }
+        self.trigger_flash(0.18);
+        audio.push(if mode == 0 {
+            AudioCue::BreachWarn as u8
+        } else {
+            AudioCue::PenaltyBuzz as u8
+        });
+        self.caption = [s.breach_caption, s.wrong_caption, s.penalty_caption][mode as usize];
+        if self.hp <= 0 {
+            self.finish(false);
+        }
+    }
+
     pub fn apply_action(&mut self, action: Action, audio: &mut Vec<u8>) {
         if self.game_over || self.veil_active {
             return;
@@ -754,6 +785,9 @@ impl EffectsGame {
             }
             if p.boss_hp > 1 {
                 self.payloads[idx].boss_hp -= 1;
+                if self.payloads[idx].boss_hp == 1 {
+                    self.payloads[idx].speed *= 1.25;
+                }
                 self.payloads[idx].lane = (p.lane + 1) % 3;
                 self.payloads[idx].z = (p.z - 6.5).max(SPAWN_Z);
                 self.score += 400;
@@ -790,23 +824,12 @@ impl EffectsGame {
             self.trigger_flash(0.16);
         } else {
             self.payloads[idx].active = false;
-            self.streak = 0;
-            if p.kind == PayloadKind::PureCall {
-                self.score = (self.score - 100).max(0);
-                self.caption = self.kind.spec().penalty_caption;
+            let mode = if p.kind == PayloadKind::PureCall {
+                2
             } else {
-                self.hp = (self.hp - p.kind.miss_damage()).max(0);
-                self.sram_kib = (self.sram_kib + p.kind.sram_delta_kib()).min(256);
-                self.caption = self.kind.spec().wrong_caption;
-            }
-            if !self.reduced_motion {
-                self.shake_timer = 0.14;
-            }
-            self.trigger_flash(0.18);
-            audio.push(AudioCue::PenaltyBuzz as u8);
-            if self.hp <= 0 {
-                self.finish(false);
-            }
+                1
+            };
+            self.apply_damage(p.kind, mode, audio);
         }
     }
 
@@ -876,66 +899,41 @@ impl EffectsGame {
         if self.wave == 4 && !self.boss_spawned {
             self.boss_spawned = true;
             let speed = 3.4 * self.kind.spec().speed_mul;
-            self.payloads.push(Payload {
-                kind: PayloadKind::Rp2350HeapAlloc,
-                lane: 1,
-                z: SPAWN_Z,
+            self.payloads.push(Payload::new(
+                PayloadKind::Rp2350HeapAlloc,
+                1,
+                SPAWN_Z,
                 speed,
-                mutated: true,
-                active: true,
-                boss_hp: 3,
-            });
+                3,
+            ));
             return;
         }
+        use PayloadKind as P;
+        const K: [P; 6] = [
+            P::PureCall,
+            P::UndeclaredEffect,
+            P::Rp2350HeapAlloc,
+            P::PqcCapRequest,
+            P::AffineSecretReuse,
+            P::EntropyDrift,
+        ];
         let lane = self.rng.next_u32_range(3) as u8;
-        let roll = self.rng.next_u32_range(6);
-        let kind = match self.wave {
-            1 => PayloadKind::UndeclaredEffect,
-            2 => match roll % 3 {
-                0 => PayloadKind::PureCall,
-                1 => PayloadKind::UndeclaredEffect,
-                _ => PayloadKind::Rp2350HeapAlloc,
-            },
-            3 => match roll {
-                0 => PayloadKind::PureCall,
-                1 => PayloadKind::UndeclaredEffect,
-                2 => PayloadKind::PqcCapRequest,
-                3 => PayloadKind::AffineSecretReuse,
-                4 => PayloadKind::EntropyDrift,
-                _ => PayloadKind::Rp2350HeapAlloc,
-            },
-            _ => match roll {
-                0 => PayloadKind::Rp2350HeapAlloc,
-                1 => PayloadKind::UndeclaredEffect,
-                2 => PayloadKind::AffineSecretReuse,
-                3 => PayloadKind::PureCall,
-                4 => PayloadKind::EntropyDrift,
-                _ => PayloadKind::PqcCapRequest,
-            },
-        };
+        let roll = self.rng.next_u32_range(6) as usize;
+        let kind = K[match self.wave {
+            1 => 1,
+            2 => [0, 1, 2][roll % 3],
+            3 => [0, 1, 3, 4, 5, 2][roll],
+            _ => [2, 1, 4, 0, 5, 3][roll],
+        }];
         let speed = (4.2 + f32::from(self.wave) * 1.15) * self.kind.spec().speed_mul;
-        self.payloads.push(Payload {
-            kind,
-            lane,
-            z: SPAWN_Z,
-            speed,
-            mutated: false,
-            active: true,
-            boss_hp: 0,
-        });
+        self.payloads
+            .push(Payload::new(kind, lane, SPAWN_Z, speed, 0));
         if self.wave >= 2
             && self.payloads.iter().filter(|p| p.active).count() < 4
             && self.rng.next_u32_range(8) < u32::from(self.kind.spec().burst_chance)
         {
-            self.payloads.push(Payload {
-                kind,
-                lane: (lane + 1) % 3,
-                z: SPAWN_Z - 4.5,
-                speed,
-                mutated: false,
-                active: true,
-                boss_hp: 0,
-            });
+            self.payloads
+                .push(Payload::new(kind, (lane + 1) % 3, SPAWN_Z - 4.5, speed, 0));
         }
     }
 
@@ -1075,18 +1073,7 @@ impl EffectsGame {
                 if kind == PayloadKind::PureCall {
                     self.score += 50;
                 } else {
-                    self.hp = (self.hp - kind.miss_damage()).max(0);
-                    self.sram_kib = (self.sram_kib + kind.sram_delta_kib()).min(256);
-                    self.streak = 0;
-                    if !self.reduced_motion {
-                        self.shake_timer = 0.14;
-                    }
-                    self.trigger_flash(0.18);
-                    audio.push(AudioCue::BreachWarn as u8);
-                    self.caption = self.kind.spec().breach_caption;
-                    if self.hp <= 0 {
-                        self.finish(false);
-                    }
+                    self.apply_damage(kind, 0, audio);
                 }
             }
         }
@@ -1185,7 +1172,10 @@ impl EffectsGame {
             [0.25, 0.65, 0.0, 0.0],
         );
         let danger = self.hp <= 30;
-        let arch_col = if danger {
+        let breached = self.game_over && !self.victory;
+        let arch_col = if breached {
+            [0.28, 0.06, 0.08, 1.0]
+        } else if danger {
             [0.30, 0.09, 0.12, 1.0]
         } else {
             spec.arch_rgba
@@ -1306,13 +1296,17 @@ impl EffectsGame {
                 [0.28, 0.20, 0.36, 1.0]
             };
             let z_off = if sel { self.recoil * 0.22 } else { 0.0 };
+            let sh_y = if breached {
+                0.15
+            } else if sel {
+                1.0
+            } else {
+                0.28 + warn * 0.42
+            };
             draw(
                 MeshId::ShieldWall,
-                Mat4::translation(lx, 0.0, INTERCEPT_Z + z_off).combine(Mat4::scale(
-                    1.0,
-                    if sel { 1.0 } else { 0.28 + warn * 0.42 },
-                    1.0,
-                )),
+                Mat4::translation(lx, 0.0, INTERCEPT_Z + z_off)
+                    .combine(Mat4::scale(1.0, sh_y, 1.0)),
                 col,
                 [
                     0.8,
@@ -1372,6 +1366,16 @@ impl EffectsGame {
                         .combine(Mat4::scale(rs, rs, rs * 0.35)),
                     col,
                     [0.9, 0.15, flash * 0.9, flash],
+                );
+            }
+            if self.victory {
+                draw(
+                    MeshId::DoubleTorus,
+                    Mat4::translation(lx, 2.6, INTERCEPT_Z)
+                        .combine(Mat4::rotate_y(self.time_s * 2.0 + i as f32))
+                        .combine(Mat4::scale(0.85, 0.85, 0.85)),
+                    [1.0, 0.88, 0.25, 1.0],
+                    [0.92, 0.14, 0.9, 0.0],
                 );
             }
         }
@@ -1509,6 +1513,16 @@ impl EffectsGame {
                             .combine(Mat4::scale(1.25, 1.1, tlen)),
                         [1.0, 0.22, 0.18, 1.0],
                         [0.92, 0.12, 0.92, self.flash_timer * 4.0],
+                    );
+                }
+                if p.boss_hp == 1 {
+                    draw(
+                        MeshId::DoubleTorus,
+                        pos.combine(Mat4::rotate_y(self.time_s * 5.0))
+                            .combine(Mat4::rotate_x(1.57))
+                            .combine(Mat4::scale(2.35, 2.35, 2.35)),
+                        [1.0, 0.24, 0.18, 1.0],
+                        [0.92, 0.12, 0.95, self.flash_timer * 4.0],
                     );
                 }
             }

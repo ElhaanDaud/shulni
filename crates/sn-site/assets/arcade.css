@@ -196,8 +196,27 @@
 
 .arcade-status {
   margin: 0.5rem 0 0;
+  padding-left: 0.7rem;
+  border-left: 3px solid var(--sn-border-strong, var(--sn-border));
   font-size: 0.92rem;
   color: var(--sn-prose);
+  transition: border-color 180ms ease;
+}
+
+.arcade-root.arcade-danger-open .arcade-status {
+  border-left-color: var(--sn-danger, #ef4444);
+}
+.arcade-root.arcade-focus-open .arcade-status {
+  border-left-color: var(--sn-info, #38bdf8);
+}
+.arcade-root.arcade-overdrive .arcade-status {
+  border-left-color: var(--sn-warn, #f59e0b);
+}
+.arcade-root.arcade-perfect-open .arcade-status {
+  border-left-color: var(--sn-accent-hi, #fde047);
+}
+.arcade-root.arcade-win-open .arcade-status {
+  border-left-color: var(--sn-ok, #22c55e);
 }
 
 .arcade-controls {
@@ -209,6 +228,11 @@
 
 .arcade-controls .btn {
   transition: transform 80ms ease, border-color 140ms ease;
+}
+
+.arcade-controls .btn:hover,
+.arcade-presets .btn:hover {
+  border-color: var(--sn-accent, #38bdf8);
 }
 
 .arcade-controls .btn:active {
@@ -313,8 +337,15 @@
   padding: 0.18rem 0.5rem;
   border-radius: 6px;
   border: 1px solid var(--sn-border);
+  border-left-width: 3px;
   background: var(--sn-panel);
 }
+
+.arcade-legend span:nth-child(1) { border-left-color: var(--sn-danger, #f87171); }
+.arcade-legend span:nth-child(2) { border-left-color: var(--sn-ok, #4ade80); }
+.arcade-legend span:nth-child(3) { border-left-color: var(--sn-warn, #f59e0b); }
+.arcade-legend span:nth-child(4) { border-left-color: var(--sn-accent-hi, #fde047); }
+.arcade-legend span:nth-child(5) { border-left-color: var(--sn-info, #38bdf8); }
 
 .arcade-switcher {
   display: flex;
@@ -361,6 +392,7 @@
   .arcade-stage,
   .arcade-canvas-wrap,
   .arcade-hud,
+  .arcade-status,
   .arcade-controls .btn {
     transition: none;
     animation: none;
