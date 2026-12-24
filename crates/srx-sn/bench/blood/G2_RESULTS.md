@@ -110,7 +110,38 @@ This run evaluated `qwen2.5-coder:14b` (`9ec8897f747e`, `14.8B`, `Q4_K_M`, `9.0 
 * **`[SYN_EFFECT]` elimination:** `[SYN_EFFECT]` fell from `64` (Run 1) to `12` (Run 2) to `0` (Run 3).
 * **Run 3 top diagnostic codes:** Shulni: `55` `[SYN_IDENT]`, `44` `[SYN_EXPECTED]`, `15` `[IR_UNKNOWN_TYPE]`, `12` `[IR_BAD_METHOD]`, `6` `[SYN_EXPR]`, `6` `[SN_INV_01]`, `4` `[IR_MATCH_EXHAUSTIVE]`. Rust (`rustc`): `6` `[E0599]`, `4` `[E0433]`, `3` `[E0277]`, `2` `[E0425]`, `1` `[E0793]`, `1` `[E0594]`, `1` `[E0384]`.
 
-## 8. Follow-Up Actions
+## 8. Run 4: Post-Fix `guide.rs` and Symmetric Pinned `anomalyco/blood` Evaluation
 
-* Install pinned `anomalyco/blood` to enable symmetric `blood check` grading on `blood_with_guide`.
+This run adds explicit `bindings_rule`, `imports_rule`, and clean `else 0` syntax rules in `guide.rs`, plus package-scoped `blood check main.blood` grading using pinned `anomalyco/blood` `5b223545` (`MIT`).
+
+* **Updated exact BPE budgets (`7B` and `14B`):** `stdlib-index = 1,048 / 2,000` (`52.4%`), `crypto-index-slice = 174 / 260`, guide cards `118` to `268 / 400`, `blood-guide-card = 208 / 400`. Zero turns exceeded `4,000` prompt tokens.
+* **Wall times:** `7B` Shulni `630,915 ms` (`10.5 min`), `7B` Blood `437,782 ms` (`7.3 min`), `14B` Shulni `1,424,212 ms` (`23.7 min`), `14B` Blood `578,299 ms` (`9.6 min`).
+
+### 8.1 `qwen2.5-coder:7b` (`30` Tasks, `3` Seeds, `1` Repair Turn)
+
+| Arm (Compiler) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `shulni_minimal` (`srx-sn`) | `90` | `82.22%` | `33.33%` / `34.62%` | `32.22%` `[17.78%, 47.78%]` | `36.67%` `[22.22%, 52.22%]` | `40.00%` / `40.00%` |
+| `shulni_with_guide_pull` (`srx-sn`) | `90` | `81.11%` | `25.64%` / `28.21%` | `26.67%` `[12.22%, 42.22%]` | `31.11%` `[16.67%, 47.78%]` | `13.33%` / `40.00%` |
+| `blood_with_guide` (`blood check`) | `90` | `56.67%` | `7.69%` / `14.10%` | `13.33%` `[3.33%, 26.67%]` | `13.33%` `[3.33%, 26.67%]` | `20.00%` / `20.00%` |
+
+### 8.2 `qwen2.5-coder:14b` (`30` Tasks, `3` Seeds, `1` Repair Turn)
+
+| Arm (Compiler) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `shulni_minimal` (`srx-sn`) | `90` | `84.44%` | `25.64%` / `46.15%` | `30.00%` `[15.56%, 45.56%]` | `47.78%` `[32.22%, 63.33%]` | `20.00%` / `60.00%` |
+| `shulni_with_guide_pull` (`srx-sn`) | `90` | `78.89%` | `20.51%` / `33.33%` | `24.44%` `[11.11%, 38.89%]` | `35.56%` `[20.00%, 52.22%]` | `80.00%` / `100.00%` |
+| `blood_with_guide` (`blood check`) | `90` | `56.67%` | `7.69%` / `14.10%` | `13.33%` `[3.33%, 26.67%]` | `14.44%` `[3.33%, 26.67%]` | `20.00%` / `20.00%` |
+
+### 8.3 Symmetric Revision-Trigger Verdict
+
+* **`7B` delta (`shulni_with_guide_pull` vs `blood_with_guide`):** Shulni leads by `+13.34 pp` `pass@1` and `+17.78 pp` `pass@repair`. `shulni_minimal` leads by `+18.89 pp` `pass@1` and `+23.34 pp` `pass@repair`.
+* **`14B` delta (`shulni_with_guide_pull` vs `blood_with_guide`):** Shulni leads by `+11.11 pp` `pass@1` and `+21.12 pp` `pass@repair`. `shulni_minimal` leads by `+16.67 pp` `pass@1` and `+33.34 pp` `pass@repair`.
+* **`14B` `pqc_opacity` (`T-21` to `T-25`):** `shulni_with_guide_pull` reached `80.00%` `pass@1` and **`100.00%` `pass@repair`** (`15 / 15` trials), vs `20.00%` for `blood_with_guide` and `20.00%` for `constrained_rust` (Run 3).
+* **`revision_trigger`:** `null` on both `7B` and `14B`. Blood does not exceed Shulni under symmetric compiler grading.
+* **`14B` `[SYN_EXPECTED]` drop:** `[SYN_EXPECTED]` fell from `44` (Run 3) to `28` (Run 4, `-36.4%`). `[SYN_EFFECT]` stayed near zero (`1` on `14B`, `14` on `7B`).
+* **Top Run 4 diagnostics:** Shulni `14B`: `55` `[SYN_IDENT]`, `28` `[SYN_EXPECTED]`, `18` `[SYN_ITEM]`, `12` `[IR_UNKNOWN_TYPE]`, `10` `[IR_BAD_METHOD]`. Blood `14B`: `49` `syntax_error`, `10` `unbound_name`, `5` `old_syntax`, `3` `type_mismatch`. Blood `7B`: `60` `syntax_error`, `5` `unbound_name`, `1` `type_mismatch`, `1` `old_syntax`.
+
+## 9. Follow-Up Actions
+
 * Re-run `shulni_with_guide_pull` with `llguidance` EBNF masking to eliminate remaining `[SYN_IDENT]` and `[SYN_EXPECTED]` errors.
