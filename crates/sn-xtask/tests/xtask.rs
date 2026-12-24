@@ -269,12 +269,12 @@ fn xtask_verify_cli_check_and_pkg_check() -> Result<(), String> {
     );
     let std_sarif_out = String::from_utf8_lossy(&std_sarif.stdout);
     assert!(
-        std_sarif_out.contains("\"version\":\"2.1.0\"") && std_sarif_out.contains("\"results\":["),
-        "got: {std_sarif_out}"
+        std_sarif_out.contains("\"version\":\"2.1.0\"") && std_sarif_out.contains("\"results\":[]"),
+        "expected empty SARIF results for 100%-proved stdlib: {std_sarif_out}"
     );
     assert!(
-        std_sarif_out.contains("\"uri\":\"stdlib/sn-base/sn.toml\""),
-        "expected repo-relative URI in SARIF: {std_sarif_out}"
+        !std_sarif_out.contains("/Users/") && !std_sarif_out.contains("/home/"),
+        "host path leaked in stdlib SARIF: {std_sarif_out}"
     );
     assert!(
         !std_sarif_out.contains("==="),
