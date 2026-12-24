@@ -191,7 +191,7 @@ jobs:
             echo "ERROR: build-manifest.json did not match git_sha=${GITHUB_SHA}"
             exit 1
           fi
-          for path in "/" "/investors/" "/showcase/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/search/" "/docs/specs/sn/" "/learn/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
+          for path in "/" "/investors/" "/showcase/" "/waves/" "/waves/blood/" "/waves/stage2-lexer/" "/waves/invariants/" "/reference/" "/gates/" "/docs/" "/docs/search/" "/docs/specs/sn/" "/learn/" "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/" "/assets/arcade/boot.js" "/assets/arcade/sn_arcade.wasm" "/brand/" "/llms.txt" "/llms-full.txt" "/spec/stdlib-index.yaml" "/spec/grammar.lark" "/rss.xml" "/sitemap.xml" "/robots.txt"; do
             code="000"
             for route_try in 1 2 3 4 5 6; do
               code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}${path}")
@@ -215,6 +215,24 @@ jobs:
           for apath in "/learn/studio/" "/learn/effects/" "/learn/arena/" "/learn/secrets/" "/learn/cas/" "/learn/ffi/" "/learn/pqc/"; do
             arcade_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}${apath}")
             echo "$arcade_headers" | grep -iq "wasm-unsafe-eval"
+          done
+          studio_headers=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/learn/studio/")
+          echo "$studio_headers" | grep -iq "worker-src 'none'"
+          for isl_path in dist/website/assets/islands/*-sn_island.wasm dist/website/assets/islands/*-sn_island.js; do
+            [ -f "$isl_path" ] || continue
+            isl="$(basename "$isl_path")"
+            isl_code="000"
+            for isl_try in 1 2 3 4 5 6; do
+              isl_code=$(curl -sS --retry 5 --retry-delay 2 --retry-all-errors -o /dev/null -w "%{http_code}" "${base}/assets/islands/${isl}")
+              echo "${base}/assets/islands/${isl} -> HTTP ${isl_code} (attempt ${isl_try})"
+              if [ "$isl_code" -eq 200 ]; then
+                break
+              fi
+              sleep 5
+            done
+            test "$isl_code" -eq 200
+            isl_hdrs=$(curl -sSI --retry 5 --retry-delay 2 --retry-all-errors "${base}/assets/islands/${isl}")
+            echo "$isl_hdrs" | grep -iq "immutable"
           done
           for route in "/investors/" "/docs/specs/sn/" "/docs/security/"; do
             html=$(curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "${base}${route}")
