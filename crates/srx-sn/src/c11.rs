@@ -4473,14 +4473,27 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
 }
 
 /// Replaces `K-INV-12` secret spans in `raw` with `"[REDACTED:K-INV-12]"` while keeping context.
+///
+/// The scan is linear in `raw.len()`: each prefix keeps its next absolute match position and
+/// searches again only after `cursor` moves past that position, so no byte is scanned twice for
+/// the same prefix.
 pub fn redact_secret_spans(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
+    let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
+        .iter()
+        .map(|prefix| raw.find(prefix))
+        .collect();
     let mut cursor = 0usize;
     while cursor < raw.len() {
         let rest = &raw[cursor..];
         let mut earliest: Option<(usize, &str)> = None;
-        for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-            if let Some(pos) = rest.find(prefix) {
+        for (slot, prefix) in next_match.iter_mut().zip(SECRET_DIAGNOSTIC_PREFIXES) {
+            if let Some(pos) = *slot
+                && pos < cursor
+            {
+                *slot = rest.find(prefix).map(|rel| cursor + rel);
+            }
+            if let Some(pos) = *slot {
                 match earliest {
                     None => earliest = Some((pos, prefix)),
                     Some((best, _)) if pos < best => earliest = Some((pos, prefix)),
@@ -4488,10 +4501,11 @@ pub fn redact_secret_spans(raw: &str) -> String {
                 }
             }
         }
-        let Some((rel_start, prefix)) = earliest else {
+        let Some((abs_start, prefix)) = earliest else {
             out.push_str(rest);
             break;
         };
+        let rel_start = abs_start - cursor;
         out.push_str(&rest[..rel_start]);
         let after_prefix = &rest[rel_start + prefix.len()..];
         let span_end_rel = if prefix == "-----BEGIN " {
@@ -4831,5 +4845,175 @@ mod tests {
         assert!(out.contains("case 1022u:"));
         assert!(out.contains("case 1023u:"));
         assert!(out.contains("case 1024u:"));
+    }
+
+    /// Copy of the quadratic `redact_secret_spans` before the linear rewrite, kept as the oracle.
+    fn redact_secret_spans_reference(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let mut cursor = 0usize;
+        while cursor < raw.len() {
+            let rest = &raw[cursor..];
+            let mut earliest: Option<(usize, &str)> = None;
+            for prefix in SECRET_DIAGNOSTIC_PREFIXES {
+                if let Some(pos) = rest.find(prefix) {
+                    match earliest {
+                        None => earliest = Some((pos, prefix)),
+                        Some((best, _)) if pos < best => earliest = Some((pos, prefix)),
+                        _ => {}
+                    }
+                }
+            }
+            let Some((rel_start, prefix)) = earliest else {
+                out.push_str(rest);
+                break;
+            };
+            out.push_str(&rest[..rel_start]);
+            let after_prefix = &rest[rel_start + prefix.len()..];
+            let span_end_rel = if prefix == "-----BEGIN " {
+                if let Some(end_marker) = after_prefix.find("-----END ") {
+                    let tail = &after_prefix[end_marker + "-----END ".len()..];
+                    if let Some(close_dashes) = tail.find("-----") {
+                        rel_start
+                            + prefix.len()
+                            + end_marker
+                            + "-----END ".len()
+                            + close_dashes
+                            + "-----".len()
+                    } else {
+                        rest.len()
+                    }
+                } else {
+                    rest.len()
+                }
+            } else {
+                let stop = after_prefix
+                    .find(|c: char| {
+                        c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
+                    })
+                    .unwrap_or(after_prefix.len());
+                rel_start + prefix.len() + stop
+            };
+            out.push_str("[REDACTED:K-INV-12]");
+            cursor += span_end_rel;
+        }
+        out
+    }
+
+    const REDACT_FRAGMENTS: &[&str] = &[
+        "AKI",
+        "AKIA",
+        "ASIA",
+        "SRX-PQC-",
+        "SRX-PQC-SK1:",
+        "SRX-PQC-WRAP1:",
+        "gh",
+        "ghp_",
+        "ghs_",
+        "github_pat_",
+        "sk-",
+        "sk-ant-",
+        "sk-proj-",
+        "sk_live_",
+        "rk_live_",
+        "xox",
+        "xoxb-",
+        "xoxs-",
+        "-----",
+        "-----BEGIN ",
+        "-----END ",
+        "KEY",
+        " ",
+        "\n",
+        "\t",
+        ",",
+        ";",
+        ")",
+        "]",
+        "}",
+        "'",
+        "\"",
+        "a",
+        "Z9",
+        "_",
+        "-",
+        "é",
+        "日本",
+        "🦀",
+        "\u{a0}",
+        "\u{2028}",
+    ];
+
+    #[test]
+    fn redact_secret_spans_matches_reference_on_generated_inputs() {
+        // Given: a fixed xorshift seed and fragments that build prefixes, partial prefixes,
+        // adjacent secrets, PEM markers, terminators, and non-ASCII text.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..20_000 {
+            let len = usize::try_from(next() % 24).unwrap_or(0);
+            let input: String = (0..len)
+                .map(|_| {
+                    let idx = usize::try_from(next()).unwrap_or(0) % REDACT_FRAGMENTS.len();
+                    REDACT_FRAGMENTS[idx]
+                })
+                .collect();
+            // When / Then: the linear scan produces the same bytes as the reference.
+            assert_eq!(
+                redact_secret_spans(&input),
+                redact_secret_spans_reference(&input),
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_secret_spans_matches_reference_on_edge_cases() {
+        let cases = [
+            "",
+            "AKIA",
+            "x AKIA",
+            "AKIAASIAghp_",
+            "AKIA1,ASIA2,AKIA3",
+            "AKI",
+            "-----BEGIN ",
+            "-----BEGIN KEY-----\nabc\n-----END KEY-----tail AKIAx",
+            "-----BEGIN KEY-----\n-----END KEY",
+            "-----BEGIN -----BEGIN -----END -----AKIA9 ok",
+            "AKIA-----BEGIN X-----END Y----- z",
+            "é日本AKIAé日本 ghp_🦀) sk-ant-x\u{a0}y",
+            "sk-proj-sk-ant-xoxb-",
+            "SRX-PQC-SK1:SRX-PQC-WRAP1:",
+            "no secret here",
+        ];
+        for input in cases {
+            assert_eq!(
+                redact_secret_spans(input),
+                redact_secret_spans_reference(input),
+                "input: {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_secret_spans_is_linear_for_many_secret_tokens() {
+        // Given: a hover-style signature with 200 000 secret-like parameter names.
+        let count = 200_000usize;
+        let input: String = (0..count).map(|i| format!("AKIA{i}: u8, ")).collect();
+        // When: the text is scrubbed once.
+        let started = std::time::Instant::now();
+        let out = redact_secret_spans(&input);
+        let elapsed = started.elapsed();
+        // Then: every token is redacted, and the scan does not take quadratic time.
+        assert_eq!(out.matches("[REDACTED:K-INV-12]").count(), count);
+        assert!(!out.contains("AKIA"));
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "redaction took {elapsed:?}"
+        );
     }
 }
