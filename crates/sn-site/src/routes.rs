@@ -1348,7 +1348,10 @@ fn render_pitch_walkthrough_section(
 }
 
 fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {
-    use crate::nx::{NxBadge, NxGauge, NxStep, NxStepper, NxTone, render_gauges, render_stepper};
+    use crate::nx::{
+        NxBadge, NxFlow, NxFlowNode, NxGauge, NxStep, NxStepper, NxTone, render_flow,
+        render_gauges, render_stepper,
+    };
 
     let total_gates = data.gates.primary.len() + data.gates.pqc.len();
     let g2_tasks = data.g2.tasks.len();
@@ -1452,6 +1455,40 @@ fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlRes
             aria_label: "Zero runtime royalties under Apache-2.0",
         },
     ]);
+    let compiler_flow = render_flow(&NxFlow {
+        id: "sn-inv-flow",
+        aria_label: "Shulni compiler and stop-loss verification pipeline",
+        nodes: &[
+            NxFlowNode {
+                id: "sn-if-1",
+                eyebrow: "01 Source",
+                title: "Shulni (.sn)",
+                sub: "Explicit Effects",
+                tone: NxTone::Info,
+            },
+            NxFlowNode {
+                id: "sn-if-2",
+                eyebrow: "02 Verify",
+                title: "Static Arena",
+                sub: "0 GC · Bounded RAM",
+                tone: NxTone::Ok,
+            },
+            NxFlowNode {
+                id: "sn-if-3",
+                eyebrow: "03 Emit",
+                title: "ISO C11 / WASI",
+                sub: "-pedantic-errors",
+                tone: NxTone::Accent,
+            },
+            NxFlowNode {
+                id: "sn-if-4",
+                eyebrow: "04 Gate",
+                title: "ADR-0009",
+                sub: "0 Track-A Edges",
+                tone: NxTone::Warn,
+            },
+        ],
+    });
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Investors</p>\n\
 <div class=\"alert alert-note\"><span class=\"alert-head\">{} <strong>Informational Thesis Only:</strong></span> \
@@ -1478,7 +1515,7 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 {walkthrough}\
 <section class=\"nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">STOP-LOSS ARCHITECTURE</div><h2>Public Proof Gate Progression</h2></div></div>\n\
-{gate_stepper}\n{gauges}\n\
+{compiler_flow}\n{gate_stepper}\n{gauges}\n\
 </section>\n\
 <section>\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trinity Priority Split &amp; Cross-Site Briefs</h2></div></div>\n\
