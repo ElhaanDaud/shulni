@@ -36,11 +36,17 @@ imports = []
 [[module]]
 name = "sn_sys"
 path = "src/lib.sn"
-sha256 = "ece56074a0da5b665cb6b71a492e294cfd39e61520da113e6e6c3368cedc306b"
-imports = ["entropy", "reactor", "sn_base::crypto", "sn_base::math", "spsc"]
+sha256 = "26de27218fcd7e8f4f792ba088d7a4067f4a4adf01a6b1e85cdc5a2aec4a0b23"
+imports = ["entropy", "reactor", "sn_base::crypto", "sn_base::math", "spsc", "vault"]
 
 [[module]]
 name = "spsc"
 path = "src/spsc.sn"
 sha256 = "69d61eb7e6a0e852de6b3ec3152e9b5266538c2f682baffca8280349c90d320c"
 imports = []
+
+[[module]]
+name = "vault"
+path = "src/vault.sn"
+sha256 = "ded788a9ce56edfb895174d6533a29c89b42918c32471b374d136bcd8223ae58"
+imports = ["entropy", "sn_base::crypto", "sn_base::lease"]

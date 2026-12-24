@@ -58,7 +58,7 @@ helpers:
     - \"math: SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, trap_*_i64, wrap_*_u64\"
     - \"crypto: Secret<T>, DomainTag, Aad, KeyHandle, PqcEngine, TargetProfile, validate_suite_for_profile, ct_eq_bytes\"
   sn-sys:
-    - \"stdlib/sn-sys (sn_sys::{spsc,entropy,reactor}, zero-Alloc, sn.lock)\"
+    - \"stdlib/sn-sys (sn_sys::{spsc,entropy,reactor,vault}, zero-Alloc, sn.lock)\"
     - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
     - \"digest: Sha512, sha512_digest, hmac_sha256, hkdf_sha256_extract, hkdf_sha256_expand\"
     - \"sha3: Sha3_256, Sha3_512, Shake128, Shake256, xwing_combine\"

@@ -1,0 +1,170 @@
+use entropy::EntropyHealth
+use entropy::SiliconStepping
+use entropy::entropy_consume_budget
+use entropy::entropy_feed_raw_sample
+use entropy::entropy_is_ready
+use entropy::entropy_new
+use entropy::entropy_notify_power_loss
+use sn_base::crypto::CryptoError
+use sn_base::crypto::CryptoSuite
+use sn_base::crypto::PQC_ENVELOPE_VERSION_V2
+use sn_base::crypto::PqcEnvelopeHeader
+use sn_base::crypto::PqcVersionFloor
+use sn_base::crypto::TargetProfile
+use sn_base::crypto::envelope_header_validate_with_floor
+use sn_base::crypto::suite_wire_id
+use sn_base::crypto::validate_sign_suite
+use sn_base::crypto::version_floor_latch_v2
+use sn_base::crypto::version_floor_min
+use sn_base::crypto::version_floor_new_v1
+use sn_base::crypto::version_floor_observe_caps
+use sn_base::lease::LeaseState
+use sn_base::lease::SlabPool16
+use sn_base::lease::slab_acquire
+use sn_base::lease::slab_new
+use sn_base::lease::slab_release_live
+use sn_base::lease::slab_state_of
+
+pub struct McuVault8 {
+    pool: SlabPool16,
+    entropy: EntropyHealth,
+    floor: PqcVersionFloor,
+    profile: TargetProfile,
+    slot_suites: [U16; 16],
+    slot_task_ids: [U32; 16],
+    slot_handles: [Handle<U64>; 16],
+    active_keys: U32,
+    revoked_count: U32,
+}
+
+pub const MCU_VAULT_SLOTS: U32 = 8
+
+pub const KEYGEN_ENTROPY_BYTES: U64 = 64
+
+@no_trap
+fn is_live_state(state: LeaseState) -> Bool {
+    match state {
+        LeaseState::Live => true,
+        _ => false,
+    }
+}
+
+@no_trap
+fn vault_write_slot(v: &mut McuVault8, idx: U32, suite_id: U16, task_id: U32, handle: Handle<U64>) -> Result<U32, CryptoError> ! {} requires idx < 16 else Err(CryptoError::InvalidHandle) {
+    v.slot_suites[idx] = suite_id
+    v.slot_task_ids[idx] = task_id
+    v.slot_handles[idx] = handle
+    Ok(0)
+}
+
+@no_trap
+fn vault_clear_slot(v: &mut McuVault8, idx: U32) -> Result<U32, CryptoError> ! {} requires idx < 16 else Err(CryptoError::InvalidHandle) {
+    v.slot_suites[idx] = 0
+    v.slot_task_ids[idx] = 0
+    v.slot_handles[idx] = Handle::new(0, 0)
+    Ok(0)
+}
+
+@no_trap
+fn vault_slot_suite(v: &McuVault8, idx: U32) -> Result<U16, CryptoError> ! {} requires idx < 16 else Err(CryptoError::InvalidHandle) {
+    Ok(v.slot_suites[idx])
+}
+
+@no_trap
+pub fn vault_new(profile: TargetProfile, stepping: SiliconStepping) -> McuVault8 ! {} {
+    McuVault8 { pool: slab_new(MCU_VAULT_SLOTS), entropy: entropy_new(stepping), floor: version_floor_new_v1(), profile: profile, slot_suites: [0; 16], slot_task_ids: [0; 16], slot_handles: [Handle::new(0, 0); 16], active_keys: 0, revoked_count: 0 }
+}
+
+@no_trap
+pub fn vault_feed_entropy(v: &mut McuVault8, sample: U8) -> Result<U32, CryptoError> ! {} {
+    entropy_feed_raw_sample(&mut v.entropy, sample)
+}
+
+@no_trap
+pub fn vault_is_ready(v: &McuVault8) -> Bool ! {} {
+    entropy_is_ready(&v.entropy)
+}
+
+@no_trap
+pub fn vault_min_envelope_version(v: &McuVault8) -> U16 ! {} {
+    version_floor_min(&v.floor)
+}
+
+@no_trap
+pub fn vault_observe_caps(v: &mut McuVault8, cap_flags: U64) -> U16 ! {} {
+    version_floor_observe_caps(&mut v.floor, cap_flags)
+}
+
+@no_trap
+pub fn vault_keygen_handle(v: &mut McuVault8, suite: CryptoSuite, task_id: U32) -> Result<Handle<U64>, CryptoError> ! {} requires v.active_keys < MCU_VAULT_SLOTS else Err(CryptoError::VaultExhausted) {
+    let _ok = validate_sign_suite(suite, v.profile)?
+    let _ent = entropy_consume_budget(&mut v.entropy, KEYGEN_ENTROPY_BYTES)?
+    let r_handle = slab_acquire(&mut v.pool)
+    let handle = match r_handle {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if !handle.is_valid() {
+        return Err(CryptoError::VaultExhausted)
+    }
+    let idx = handle.index()
+    let _w = vault_write_slot(v, idx, suite_wire_id(suite), task_id, handle)?
+    v.active_keys += 1
+    Ok(handle)
+}
+
+pub fn vault_authorize_sign(v: &McuVault8, handle: Handle<U64>, suite: CryptoSuite) -> Result<U32, CryptoError> ! {} {
+    if !handle.is_valid() {
+        return Err(CryptoError::InvalidHandle)
+    }
+    let _ok = validate_sign_suite(suite, v.profile)?
+    let st_res = slab_state_of(&v.pool, handle)
+    let state = match st_res {
+        Ok(s) => s,
+        Err(_e) => LeaseState::Free,
+    }
+    if !is_live_state(state) {
+        return Err(CryptoError::InvalidHandle)
+    }
+    let idx = handle.index()
+    let stored_suite = vault_slot_suite(v, idx)?
+    if stored_suite != suite_wire_id(suite) {
+        return Err(CryptoError::DowngradeRejected)
+    }
+    Ok(0)
+}
+
+pub fn vault_revoke_slot(v: &mut McuVault8, handle: Handle<U64>) -> Result<U32, CryptoError> ! {} {
+    if !handle.is_valid() {
+        return Err(CryptoError::InvalidHandle)
+    }
+    let r_rel = slab_release_live(&mut v.pool, handle)
+    let rel_ok = match r_rel {
+        Ok(_val) => true,
+        Err(_e) => false,
+    }
+    if !rel_ok {
+        return Err(CryptoError::InvalidHandle)
+    }
+    let idx = handle.index()
+    let _c = vault_clear_slot(v, idx)?
+    if v.active_keys > 0 {
+        v.active_keys -= 1
+    }
+    v.revoked_count += 1
+    Ok(0)
+}
+
+@no_trap
+pub fn vault_open_envelope_header(v: &mut McuVault8, hdr: &PqcEnvelopeHeader, auth_ok: Bool) -> Result<CryptoSuite, CryptoError> ! {} requires auth_ok else Err(CryptoError::VerificationFailed) {
+    let suite = envelope_header_validate_with_floor(hdr, v.profile, &v.floor)?
+    if hdr.version == PQC_ENVELOPE_VERSION_V2 {
+        let _latched = version_floor_latch_v2(&mut v.floor)
+    }
+    Ok(suite)
+}
+
+@no_trap
+pub fn vault_notify_power_loss(v: &mut McuVault8) -> Unit ! {} {
+    entropy_notify_power_loss(&mut v.entropy)
+}

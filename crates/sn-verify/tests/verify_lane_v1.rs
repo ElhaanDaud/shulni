@@ -200,6 +200,25 @@ fn all_four_stdlib_packages_verify_with_zero_false_refutations() -> Result<(), S
                     "expected proved obligations in {name} (stdlib/sn-sys), got {fn_rep:#?}"
                 );
             }
+            for name in [
+                "vault_keygen_handle",
+                "vault_authorize_sign",
+                "vault_revoke_slot",
+                "vault_open_envelope_header",
+            ] {
+                let fn_rep = report
+                    .find_fn(name)
+                    .ok_or_else(|| format!("missing {name} in stdlib/sn-sys"))?;
+                assert_eq!(
+                    fn_rep.verdict,
+                    VerifyVerdict::Proved,
+                    "expected {name} proved in stdlib/sn-sys, got {fn_rep:#?}"
+                );
+                assert!(
+                    fn_rep.refuted == 0 && fn_rep.unknown == 0,
+                    "expected {name} with zero refuted/unknown in stdlib/sn-sys, got {fn_rep:#?}"
+                );
+            }
         }
         if rel.contains("sharbh-core") {
             for name in [

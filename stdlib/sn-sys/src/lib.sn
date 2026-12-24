@@ -31,6 +31,8 @@ pub use reactor::reactor_sweep_stuck_drains
 use sn_base::crypto::CryptoError
 use sn_base::crypto::CryptoSuite
 use sn_base::crypto::TargetProfile
+use sn_base::crypto::envelope_header_new
+use sn_base::crypto::envelope_header_new_v2
 use sn_base::crypto::validate_suite_for_profile
 use sn_base::math::SRX_ABI_VERSION
 use sn_base::math::trap_add_u64
@@ -43,6 +45,19 @@ pub use spsc::spsc_len
 pub use spsc::spsc_new
 pub use spsc::spsc_pop
 pub use spsc::spsc_push
+pub use vault::KEYGEN_ENTROPY_BYTES
+pub use vault::MCU_VAULT_SLOTS
+pub use vault::McuVault8
+pub use vault::vault_authorize_sign
+pub use vault::vault_feed_entropy
+pub use vault::vault_is_ready
+pub use vault::vault_keygen_handle
+pub use vault::vault_min_envelope_version
+pub use vault::vault_new
+pub use vault::vault_notify_power_loss
+pub use vault::vault_observe_caps
+pub use vault::vault_open_envelope_header
+pub use vault::vault_revoke_slot
 
 fn is_err_ring(r: Result<U32, RingError>) -> Bool {
     match r {
@@ -73,6 +88,20 @@ fn is_err_reactor(r: Result<U32, ReactorError>) -> Bool {
 }
 
 fn is_err_reactor_handle(r: Result<Handle<U64>, ReactorError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_crypto_handle(r: Result<Handle<U64>, CryptoError>) -> Bool {
+    match r {
+        Ok(_v) => false,
+        Err(_e) => true,
+    }
+}
+
+fn is_err_crypto_suite(r: Result<CryptoSuite, CryptoError>) -> Bool {
     match r {
         Ok(_v) => false,
         Err(_e) => true,
@@ -266,6 +295,65 @@ pub fn sn_sys_parity_suite() -> U32 ! {} {
     }
     if !is_err_reactor(reactor_complete_io(&mut reactor, l1)) {
         return 55
+    }
+    let vault = vault_new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4)
+    if vault_is_ready(&vault) || !is_err_crypto_handle(vault_keygen_handle(&mut vault, CryptoSuite::MlDsa65Ed25519Sha512, 1)) {
+        return 60
+    }
+    for i in 0..64 {
+        let sample = i * 37 + 11 & 255
+        if is_err_entropy(vault_feed_entropy(&mut vault, sample)) {
+            return 61
+        }
+    }
+    if !vault_is_ready(&vault) {
+        return 62
+    }
+    if !is_err_crypto_handle(vault_keygen_handle(&mut vault, CryptoSuite::SlhDsaVerifyOnly, 1)) {
+        return 63
+    }
+    if !is_err_crypto_handle(vault_keygen_handle(&mut vault, CryptoSuite::Aes256GcmSivHostOnly, 1)) {
+        return 64
+    }
+    let r_kh = vault_keygen_handle(&mut vault, CryptoSuite::MlDsa65Ed25519Sha512, 7)
+    if is_err_crypto_handle(r_kh) {
+        return 65
+    }
+    let kh = match r_kh {
+        Ok(h) => h,
+        Err(_e) => Handle::new(0, 0),
+    }
+    if is_err_entropy(vault_authorize_sign(&vault, kh, CryptoSuite::MlDsa65Ed25519Sha512)) {
+        return 66
+    }
+    if !is_err_entropy(vault_authorize_sign(&vault, kh, CryptoSuite::XWing)) {
+        return 67
+    }
+    let hdr_v1 = envelope_header_new(CryptoSuite::XChaCha20Poly1305, 42, 8, 32)
+    let hdr_v2 = envelope_header_new_v2(CryptoSuite::XChaCha20Poly1305, 42, 8, 32)
+    if !is_err_crypto_suite(vault_open_envelope_header(&mut vault, &hdr_v2, false)) {
+        return 68
+    }
+    if vault_min_envelope_version(&vault) != 1 {
+        return 69
+    }
+    if is_err_crypto_suite(vault_open_envelope_header(&mut vault, &hdr_v2, true)) {
+        return 70
+    }
+    if vault_min_envelope_version(&vault) != 2 {
+        return 71
+    }
+    if !is_err_crypto_suite(vault_open_envelope_header(&mut vault, &hdr_v1, true)) {
+        return 72
+    }
+    if is_err_entropy(vault_revoke_slot(&mut vault, kh)) {
+        return 73
+    }
+    if vault.active_keys != 0 || vault.revoked_count != 1 {
+        return 74
+    }
+    if !is_err_entropy(vault_revoke_slot(&mut vault, kh)) || !is_err_entropy(vault_authorize_sign(&vault, kh, CryptoSuite::MlDsa65Ed25519Sha512)) {
+        return 75
     }
     0
 }
