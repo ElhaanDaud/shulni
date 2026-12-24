@@ -2580,7 +2580,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_local_get(addr);
                 arr_ty
             }
-            Expr::ArrayRepeat { value, len, .. } => {
+            Expr::ArrayRepeat {
+                value, len, span, ..
+            } => {
                 let elem_ty = match expected_ty {
                     Some(IrTy::Array(inner, _)) => inner.as_ref().clone(),
                     _ => self.infer_expr_ty(value),
@@ -2588,6 +2590,22 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 let arr_ty = IrTy::Array(Box::new(elem_ty.clone()), *len);
                 let (arr_sz, _) = self.mod_ctx.layout_of(&arr_ty);
                 let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                let Ok(arr_sz_i32) = i32::try_from(arr_sz) else {
+                    self.errors.push(Diagnostic {
+                        code: "WASM_ARRAY_TOO_LARGE".to_owned(),
+                        file: self.file_path.to_owned(),
+                        span: *span,
+                        fn_name: self.fn_name.to_owned(),
+                        message: format!(
+                            "Array repeat of {len} elements needs {arr_sz} bytes, which exceeds the wasm32 limit of {} bytes.",
+                            i32::MAX
+                        ),
+                        fix_kind: FixKind::Mechanical,
+                        delta: String::new(),
+                    });
+                    self.emit_i32_const(0);
+                    return arr_ty;
+                };
                 let addr = self.alloc_stack_addr(&arr_ty);
                 self.emit_memzero(addr, arr_sz);
                 if !matches!(value.as_ref(), Expr::Int(0, _) | Expr::Bool(false, _)) {
@@ -2595,16 +2613,41 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     if self.mod_ctx.is_composite(&elem_ty) {
                         let src_l = self.alloc_local(ValType::I32);
                         self.emit_local_set(src_l);
-                        for i in 0..*len {
-                            let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                        if *len >= 16 && elem_sz > 0 {
+                            // Runtime loop: one cursor local, code size independent of `len`.
                             let dst_l = self.alloc_local(ValType::I32);
+                            let end_l = self.alloc_local(ValType::I32);
                             self.emit_local_get(addr);
-                            if off > 0 {
-                                self.emit_i32_const(off as i32);
-                                self.code.push(0x6A);
-                            }
                             self.emit_local_set(dst_l);
+                            self.emit_local_get(addr);
+                            self.emit_i32_const(arr_sz_i32);
+                            self.code.push(0x6A); // i32.add
+                            self.emit_local_set(end_l);
+                            self.code.push(0x03); // loop
+                            self.code.push(0x40); // void
                             self.emit_memcpy(dst_l, src_l, elem_sz);
+                            self.emit_local_get(dst_l);
+                            self.emit_i32_const(i32::try_from(elem_sz).unwrap_or(arr_sz_i32));
+                            self.code.push(0x6A); // i32.add
+                            self.emit_local_set(dst_l);
+                            self.emit_local_get(dst_l);
+                            self.emit_local_get(end_l);
+                            self.code.push(0x49); // i32.lt_u
+                            self.code.push(0x0D); // br_if
+                            self.code.push(0x00); // depth 0
+                            self.code.push(0x0B); // end
+                        } else {
+                            for i in 0..*len {
+                                let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
+                                let dst_l = self.alloc_local(ValType::I32);
+                                self.emit_local_get(addr);
+                                if off > 0 {
+                                    self.emit_i32_const(off as i32);
+                                    self.code.push(0x6A);
+                                }
+                                self.emit_local_set(dst_l);
+                                self.emit_memcpy(dst_l, src_l, elem_sz);
+                            }
                         }
                     } else {
                         self.emit_coerce(&vty, &elem_ty);
@@ -2627,7 +2670,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.code.push(0x6A); // i32.add
                             self.emit_local_set(idx_l);
                             self.emit_local_get(idx_l);
-                            self.emit_i32_const(i32::try_from(arr_sz).unwrap_or(0));
+                            self.emit_i32_const(arr_sz_i32);
                             self.code.push(0x49); // i32.lt_u
                             self.code.push(0x0D); // br_if
                             self.code.push(0x00); // depth 0
