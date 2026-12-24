@@ -5,7 +5,7 @@
 * **Status:** Implemented
 * **Date:** `2026-12-23`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [rfc-contracts-verify.md](./rfc-contracts-verify.md) | [SN-P05 Soundness](../principles/soundness.md) | [SN-P06 Empiricism](../principles/empiricism.md) | [specs/sn.md](../specs/sn.md) | [specs/memory.md](../specs/memory.md)
+* **References:** [rfc-contracts-verify.md](./rfc-contracts-verify.md) | [rfc-verify-lane-v2.md](./rfc-verify-lane-v2.md) | [SN-P05 Soundness](../principles/soundness.md) | [SN-P06 Empiricism](../principles/empiricism.md) | [specs/sn.md](../specs/sn.md) | [specs/memory.md](../specs/memory.md)
 
 ---
 

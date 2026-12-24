@@ -17,7 +17,7 @@ Normal `.sn` modules contain zero `unsafe` blocks, zero effect recursion, zero l
 * `SN-IR-02` (`G11`) rejects direct and mutual recursion across functions with non-empty effect rows or `Yield` terminators.
 * `SN-IR-03` (`G12`) forbids holding mutable borrows or lock guards across yielding calls.
 * `SN-IR-05` (`G1`) groups same-module call graphs into Tarjan SCCs to keep warm `Tier 0` checks at `p99 <= 100 ms` on `10k LOC`.
-* Optional SMT verification (`cvc5`) runs asynchronously in `Tier 2` only, cached by AST and spec hash.
+* Optional SMT verification (`cvc5`) runs out-of-process in `Verify Lane V2` only, bounded by `--rlimit` and cached by provenance hash.
 
 ## 3. Enforcement Gates
 
@@ -43,4 +43,4 @@ Normal `.sn` modules contain zero `unsafe` blocks, zero effect recursion, zero l
 
 ## 7. Cross-References
 
-* [SN-P07 Floor](./floor.md) | [SN-P08 Regions](./regions.md) | [DEFERRED.md](../DEFERRED.md)
+* [SN-P07 Floor](./floor.md) | [SN-P08 Regions](./regions.md) | [Verify Lane V1](../design/rfc-verify-lane-v1.md) | [Verify Lane V2](../design/rfc-verify-lane-v2.md) | [DEFERRED.md](../DEFERRED.md)
