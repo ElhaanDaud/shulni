@@ -337,9 +337,21 @@ impl<'a> Interp<'a> {
                         }
                         Ok(Val::Int(dl.checked_rem(dr).ok_or(Flow::Abort)?))
                     }
-                    BinOp::BitAnd => Ok(Val::Int(li & ri)),
-                    BinOp::BitOr => Ok(Val::Int(li | ri)),
-                    BinOp::BitXor => Ok(Val::Int(li ^ ri)),
+                    BinOp::BitAnd => {
+                        let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+                        let ru = u128::from_le_bytes(ri.to_le_bytes()) as u64;
+                        Ok(Val::Int(i128::from(lu & ru)))
+                    }
+                    BinOp::BitOr => {
+                        let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+                        let ru = u128::from_le_bytes(ri.to_le_bytes()) as u64;
+                        Ok(Val::Int(i128::from(lu | ru)))
+                    }
+                    BinOp::BitXor => {
+                        let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+                        let ru = u128::from_le_bytes(ri.to_le_bytes()) as u64;
+                        Ok(Val::Int(i128::from(lu ^ ru)))
+                    }
                     BinOp::Shl => {
                         let width = self.resolve_lhs_shift_width(lhs);
                         if ri < 0 || ri >= width {
@@ -513,7 +525,8 @@ impl<'a> Interp<'a> {
                     None => rhs,
                     Some(bop) => {
                         let width = dst_ty.as_ref().map_or(64, crate::analyzer::shift_bit_width);
-                        let signed = dst_ty.as_ref().is_some_and(is_signed_ir_ty);
+                        let signed = dst_ty.as_ref().is_some_and(is_signed_ir_ty)
+                            || self.expr_is_signed(value);
                         let cur = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
                         apply_assign_bin(bop, cur, &rhs, width, signed, span.line, span.col)?
                     }
@@ -547,7 +560,8 @@ impl<'a> Interp<'a> {
                 let width = elem_ty
                     .as_ref()
                     .map_or(64, crate::analyzer::shift_bit_width);
-                let signed = elem_ty.as_ref().is_some_and(is_signed_ir_ty);
+                let signed =
+                    elem_ty.as_ref().is_some_and(is_signed_ir_ty) || self.expr_is_signed(value);
                 let cur_arr = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
                 let Val::Arr(items) = cur_arr else {
                     return Err(Flow::Abort);
@@ -736,26 +750,48 @@ fn apply_assign_bin(
         BinOp::Sub => Ok(Val::Int(wrap_64_val(li.wrapping_sub(ri), signed))),
         BinOp::Mul => Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed))),
         BinOp::Div => {
-            if ri == 0 {
+            let (dl, dr) = if signed {
+                (wrap_64_val(li, true), wrap_64_val(ri, true))
+            } else {
+                (li, ri)
+            };
+            if dr == 0 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "div_by_zero".to_owned()));
             }
-            if li == i128::from(i64::MIN) && ri == -1 {
+            if signed && dl == i128::from(i64::MIN) && dr == -1 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "div_overflow".to_owned()));
             }
-            Ok(Val::Int(li.checked_div(ri).ok_or(Flow::Abort)?))
+            Ok(Val::Int(dl.checked_div(dr).ok_or(Flow::Abort)?))
         }
         BinOp::Rem => {
-            if ri == 0 {
+            let (dl, dr) = if signed {
+                (wrap_64_val(li, true), wrap_64_val(ri, true))
+            } else {
+                (li, ri)
+            };
+            if dr == 0 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "rem_by_zero".to_owned()));
             }
-            if li == i128::from(i64::MIN) && ri == -1 {
+            if signed && dl == i128::from(i64::MIN) && dr == -1 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "rem_overflow".to_owned()));
             }
-            Ok(Val::Int(li.checked_rem(ri).ok_or(Flow::Abort)?))
+            Ok(Val::Int(dl.checked_rem(dr).ok_or(Flow::Abort)?))
         }
-        BinOp::BitAnd => Ok(Val::Int(li & ri)),
-        BinOp::BitOr => Ok(Val::Int(li | ri)),
-        BinOp::BitXor => Ok(Val::Int(li ^ ri)),
+        BinOp::BitAnd => {
+            let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+            let ru = u128::from_le_bytes(ri.to_le_bytes()) as u64;
+            Ok(Val::Int(i128::from(lu & ru)))
+        }
+        BinOp::BitOr => {
+            let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+            let ru = u128::from_le_bytes(ri.to_le_bytes()) as u64;
+            Ok(Val::Int(i128::from(lu | ru)))
+        }
+        BinOp::BitXor => {
+            let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
+            let ru = u128::from_le_bytes(ri.to_le_bytes()) as u64;
+            Ok(Val::Int(i128::from(lu ^ ru)))
+        }
         BinOp::Shl => {
             if ri < 0 || ri >= width {
                 return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));

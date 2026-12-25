@@ -1808,3 +1808,62 @@ pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v1_untyped_let_binop_64bit_promotion_and_signed_bitops_soundness() -> Result<(), String> {
+    let src = "\
+pub fn u8_let_add_trap(a: U8, b: U8) -> U64 ! {} requires a == 200 && b == 200 {
+    let m = a + b
+    if m > 255 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn i8_let_bitand_trap(a: I8, b: I8) -> U64 ! {} requires a == -1 && b == -1 {
+    let m = a & b
+    if m > 127 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn i8_let_shl_trap(a: I8, s: I8) -> U64 ! {} requires a == 1 && s == 7 {
+    let m = a << s
+    if m == 128 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn i64_bitand_not_negative(a: I64, b: I64) -> U64 ! {} {
+    if (a & b) < 0 {
+        return 10 / 0
+    }
+    0
+}
+";
+    let report = verify_source("binop_ty.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in ["u8_let_add_trap", "i8_let_bitand_trap", "i8_let_shl_trap"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    let i64_ba = report
+        .find_fn("i64_bitand_not_negative")
+        .ok_or("missing i64_bitand_not_negative")?;
+    assert_eq!(
+        i64_ba.verdict,
+        VerifyVerdict::Unknown,
+        "expected i64_bitand_not_negative unknown (no false refutation), got {i64_ba:#?}"
+    );
+    Ok(())
+}

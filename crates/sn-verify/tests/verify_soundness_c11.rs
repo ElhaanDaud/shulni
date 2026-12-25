@@ -118,6 +118,9 @@ enum CaseKind {
     BuggyU64EqNegOneDiv,
     BuggyBitNotU8Gt255Div,
     BuggyIfCondMutDiv,
+    BuggyU8LetAddGt255Div,
+    BuggyI8LetBitAndGt127Div,
+    BuggyI8LetShl128Div,
 }
 
 impl CaseKind {
@@ -149,6 +152,9 @@ impl CaseKind {
                 | Self::BuggyU64EqNegOneDiv
                 | Self::BuggyBitNotU8Gt255Div
                 | Self::BuggyIfCondMutDiv
+                | Self::BuggyU8LetAddGt255Div
+                | Self::BuggyI8LetBitAndGt127Div
+                | Self::BuggyI8LetShl128Div
         )
     }
 }
@@ -250,7 +256,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 22 {
+        _ => match (idx / 16) % 25 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -377,11 +383,29 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyBitNotU8Gt255Div,
             ),
-            _ => (
+            21 => (
                 format!(
                     "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    if b.val != 0 && reset_box(&mut b) == 0 {{\n        return 100 / b.val\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyIfCondMutDiv,
+            ),
+            22 => (
+                format!(
+                    "pub fn {fn_name}(a: U8, b: U8) -> U64 ! {{}} requires a == 200 && b == 200 {{\n    let m = a + b\n    if m > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU8LetAddGt255Div,
+            ),
+            23 => (
+                format!(
+                    "pub fn {fn_name}(a: I8, b: I8) -> U64 ! {{}} requires a == -1 && b == -1 {{\n    let m = a & b\n    if m > 127 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyI8LetBitAndGt127Div,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(a: I8, s: I8) -> U64 ! {{}} requires a == 1 && s == 7 {{\n    let m = a << s\n    if m == 128 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyI8LetShl128Div,
             ),
         },
     };
@@ -626,7 +650,10 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
             | CaseKind::BuggySelfShadowEnsuresDiv
             | CaseKind::BuggyU64EqNegOneDiv
             | CaseKind::BuggyBitNotU8Gt255Div
-            | CaseKind::BuggyIfCondMutDiv => {}
+            | CaseKind::BuggyIfCondMutDiv
+            | CaseKind::BuggyU8LetAddGt255Div
+            | CaseKind::BuggyI8LetBitAndGt127Div
+            | CaseKind::BuggyI8LetShl128Div => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

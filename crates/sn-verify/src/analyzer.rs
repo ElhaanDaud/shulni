@@ -1464,48 +1464,50 @@ impl<'a> Analyzer<'a> {
                 op: UnOp::BitNot, ..
             } => Some(IrTy::U64),
             Expr::Bin {
-                op:
-                    BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Rem
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr,
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                ..
+            } => Some(IrTy::U64),
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem),
                 lhs,
                 rhs,
                 ..
             } => {
                 let lt = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
                 let rt = self.resolve_ty(rhs).or_else(|| self.infer_expr_ty(rhs));
-                match (
+                let any_signed = matches!(
                     lt.as_ref().map(unwrap_ref_ty),
+                    Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
+                ) || matches!(
                     rt.as_ref().map(unwrap_ref_ty),
-                ) {
-                    (Some(a), Some(b))
-                        if a == b
-                            && matches!(
-                                a,
-                                IrTy::U8
-                                    | IrTy::U16
-                                    | IrTy::U32
-                                    | IrTy::U64
-                                    | IrTy::I8
-                                    | IrTy::I16
-                                    | IrTy::I32
-                                    | IrTy::I64
-                            ) =>
-                    {
-                        Some(a.clone())
-                    }
-                    (Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64), _)
-                    | (_, Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)) => Some(IrTy::I64),
-                    _ => Some(IrTy::U64),
+                    Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
+                );
+                if any_signed {
+                    Some(IrTy::I64)
+                } else if matches!(op, BinOp::Div | BinOp::Rem)
+                    && matches!(rhs.as_ref(), Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
+                    && matches!(
+                        lt.as_ref().map(unwrap_ref_ty),
+                        Some(IrTy::U8 | IrTy::U16 | IrTy::U32)
+                    )
+                {
+                    Some(IrTy::U32)
+                } else {
+                    Some(IrTy::U64)
                 }
             }
+            Expr::Bin {
+                op:
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            } => Some(IrTy::Bool),
             Expr::Call { callee, .. } => {
                 if callee == "Handle::new" || callee.ends_with("::Handle::new") {
                     return Some(IrTy::Handle(Box::new(IrTy::U64)));
