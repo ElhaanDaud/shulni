@@ -23,6 +23,7 @@ This directory stores desktop, ultrawide, and mobile wallpapers built from Shuln
 | Ultrawide (`21:9`) | `ultrawide-shulni-foundry-3440x1440.jpg` | JPEG, `3440×1440` | Register A Foundry Hero with obsidian side fade |
 | Mobile (`9:19.5`) | `mobile-trinity-1290x2796.jpg` | JPEG, `1290×2796` | `Converging Trinity Banner` with emerald crest |
 | Mobile (`9:19.5`) | `mobile-shulni-1290x2796.jpg` | JPEG, `1290×2796` | Shulni Rising Hero with emerald crest |
+| Mobile (`9:19.5`) | `mobile-shulni-foundry-1290x2796.jpg` | JPEG, `1290×2796` | Register A Foundry Hero with obsidian vertical fade |
 | Mobile (`9:19.5`) | `mobile-shulni-ascending-surge-1290x2796.jpg` | JPEG, `1290×2796` | Shulni Variation D (`ascending_v3`) with emerald frame |
 | Mobile (`9:19.5`) | `mobile-shulni-canyon-ascent-1290x2796.jpg` | JPEG, `1290×2796` | Shulni emerald `v8` draft with emerald frame |
 | Mobile (`9:19.5`) | `mobile-shulni-crest-1290x2796.jpg` | JPEG, `1290×2796` | Shulni Face Card with emerald frame |
