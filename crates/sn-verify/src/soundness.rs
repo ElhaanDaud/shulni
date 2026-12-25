@@ -1,0 +1,1009 @@
+//! Batched differential soundness runner comparing `Verify Lane V1` (`Proved`) against
+//! `Backend Tier 1` strict ISO C11 + UBSan execution and optional stratified live `cvc5`/`z3`
+//! `QF_BV` cross-checking (`Verify Lane V2` Phase 3).
+
+use crate::cvc5::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, run_smt2_query};
+use crate::smt2::emit_source_smt2;
+use crate::{VerifyConfig, VerifyVerdict, verify_source};
+use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
+use srx_sn::ir::TargetProfile;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const BATCH_SIZE: usize = 500;
+const CASE_KIND_COUNT: usize = 58;
+
+const PRELUDE_FN_COUNT: usize = 5;
+const PRELUDE: &str = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+pub struct BoxU8 {
+    x: U8,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 10
+    10
+}
+
+fn mk_res_u8(x: U8) -> Result<U8, U32> ! {} {
+    Ok(x)
+}
+
+fn guarded_nz(x: U32) -> U32 ! {} requires x > 0 else 0 ensures result >= 1 {
+    x
+}
+
+fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
+    a - 1
+}
+";
+
+/// Configuration for [`run_differential_soundness`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundnessConfig {
+    pub count: usize,
+    pub solver_path: Option<PathBuf>,
+    pub solver_samples_per_kind: usize,
+    pub rlimit: u64,
+    pub timeout_ms: u64,
+}
+
+impl Default for SoundnessConfig {
+    fn default() -> Self {
+        Self {
+            count: BATCH_SIZE,
+            solver_path: detect_live_solver(),
+            solver_samples_per_kind: 2,
+            rlimit: DEFAULT_RLIMIT,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+        }
+    }
+}
+
+/// Summary report returned by [`run_differential_soundness`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundnessReport {
+    pub total_programs: usize,
+    pub proved_programs: usize,
+    pub buggy_programs: usize,
+    pub case_kinds: usize,
+    pub c11_batches: usize,
+    pub c11_executed_fns: usize,
+    pub ubsan_enabled: bool,
+    pub solver_checked_fns: usize,
+    pub solver_queries: usize,
+    pub disagreements: usize,
+    pub elapsed_ms: u64,
+}
+
+impl SoundnessReport {
+    /// Formats a compact single-line text summary.
+    pub fn to_summary(&self) -> String {
+        format!(
+            "soundness: total_programs={} proved={} buggy={} case_kinds={} c11_batches={} c11_executed_fns={} ubsan={} solver_checked_fns={} solver_queries={} disagreements={} time_ms={}",
+            self.total_programs,
+            self.proved_programs,
+            self.buggy_programs,
+            self.case_kinds,
+            self.c11_batches,
+            self.c11_executed_fns,
+            self.ubsan_enabled,
+            self.solver_checked_fns,
+            self.solver_queries,
+            self.disagreements,
+            self.elapsed_ms,
+        )
+    }
+
+    /// Formats a compact JSON object without external dependencies.
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"total_programs\":{},\"proved_programs\":{},\"buggy_programs\":{},\"case_kinds\":{},\"c11_batches\":{},\"c11_executed_fns\":{},\"ubsan_enabled\":{},\"solver_checked_fns\":{},\"solver_queries\":{},\"disagreements\":{},\"elapsed_ms\":{}}}",
+            self.total_programs,
+            self.proved_programs,
+            self.buggy_programs,
+            self.case_kinds,
+            self.c11_batches,
+            self.c11_executed_fns,
+            self.ubsan_enabled,
+            self.solver_checked_fns,
+            self.solver_queries,
+            self.disagreements,
+            self.elapsed_ms,
+        )
+    }
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::ZERO)
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "shulni-sn-soundness-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn detect_cc() -> Option<String> {
+    for cc in ["cc", "clang", "gcc"] {
+        if Command::new(cc)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(cc.to_owned());
+        }
+    }
+    None
+}
+
+fn cc_supports_ubsan(cc: &str, tmp: &Path) -> bool {
+    let probe_c = tmp.join("ub_probe.c");
+    let probe_bin = tmp.join(format!("ub_probe{}", std::env::consts::EXE_SUFFIX));
+    if fs::write(&probe_c, "int main(void){return 0;}\n").is_err() {
+        return false;
+    }
+    Command::new(cc)
+        .args(["-std=c11", "-fsanitize=undefined"])
+        .arg(&probe_c)
+        .arg("-o")
+        .arg(&probe_bin)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Detects `cvc5` or `z3` on `PATH` for optional stratified `QF_BV` cross-checking.
+pub fn detect_live_solver() -> Option<PathBuf> {
+    for bin in ["cvc5", "z3"] {
+        if Command::new(bin)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(PathBuf::from(bin));
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CaseKind {
+    DivU64Guarded,
+    RemU64Guarded,
+    ShiftU8Guarded,
+    ShiftU16Guarded,
+    ShiftU32Guarded,
+    ShiftU64Guarded,
+    DivI32Guarded,
+    DivI64Guarded,
+    ArrIdxU32Guarded,
+    Matrix2dIdxGuarded,
+    WhileSumGuarded,
+    IndexAssignOpGuarded,
+    ForSumGuarded,
+    EnsuresAddGuarded,
+    BuggyDiv,
+    BuggyIdx,
+    BuggyShiftU32,
+    BuggyShiftU16,
+    BuggyMutBorrowDiv,
+    BuggyLoopDiv,
+    BuggyWrapAddDiv,
+    BuggyUnderflowEq,
+    BuggyUnguardedSubSum,
+    BuggyU8AddGt255,
+    BuggyU8Ne256,
+    BuggyWhileBreakDiv,
+    BuggySignedForRangeDiv,
+    BuggyForMutEndDiv,
+    BuggyMatchShadowDiv,
+    BuggyIfShadowEscapeDiv,
+    BuggyFieldU8WrapDiv,
+    BuggyWhileMutBorrowMonotoneDiv,
+    BuggyWhileDoubleStepWrapDiv,
+    BuggyRequiresElseEnsuresDiv,
+    BuggyU64LtZeroSignedDiv,
+    BuggySelfShadowEnsuresDiv,
+    BuggyU64EqNegOneDiv,
+    BuggyBitNotU8Gt255Div,
+    BuggyIfCondMutDiv,
+    BuggyU8LetAddGt255Div,
+    BuggyI8LetBitAndGt127Div,
+    BuggyI8LetShl128Div,
+    BuggyArrU8ElemShiftDiv,
+    BuggyDivConstShiftDiv,
+    BuggySignedArrElemAddDiv,
+    BuggyU64MaxMulWrapDiv,
+    BuggyMixedU64I64DivZero,
+    BuggyMixedU64DivNegOneMin,
+    BuggyMixedI64MinDivU64Max,
+    BuggySelfAssignIncDiv,
+    BuggyIndexAssignDivZero,
+    BuggyIndexAssignShiftU8,
+    BuggyIndexAssignI64MinDiv,
+    BuggyMixedDivAssignZero,
+    BuggyAndLhsMutDiv,
+    BuggyOrLhsMutDiv,
+    BuggyForEndMutStartDiv,
+    BuggyMatchCallU8Shift,
+}
+
+impl CaseKind {
+    fn is_buggy(self) -> bool {
+        matches!(
+            self,
+            Self::BuggyDiv
+                | Self::BuggyIdx
+                | Self::BuggyShiftU32
+                | Self::BuggyShiftU16
+                | Self::BuggyMutBorrowDiv
+                | Self::BuggyLoopDiv
+                | Self::BuggyWrapAddDiv
+                | Self::BuggyUnderflowEq
+                | Self::BuggyUnguardedSubSum
+                | Self::BuggyU8AddGt255
+                | Self::BuggyU8Ne256
+                | Self::BuggyWhileBreakDiv
+                | Self::BuggySignedForRangeDiv
+                | Self::BuggyForMutEndDiv
+                | Self::BuggyMatchShadowDiv
+                | Self::BuggyIfShadowEscapeDiv
+                | Self::BuggyFieldU8WrapDiv
+                | Self::BuggyWhileMutBorrowMonotoneDiv
+                | Self::BuggyWhileDoubleStepWrapDiv
+                | Self::BuggyRequiresElseEnsuresDiv
+                | Self::BuggyU64LtZeroSignedDiv
+                | Self::BuggySelfShadowEnsuresDiv
+                | Self::BuggyU64EqNegOneDiv
+                | Self::BuggyBitNotU8Gt255Div
+                | Self::BuggyIfCondMutDiv
+                | Self::BuggyU8LetAddGt255Div
+                | Self::BuggyI8LetBitAndGt127Div
+                | Self::BuggyI8LetShl128Div
+                | Self::BuggyArrU8ElemShiftDiv
+                | Self::BuggyDivConstShiftDiv
+                | Self::BuggySignedArrElemAddDiv
+                | Self::BuggyU64MaxMulWrapDiv
+                | Self::BuggyMixedU64I64DivZero
+                | Self::BuggyMixedU64DivNegOneMin
+                | Self::BuggyMixedI64MinDivU64Max
+                | Self::BuggySelfAssignIncDiv
+                | Self::BuggyIndexAssignDivZero
+                | Self::BuggyIndexAssignShiftU8
+                | Self::BuggyIndexAssignI64MinDiv
+                | Self::BuggyMixedDivAssignZero
+                | Self::BuggyAndLhsMutDiv
+                | Self::BuggyOrLhsMutDiv
+                | Self::BuggyForEndMutStartDiv
+                | Self::BuggyMatchCallU8Shift
+        )
+    }
+}
+
+fn generate_case(idx: usize) -> (String, String, CaseKind) {
+    let fn_name = format!("case_{idx}");
+    let k = (idx % 12) + 1;
+    let arr_len = (idx % 8) + 4;
+    let src = match idx % 16 {
+        0 => (
+            format!(
+                "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    (a / b) + {k}\n}}\n"
+            ),
+            CaseKind::DivU64Guarded,
+        ),
+        1 => (
+            format!(
+                "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    a % b\n}}\n"
+            ),
+            CaseKind::RemU64Guarded,
+        ),
+        2 => (
+            format!(
+                "pub fn {fn_name}(x: U8, s: U32) -> U64 ! {{}} requires s < 8 {{\n    x << s\n}}\n"
+            ),
+            CaseKind::ShiftU8Guarded,
+        ),
+        3 => (
+            format!(
+                "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 16 {{\n    x >> s\n}}\n"
+            ),
+            CaseKind::ShiftU16Guarded,
+        ),
+        4 => (
+            format!(
+                "pub fn {fn_name}(x: U32, s: U32) -> U32 ! {{}} requires s < 32 {{\n    x << s\n}}\n"
+            ),
+            CaseKind::ShiftU32Guarded,
+        ),
+        5 => (
+            format!(
+                "pub fn {fn_name}(x: U64, s: U64) -> U64 ! {{}} requires s < 64 {{\n    x >> s\n}}\n"
+            ),
+            CaseKind::ShiftU64Guarded,
+        ),
+        6 => (
+            format!(
+                "pub fn {fn_name}(a: I32, b: I32) -> I32 ! {{}} requires b != 0 && a > -1000 {{\n    a / b\n}}\n"
+            ),
+            CaseKind::DivI32Guarded,
+        ),
+        7 => (
+            format!(
+                "pub fn {fn_name}(a: I64, b: I64) -> I64 ! {{}} requires b != 0 && a > -1000 {{\n    a / b\n}}\n"
+            ),
+            CaseKind::DivI64Guarded,
+        ),
+        8 => {
+            if (idx / 16).is_multiple_of(2) {
+                (
+                    format!(
+                        "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i < {arr_len} {{\n    let a: [U64; {arr_len}] = [1; {arr_len}]\n    a[i]\n}}\n"
+                    ),
+                    CaseKind::ArrIdxU32Guarded,
+                )
+            } else {
+                (
+                    format!(
+                        "pub fn {fn_name}(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {{}} requires i < 8 && j < 4 {{\n    m[i][j]\n}}\n"
+                    ),
+                    CaseKind::Matrix2dIdxGuarded,
+                )
+            }
+        }
+        9 => {
+            if (idx / 16).is_multiple_of(2) {
+                (
+                    format!(
+                        "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [2; {arr_len}]\n    let i: U32 = 0\n    let acc: U64 = 0\n    while i < lim {{\n        acc = acc + a[i]\n        i += 1\n    }}\n    acc\n}}\n"
+                    ),
+                    CaseKind::WhileSumGuarded,
+                )
+            } else {
+                (
+                    format!(
+                        "pub fn {fn_name}(d: U64, s: U32) -> U64 ! {{}} requires d != 0 && s < 8 {{\n    let a: [U64; 4] = [100; 4]\n    let b: [U8; 4] = [1; 4]\n    a[0] /= d\n    b[0] <<= s\n    a[0] + b[0]\n}}\n"
+                    ),
+                    CaseKind::IndexAssignOpGuarded,
+                )
+            }
+        }
+        10 => (
+            format!(
+                "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [3; {arr_len}]\n    let acc: U64 = 0\n    for i in 0..lim {{\n        acc = acc + a[i]\n    }}\n    acc\n}}\n"
+            ),
+            CaseKind::ForSumGuarded,
+        ),
+        11 => {
+            let cap = 100 + (idx as u64) * 3;
+            let twice = cap * 2;
+            (
+                format!(
+                    "pub fn {fn_name}(x: U32, y: U32) -> U32 ! {{}} requires x <= {cap} && y <= {cap} ensures result <= {twice} {{\n    x + y\n}}\n"
+                ),
+                CaseKind::EnsuresAddGuarded,
+            )
+        }
+        12 => match (idx / 16) % 5 {
+            0 => (
+                format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
+                CaseKind::BuggyDiv,
+            ),
+            1 => (
+                format!(
+                    "pub fn {fn_name}(a: [I64; 4]) -> I64 ! {{}} {{\n    100 / (((a[0] + 1) / 2) + 1)\n}}\n"
+                ),
+                CaseKind::BuggySignedArrElemAddDiv,
+            ),
+            2 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let m: U64 = 18446744073709551615 * 18446744073709551615\n    100 / (m - 1)\n}}\n"
+                ),
+                CaseKind::BuggyU64MaxMulWrapDiv,
+            ),
+            3 => (
+                format!(
+                    "pub fn {fn_name}(a: &mut [U8; 4], s: U32) -> Unit ! {{}} requires s < 16 {{\n    a[0] <<= s\n}}\n"
+                ),
+                CaseKind::BuggyIndexAssignShiftU8,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> Bool ! {{}} requires b.val == 1 {{\n    (b.val != 0 && reset_box(&mut b) == 0) && (100 / b.val > 0)\n}}\n"
+                ),
+                CaseKind::BuggyAndLhsMutDiv,
+            ),
+        },
+        13 => match (idx / 16) % 6 {
+            0 => (
+                format!(
+                    "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
+                ),
+                CaseKind::BuggyShiftU32,
+            ),
+            1 => (
+                format!(
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        return 100 / (u / s)\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyMixedU64I64DivZero,
+            ),
+            2 => (
+                format!(
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if s == -1 {{\n        return u / s\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyMixedU64DivNegOneMin,
+            ),
+            3 => (
+                format!(
+                    "pub fn {fn_name}(a: &mut [I64; 4]) -> Unit ! {{}} {{\n    a[0] /= -1\n}}\n"
+                ),
+                CaseKind::BuggyIndexAssignI64MinDiv,
+            ),
+            4 => (
+                format!(
+                    "pub fn {fn_name}(u: U64, s: I64) -> U64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        u /= s\n        return 100 / u\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyMixedDivAssignZero,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> Bool ! {{}} requires b.val == 1 {{\n    (b.val == 0 || reset_box(&mut b) != 0) || (100 / b.val > 0)\n}}\n"
+                ),
+                CaseKind::BuggyOrLhsMutDiv,
+            ),
+        },
+        14 => match (idx / 16) % 6 {
+            0 => (
+                format!(
+                    "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
+                ),
+                CaseKind::BuggyShiftU16,
+            ),
+            1 => (
+                format!(
+                    "pub fn {fn_name}(s: I64, u: U64) -> I64 ! {{}} {{\n    if u > 0 {{\n        return s / u\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyMixedI64MinDivU64Max,
+            ),
+            2 => (
+                format!(
+                    "pub fn {fn_name}(x: U32) -> U32 ! {{}} requires x < 10 {{\n    x = x + 1\n    10 / 0\n}}\n"
+                ),
+                CaseKind::BuggySelfAssignIncDiv,
+            ),
+            3 => (
+                format!(
+                    "pub fn {fn_name}(a: &mut [U64; 4], d: U64) -> Unit ! {{}} {{\n    a[0] /= d\n}}\n"
+                ),
+                CaseKind::BuggyIndexAssignDivZero,
+            ),
+            4 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    for i in b.val..set_box_10(&mut b) {{\n        if b.val >= 10 {{\n            return 10 / 0\n        }}\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyForEndMutStartDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    match mk_res_u8(x) {{\n        Ok(v) => v << 8,\n        Err(_) => 0,\n    }}\n}}\n"
+                ),
+                CaseKind::BuggyMatchCallU8Shift,
+            ),
+        },
+        _ => match (idx / 16) % 27 {
+            0 => (
+                format!(
+                    "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
+                ),
+                CaseKind::BuggyIdx,
+            ),
+            1 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val > 0 {{\n    let _z = reset_box(&mut b)\n    100 / b.val\n}}\n"
+                ),
+                CaseKind::BuggyMutBorrowDiv,
+            ),
+            2 => (
+                format!(
+                    "pub fn {fn_name}() -> U32 ! {{}} {{\n    let d: U32 = 1\n    loop {{\n        d = 0\n        break\n    }}\n    100 / d\n}}\n"
+                ),
+                CaseKind::BuggyLoopDiv,
+            ),
+            3 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x >= 1 {{\n    10 / (x + 1)\n}}\n"
+                ),
+                CaseKind::BuggyWrapAddDiv,
+            ),
+            4 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x == 0 {{\n    if x - 1 == 18446744073709551615 {{\n        return 1 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyUnderflowEq,
+            ),
+            5 => (
+                format!(
+                    "pub fn {fn_name}(a: [U64; 11], x: U32, y: U32) -> U64 ! {{}} {{\n    if x <= 10 - y {{\n        return a[x + y]\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyUnguardedSubSum,
+            ),
+            6 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} requires x == 255 {{\n    if x + 1 > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU8AddGt255,
+            ),
+            7 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if x != 256 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU8Ne256,
+            ),
+            8 => (
+                format!(
+                    "pub fn {fn_name}() -> U32 ! {{}} {{\n    let i: U32 = 0\n    while i < 10 {{\n        break\n    }}\n    if i < 10 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileBreakDiv,
+            ),
+            9 => (
+                format!(
+                    "pub fn {fn_name}() -> I64 ! {{}} {{\n    for i in -3..3 {{\n        let _q: I64 = 10 / i\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggySignedForRangeDiv,
+            ),
+            10 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let n: U64 = 4\n    for i in 0..n {{\n        let q: U64 = 10 / (n - i)\n        n = 1\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyForMutEndDiv,
+            ),
+            11 => (
+                format!(
+                    "pub fn {fn_name}(a: U32) -> U32 ! {{}} {{\n    let x: U32 = 1\n    let r: Result<U32, U32> = Ok(a)\n    match r {{\n        Ok(x) => 10 / x,\n        Err(_) => 0,\n    }}\n}}\n"
+                ),
+                CaseKind::BuggyMatchShadowDiv,
+            ),
+            12 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool, a: U32) -> U32 ! {{}} {{\n    let x: U32 = a\n    if flag {{\n        let x: U32 = 1\n    }} else {{\n        return 0\n    }}\n    10 / x\n}}\n"
+                ),
+                CaseKind::BuggyIfShadowEscapeDiv,
+            ),
+            13 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxU8) -> U32 ! {{}} {{\n    b.x = 255\n    b.x += 1\n    10 / b.x\n}}\n"
+                ),
+                CaseKind::BuggyFieldU8WrapDiv,
+            ),
+            14 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    while b.val < 10 {{\n        let _z = reset_box(&mut b)\n        let _q: U32 = 100 / b.val\n        b.val += 1\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileMutBorrowMonotoneDiv,
+            ),
+            15 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let i: U8 = 16\n    while i < 200 {{\n        i += 60\n        i += 60\n        let _q: U64 = 10 / i\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileDoubleStepWrapDiv,
+            ),
+            16 => (
+                format!(
+                    "pub fn {fn_name}(x: U32) -> U32 ! {{}} {{\n    let r: U32 = guarded_nz(x)\n    10 / r\n}}\n"
+                ),
+                CaseKind::BuggyRequiresElseEnsuresDiv,
+            ),
+            17 => (
+                format!(
+                    "pub fn {fn_name}(x: U64, y: I64) -> U64 ! {{}} requires y == 0 {{\n    if x < y {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU64LtZeroSignedDiv,
+            ),
+            18 => (
+                format!(
+                    "pub fn {fn_name}() -> U32 ! {{}} {{\n    let x: U32 = 1\n    let x: U32 = dec_nonzero(x)\n    10 / x\n}}\n"
+                ),
+                CaseKind::BuggySelfShadowEnsuresDiv,
+            ),
+            19 => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    if x == -1 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU64EqNegOneDiv,
+            ),
+            20 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if ~x > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyBitNotU8Gt255Div,
+            ),
+            21 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    if b.val != 0 && reset_box(&mut b) == 0 {{\n        return 100 / b.val\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyIfCondMutDiv,
+            ),
+            22 => (
+                format!(
+                    "pub fn {fn_name}(a: U8, b: U8) -> U64 ! {{}} requires a == 200 && b == 200 {{\n    let m = a + b\n    if m > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU8LetAddGt255Div,
+            ),
+            23 => (
+                format!(
+                    "pub fn {fn_name}(a: I8, b: I8) -> U64 ! {{}} requires a == -1 && b == -1 {{\n    let m = a & b\n    if m > 127 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyI8LetBitAndGt127Div,
+            ),
+            24 => (
+                format!(
+                    "pub fn {fn_name}(a: I8, s: I8) -> U64 ! {{}} requires a == 1 && s == 7 {{\n    let m = a << s\n    if m == 128 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyI8LetShl128Div,
+            ),
+            25 => (
+                format!(
+                    "pub fn {fn_name}(a: [U8; 4], i: U32) -> U64 ! {{}} requires i < 4 {{\n    a[i] << 8\n}}\n"
+                ),
+                CaseKind::BuggyArrU8ElemShiftDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 32\n}}\n"
+                ),
+                CaseKind::BuggyDivConstShiftDiv,
+            ),
+        },
+    };
+    (fn_name, src.0, src.1)
+}
+
+fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) {
+    let arr_len = (idx % 8) + 4;
+    let cap = 100 + (idx as u64) * 3;
+    match kind {
+        CaseKind::DivU64Guarded | CaseKind::RemU64Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(0u, 1u);\n    sink ^= sn_{name}(UINT64_MAX, 1u);\n    sink ^= sn_{name}(UINT64_MAX, UINT64_MAX);\n    sink ^= sn_{name}(123456u, 7u);\n"
+            ));
+        }
+        CaseKind::ShiftU8Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(255u, 0u);\n    sink ^= sn_{name}(1u, 7u);\n"
+            ));
+        }
+        CaseKind::ShiftU16Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(65535u, 0u);\n    sink ^= sn_{name}(65535u, 15u);\n"
+            ));
+        }
+        CaseKind::ShiftU32Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(UINT32_MAX, 0u);\n    sink ^= (uint64_t)sn_{name}(1u, 31u);\n    sink ^= (uint64_t)sn_{name}(42u, 17u);\n"
+            ));
+        }
+        CaseKind::ShiftU64Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(UINT64_MAX, 0u);\n    sink ^= sn_{name}(UINT64_MAX, 63u);\n    sink ^= sn_{name}(42u, 17u);\n"
+            ));
+        }
+        CaseKind::DivI32Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(-999, -1);\n    sink ^= (uint64_t)sn_{name}(12345, 7);\n"
+            ));
+        }
+        CaseKind::DivI64Guarded => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(-999, -1);\n    sink ^= (uint64_t)sn_{name}(12345, 7);\n"
+            ));
+        }
+        CaseKind::ArrIdxU32Guarded => {
+            let last = arr_len - 1;
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(0u);\n    sink ^= sn_{name}({last}u);\n"
+            ));
+        }
+        CaseKind::Matrix2dIdxGuarded => {
+            drv.push_str(&format!(
+                "    {{\n        srx_arr_arr_u64_4_8_t mat_{idx} = {{{{0}}}};\n        mat_{idx}.data[0].data[0] = 11u;\n        mat_{idx}.data[7].data[3] = 99u;\n        sink ^= sn_{name}(mat_{idx}, 0u, 0u);\n        sink ^= sn_{name}(mat_{idx}, 7u, 3u);\n    }}\n"
+            ));
+        }
+        CaseKind::WhileSumGuarded | CaseKind::ForSumGuarded => {
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(0u);\n    sink ^= sn_{name}({arr_len}u);\n"
+            ));
+        }
+        CaseKind::IndexAssignOpGuarded => {
+            drv.push_str(&format!(
+                "    sink ^= sn_{name}(1u, 0u);\n    sink ^= sn_{name}(7u, 7u);\n"
+            ));
+        }
+        CaseKind::EnsuresAddGuarded => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(0u, 0u);\n    sink ^= (uint64_t)sn_{name}({cap}u, {cap}u);\n"
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// Runs batched differential soundness checks across `config.count` generated programs.
+pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessReport, String> {
+    if config.count == 0 {
+        return Err("soundness --count must be >= 1".to_owned());
+    }
+    let start = Instant::now();
+    let cc = detect_cc();
+    let ubsan_enabled = if let Some(ref compiler) = cc {
+        let probe_dir = TempDir::new("ubprobe")?;
+        cc_supports_ubsan(compiler, &probe_dir.path)
+    } else {
+        false
+    };
+
+    let mut total_proved = 0usize;
+    let mut total_buggy = 0usize;
+    let mut c11_batches = 0usize;
+    let mut c11_executed_fns = 0usize;
+    let mut solver_checked_fns = 0usize;
+    let mut solver_queries = 0usize;
+    let mut seen_by_kind: BTreeMap<CaseKind, usize> = BTreeMap::new();
+
+    let mut batch_start = 0usize;
+    let mut batch_idx = 0usize;
+    while batch_start < config.count {
+        let batch_end = batch_start.saturating_add(BATCH_SIZE).min(config.count);
+        let batch_len = batch_end - batch_start;
+        let batch_label = format!("soundness_batch_{batch_idx}.sn");
+
+        let mut combined_sn = String::from(PRELUDE);
+        combined_sn.push('\n');
+        let mut cases = Vec::with_capacity(batch_len);
+        for idx in batch_start..batch_end {
+            let (name, src, kind) = generate_case(idx);
+            combined_sn.push_str(&src);
+            combined_sn.push('\n');
+            cases.push((idx, name, src, kind));
+        }
+
+        let v1_report = verify_source(&batch_label, &combined_sn, &VerifyConfig::default())
+            .map_err(|d| format!("batch {batch_idx} check failed: {d:?}"))?;
+        if v1_report.functions.len() != batch_len + PRELUDE_FN_COUNT {
+            return Err(format!(
+                "batch {batch_idx}: expected {} functions, got {}",
+                batch_len + PRELUDE_FN_COUNT,
+                v1_report.functions.len()
+            ));
+        }
+
+        let smt_report =
+            emit_source_smt2(&batch_label, &combined_sn, TargetProfile::default(), false)
+                .map_err(|d| format!("batch {batch_idx} smt2 emit failed: {d:?}"))?;
+        if smt_report.obligations.is_empty() {
+            return Err(format!("batch {batch_idx}: empty SMT2 obligation set"));
+        }
+        for obl in &smt_report.obligations {
+            if !obl.script.contains("(set-logic QF_BV)") {
+                return Err(format!(
+                    "batch {batch_idx}: missing QF_BV logic in {}",
+                    obl.fn_name
+                ));
+            }
+        }
+
+        let mut proved_cases = Vec::new();
+        for (idx, name, _src, kind) in &cases {
+            let rep = v1_report
+                .find_fn(name)
+                .ok_or_else(|| format!("batch {batch_idx}: missing {name} in report"))?;
+            if kind.is_buggy() {
+                if rep.verdict == VerifyVerdict::Proved {
+                    return Err(format!(
+                        "SOUNDNESS BUG: V1 proved buggy function {name} (idx={idx}): {rep:#?}"
+                    ));
+                }
+                total_buggy = total_buggy.saturating_add(1);
+            } else {
+                if rep.verdict != VerifyVerdict::Proved {
+                    return Err(format!(
+                        "expected guarded function {name} (idx={idx}) proved, got {rep:#?}"
+                    ));
+                }
+                total_proved = total_proved.saturating_add(1);
+                proved_cases.push((*idx, name.clone(), *kind));
+            }
+        }
+
+        if let Some(ref solver) = config.solver_path
+            && config.solver_samples_per_kind > 0
+        {
+            let mut kind_by_fn: BTreeMap<String, CaseKind> = BTreeMap::new();
+            for (_idx, name, _src, kind) in &cases {
+                let count = seen_by_kind.entry(*kind).or_insert(0);
+                if *count < config.solver_samples_per_kind {
+                    kind_by_fn.insert(name.clone(), *kind);
+                    *count = count.saturating_add(1);
+                }
+            }
+            if !kind_by_fn.is_empty() {
+                let mut queries_by_fn: BTreeMap<String, Vec<SolverAnswer>> = BTreeMap::new();
+                for obl in &smt_report.obligations {
+                    if kind_by_fn.contains_key(&obl.fn_name) {
+                        let ans =
+                            run_smt2_query(solver, &obl.script, config.rlimit, config.timeout_ms);
+                        solver_queries = solver_queries.saturating_add(1);
+                        queries_by_fn
+                            .entry(obl.fn_name.clone())
+                            .or_default()
+                            .push(ans);
+                    }
+                }
+                for (fn_name, kind) in &kind_by_fn {
+                    let answers = queries_by_fn.get(fn_name).ok_or_else(|| {
+                        format!("batch {batch_idx}: missing SMT queries for sampled {fn_name}")
+                    })?;
+                    if answers.is_empty() {
+                        return Err(format!(
+                            "batch {batch_idx}: empty SMT query set for {fn_name}"
+                        ));
+                    }
+                    solver_checked_fns = solver_checked_fns.saturating_add(1);
+                    if kind.is_buggy() {
+                        if answers.iter().all(|a| *a == SolverAnswer::Unsat) {
+                            return Err(format!(
+                                "SOUNDNESS BUG: live solver returned Unsat on all queries for buggy {fn_name}: {answers:?}"
+                            ));
+                        }
+                    } else if *kind != CaseKind::WhileSumGuarded
+                        && !answers.iter().all(|a| *a == SolverAnswer::Unsat)
+                    {
+                        return Err(format!(
+                            "expected live solver Unsat for guarded loop-free {fn_name}, got {answers:?}"
+                        ));
+                    }
+                }
+            }
+        } else {
+            for (_idx, _name, _src, kind) in &cases {
+                seen_by_kind.entry(*kind).or_insert(0);
+            }
+        }
+
+        if let Some(ref compiler) = cc
+            && !proved_cases.is_empty()
+        {
+            let mut proved_sn = String::new();
+            for (_idx, _name, src, kind) in &cases {
+                if !kind.is_buggy() {
+                    proved_sn.push_str(src);
+                    proved_sn.push('\n');
+                }
+            }
+            let module = srx_sn::check_source_with_profile(
+                "proved_batch.sn",
+                &proved_sn,
+                TargetProfile::default(),
+            )
+            .map_err(|d| format!("batch {batch_idx} proved check failed: {d:?}"))?;
+            let c11_opts = C11Options {
+                contract_mode: ContractMode::Trap,
+                emit_trap_shim: true,
+                ..C11Options::default()
+            };
+            let c11_out = emit_c11_with_options(&module, "proved_batch", c11_opts)
+                .map_err(|d| format!("batch {batch_idx} emit_c11 failed: {d:?}"))?;
+
+            let tmp = TempDir::new(&format!("batch-{batch_idx}"))?;
+            let c_path = tmp.path.join("proved_batch.c");
+            let h_path = tmp.path.join("proved_batch.h");
+            fs::write(&c_path, &c11_out.c_source).map_err(|e| e.to_string())?;
+            fs::write(&h_path, &c11_out.header_source).map_err(|e| e.to_string())?;
+            let shim_path = c11_out.trap_shim_c.as_ref().map(|shim| {
+                let p = tmp.path.join("sn_trap_shim.c");
+                let _ = fs::write(&p, shim);
+                p
+            });
+
+            let mut drv = String::new();
+            drv.push_str(
+                "#include \"proved_batch.h\"\n#include <stdint.h>\n#include <stdio.h>\n\n",
+            );
+            drv.push_str("int main(void) {\n");
+            drv.push_str("    volatile uint64_t sink = 0u;\n");
+            for (idx, name, kind) in &proved_cases {
+                append_driver_call(&mut drv, *idx, name, *kind);
+            }
+            drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");
+            let drv_path = tmp.path.join("driver.c");
+            fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+
+            let bin_path = tmp
+                .path
+                .join(format!("soundness_bin{}", std::env::consts::EXE_SUFFIX));
+            let mut cmd = Command::new(compiler);
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+            ]);
+            if ubsan_enabled {
+                cmd.arg("-fsanitize=undefined");
+            }
+            cmd.arg("-I").arg(&tmp.path).arg(&c_path).arg(&drv_path);
+            if let Some(ref sp) = shim_path {
+                cmd.arg(sp);
+            }
+            cmd.arg("-o").arg(&bin_path);
+            let compile = cmd
+                .output()
+                .map_err(|e| format!("batch {batch_idx} cc spawn failed: {e}"))?;
+            if !compile.status.success() {
+                return Err(format!(
+                    "batch {batch_idx} C11 compile failed:\n{}",
+                    String::from_utf8_lossy(&compile.stderr)
+                ));
+            }
+            let run = Command::new(&bin_path)
+                .output()
+                .map_err(|e| format!("batch {batch_idx} soundness_bin run failed: {e}"))?;
+            if !run.status.success() {
+                return Err(format!(
+                    "batch {batch_idx} C11 soundness run trapped (ubsan={ubsan_enabled}):\nstdout: {}\nstderr: {}",
+                    String::from_utf8_lossy(&run.stdout),
+                    String::from_utf8_lossy(&run.stderr)
+                ));
+            }
+            if !String::from_utf8_lossy(&run.stdout).contains("SOUNDNESS_OK") {
+                return Err(format!("batch {batch_idx}: missing SOUNDNESS_OK marker"));
+            }
+            c11_batches = c11_batches.saturating_add(1);
+            c11_executed_fns = c11_executed_fns.saturating_add(proved_cases.len());
+        }
+
+        batch_start = batch_end;
+        batch_idx = batch_idx.saturating_add(1);
+    }
+
+    let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+    debug_assert_eq!(CASE_KIND_COUNT, 58);
+    Ok(SoundnessReport {
+        total_programs: config.count,
+        proved_programs: total_proved,
+        buggy_programs: total_buggy,
+        case_kinds: seen_by_kind.len(),
+        c11_batches,
+        c11_executed_fns,
+        ubsan_enabled,
+        solver_checked_fns,
+        solver_queries,
+        disagreements: 0,
+        elapsed_ms,
+    })
+}

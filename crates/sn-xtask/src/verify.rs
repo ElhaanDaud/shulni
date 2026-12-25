@@ -25,6 +25,11 @@ pub enum VerifyAction {
         out_dir: PathBuf,
         all: bool,
     },
+    Soundness {
+        count: usize,
+        solver_samples: Option<usize>,
+        no_solver: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +53,10 @@ pub fn print_usage() {
     println!("  stdlib                  Run Verify Lane V1/V2 on all 4 stdlib/ packages");
     println!("  emit-smt2 <file|sn.toml> --out-dir <dir> [--all]");
     println!("                          Export QF_BV SMT-LIB 2.6 queries (Verify Lane V2 Phase 1)");
+    println!("  soundness [--count <n>] [--solver-samples <n>] [--no-solver]");
+    println!(
+        "                          Run batched C11+UBSan differential soundness gate (default: 500)"
+    );
     println!("  --lane=v1|v2            Select verification lane (default: v1)");
     println!("  --cvc5 <path>           Path to optional out-of-process cvc5 binary");
     println!("  --rlimit <n>            Deterministic cvc5 resource limit (default: 100000)");
@@ -82,6 +91,9 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     let mut sarif = false;
     let mut summary = false;
     let mut all = false;
+    let mut no_solver = false;
+    let mut count: Option<usize> = None;
+    let mut solver_samples: Option<usize> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut strict_no_trap = false;
@@ -97,7 +109,31 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
             "--sarif" => sarif = true,
             "--summary" => summary = true,
             "--all" => all = true,
+            "--no-solver" => no_solver = true,
             "--strict-no-trap" => strict_no_trap = true,
+            "--count" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --count.".to_owned());
+                };
+                let n = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --count value '{val}'."))?;
+                if n == 0 {
+                    return Err("--count must be >= 1.".to_owned());
+                }
+                count = Some(n);
+            }
+            "--solver-samples" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --solver-samples.".to_owned());
+                };
+                let n = val
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --solver-samples value '{val}'."))?;
+                solver_samples = Some(n);
+            }
             "--lane" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -213,6 +249,19 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 return Err("Missing --out-dir <dir> for 'verify emit-smt2'.".to_owned());
             };
             VerifyAction::EmitSmt2 { path, out_dir, all }
+        }
+        "soundness" => {
+            if let Some(extra) = target {
+                return Err(format!(
+                    "Unexpected path argument '{}' for 'verify soundness'.",
+                    extra.display()
+                ));
+            }
+            VerifyAction::Soundness {
+                count: count.unwrap_or(500),
+                solver_samples,
+                no_solver,
+            }
         }
         other => return Err(format!("Unknown verify subcommand: '{other}'.")),
     };
@@ -404,6 +453,47 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                 ))
             }
         }
+        VerifyAction::Soundness {
+            count,
+            solver_samples,
+            no_solver,
+        } => {
+            let manifest = build_sn_verify(repo_root)?;
+            let mut cmd = Command::new("cargo");
+            cmd.args(["run", "--quiet", "--manifest-path"])
+                .arg(&manifest)
+                .args(["--", "soundness", "--count"])
+                .arg(count.to_string());
+            if let Some(samples) = solver_samples {
+                cmd.arg("--solver-samples").arg(samples.to_string());
+            }
+            if *no_solver {
+                cmd.arg("--no-solver");
+            }
+            if let Some(ref cvc5) = parsed.cvc5 {
+                cmd.arg("--cvc5").arg(cvc5);
+            }
+            if let Some(rlimit) = parsed.rlimit {
+                cmd.arg("--rlimit").arg(rlimit.to_string());
+            }
+            if let Some(timeout_ms) = parsed.timeout_ms {
+                cmd.arg("--timeout-ms").arg(timeout_ms.to_string());
+            }
+            if parsed.json {
+                cmd.arg("--json");
+            }
+            let status = cmd
+                .status()
+                .map_err(|e| format!("Failed spawning sn-verify soundness: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "sn-verify soundness failed with exit {:?}.",
+                    status.code()
+                ))
+            }
+        }
     }
 }
 
@@ -503,6 +593,34 @@ mod tests {
         } else {
             panic!("expected valid sarif/summary parse");
         }
+
+        let snd_default = parse_args(&strs(&["soundness"]));
+        assert_eq!(
+            snd_default.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::Soundness {
+                count: 500,
+                solver_samples: None,
+                no_solver: false,
+            })
+        );
+
+        let snd = parse_args(&strs(&[
+            "soundness",
+            "--count",
+            "10000",
+            "--solver-samples",
+            "1",
+            "--no-solver",
+            "--json",
+        ]));
+        assert_eq!(
+            snd.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::Soundness {
+                count: 10_000,
+                solver_samples: Some(1),
+                no_solver: true,
+            })
+        );
     }
 
     #[test]
@@ -511,6 +629,10 @@ mod tests {
         assert!(parse_args(&strs(&["check"])).is_err());
         assert!(parse_args(&strs(&["pkg-check"])).is_err());
         assert!(parse_args(&strs(&["stdlib", "extra.toml"])).is_err());
+        assert!(parse_args(&strs(&["soundness", "extra.sn"])).is_err());
+        assert!(parse_args(&strs(&["soundness", "--count", "0"])).is_err());
+        assert!(parse_args(&strs(&["soundness", "--count", "abc"])).is_err());
+        assert!(parse_args(&strs(&["soundness", "--solver-samples"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir"])).is_err());

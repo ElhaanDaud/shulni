@@ -1,8 +1,9 @@
 //! `sn-verify` CLI — Verify Lane V1 static checker and Verify Lane V2 `cvc5` / `emit-smt2`.
 
 use sn_verify::{
-    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, VerifyConfig, VerifyLane, emit_package_smt2,
-    emit_source_smt2, to_sarif_multi, verify_package, verify_source, write_smt2_report,
+    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SoundnessConfig, VerifyConfig, VerifyLane,
+    emit_package_smt2, emit_source_smt2, run_differential_soundness, soundness, to_sarif_multi,
+    verify_package, verify_source, write_smt2_report,
 };
 use std::env;
 use std::ffi::OsStr;
@@ -22,7 +23,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {
         eprintln!(
-            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir>> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
+            "usage: sn-verify <check <file.sn> | pkg-check <sn.toml> | emit-smt2 <file.sn|sn.toml> --out-dir <dir> | soundness [--count <n>]> [--lane=v1|v2] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--solver-samples <n>] [--no-solver] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap] [--all]"
         );
         return ExitCode::from(2);
     }
@@ -35,6 +36,9 @@ fn main() -> ExitCode {
     let mut summary = false;
     let mut all = false;
     let mut strict_no_trap = false;
+    let mut no_solver = false;
+    let mut soundness_count: usize = 500;
+    let mut solver_samples: usize = 2;
     let mut cache_dir: Option<PathBuf> = None;
     let mut lane = VerifyLane::V1;
     let mut cvc5_path: Option<PathBuf> = None;
@@ -48,6 +52,31 @@ fn main() -> ExitCode {
             "--summary" => summary = true,
             "--all" => all = true,
             "--strict-no-trap" => strict_no_trap = true,
+            "--no-solver" => no_solver = true,
+            "--count" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: missing value for --count");
+                    return ExitCode::from(2);
+                };
+                let Ok(n) = val.parse::<usize>() else {
+                    eprintln!("error: invalid --count '{val}'");
+                    return ExitCode::from(2);
+                };
+                soundness_count = n;
+            }
+            "--solver-samples" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("error: missing value for --solver-samples");
+                    return ExitCode::from(2);
+                };
+                let Ok(n) = val.parse::<usize>() else {
+                    eprintln!("error: invalid --solver-samples '{val}'");
+                    return ExitCode::from(2);
+                };
+                solver_samples = n;
+            }
             "--lane" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -123,6 +152,43 @@ fn main() -> ExitCode {
             path => targets.push(PathBuf::from(path)),
         }
         i += 1;
+    }
+
+    if cmd == "soundness" {
+        if !targets.is_empty() {
+            eprintln!("error: soundness does not accept positional input paths");
+            return ExitCode::from(2);
+        }
+        let solver_path = if no_solver {
+            None
+        } else {
+            cvc5_path.or_else(soundness::detect_live_solver)
+        };
+        let cfg = SoundnessConfig {
+            count: soundness_count,
+            solver_path,
+            solver_samples_per_kind: solver_samples,
+            rlimit,
+            timeout_ms,
+        };
+        return match run_differential_soundness(&cfg) {
+            Ok(rep) => {
+                if json {
+                    println!("{}", rep.to_json());
+                } else {
+                    println!("{}", rep.to_summary());
+                }
+                if rep.disagreements == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                }
+            }
+            Err(msg) => {
+                eprintln!("error: {msg}");
+                ExitCode::from(1)
+            }
+        };
     }
 
     if targets.is_empty() {

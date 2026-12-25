@@ -9,6 +9,7 @@ pub mod domain;
 pub mod falsify;
 pub mod report;
 pub mod smt2;
+pub mod soundness;
 
 pub use analyzer::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
 pub use cvc5::{DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, MAX_RLIMIT, SolverAnswer};
@@ -17,6 +18,7 @@ pub use smt2::{
     Smt2EmitReport, Smt2Obligation, emit_module_smt2, emit_package_smt2, emit_source_smt2,
     write_smt2_report,
 };
+pub use soundness::{SoundnessConfig, SoundnessReport, run_differential_soundness};
 
 use srx_sn::frontend::Diagnostic;
 use srx_sn::inspect::scrub_secret_text;
