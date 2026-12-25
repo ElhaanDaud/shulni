@@ -48,6 +48,8 @@ flowchart LR
 
 The analyzer refines states along `if` branches, early `return` paths, and short-circuit `&&` or `||` expressions. It adds wrap-safe `(x + k) < y` offset refinement, bounded 1-hop difference propagation, and sound monotone `while`-loop induction bounds.
 
+It models 64-bit wrapping arithmetic in `eval_interval` and `falsify.rs`, matching `Backend Tier 1` ISO C11. It guards constant-subtraction patterns (`C - y`) against underflow, enforces exact narrow shift widths, and havocs `&mut` borrows and `loop`-mutated variables.
+
 * **Seam guards (`requires ... else <err>`):** The analyzer checks guard and fallback obligations on the failing branch while skipping `` `ensures` ``, then refines the passing branch for the body.
 * **Interprocedural summaries:** A non-recursive two-pass analyzer extracts proved `` `ensures` `` clauses, `Ok(...)` and scalar bounds, `Handle::index()` bounds, `Result` predicates, and parameter diffs. Callers apply these facts only after proving every plain `requires`.
 
@@ -87,7 +89,7 @@ The falsifier skips inputs that fail `requires`. It skips unconstrained synthesi
 
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` return `unsupported` without symbolic or concrete evaluation.
 * **`K-INV-12` hygiene:** Counterexamples pass `srx_sn::inspect::scrub_secret_text` so secrets, host paths, and 64-character hex hashes never leak.
-* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.2` isolates entries after precision upgrades. Writes use temporary files plus atomic rename.
+* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.4` isolates entries after soundness and precision updates. Writes use temporary files plus atomic rename.
 
 ---
 
@@ -107,8 +109,8 @@ Exit codes are `0` when zero functions fail, `1` when any function is `refuted`,
 
 ## Verification Plan
 
-* Run `cargo test --manifest-path crates/sn-verify/Cargo.toml` against `stdlib/sn-base/sn.toml`.
-* Confirm `trap_mul_u64`, `trap_div_u64`, `trap_rem_u64`, `arena_alloc_zeroed`, and `slab_acquire` report `proved`.
-* Confirm off-by-one indexing, unchecked division, and violated `` `ensures` `` clauses report `refuted` with scrubbed counterexamples.
+* Run `cargo test --manifest-path crates/sn-verify/Cargo.toml` against all four `stdlib/` packages.
+* Confirm `350/350` `stdlib/` functions and `307/307` `@no_trap` functions report `proved` (`0` unknown, `0` refuted).
+* Confirm off-by-one indexing, unchecked division, narrow shift overflows, and violated `` `ensures` `` clauses report `refuted` with scrubbed counterexamples.
 * Confirm `@crypto_leaf` and `Secret<U64>` return `unsupported`, and opaque helpers return `unknown`.
 * Confirm cache hit, cache miss, and body-change invalidation.

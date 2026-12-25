@@ -62,18 +62,22 @@ Each exported query sets `(set-logic QF_BV)` and `(set-option :produce-models tr
 
 ### Arithmetic and Obligation Rules
 
-Operators lower to bit-exact wrapping bit-vectors: `bvadd`, `bvsub`, `bvmul`, `bvand`, `bvor`, `bvxor`, `bvshl`, `bvlshr` / `bvashr`, `bvudiv` / `bvsdiv`, and `bvurem` / `bvsrem`.
+Narrow integer arithmetic promotes to 64-bit bit-vectors (`(_ zero_extend ...)` or `(_ sign_extend ...)`) to match `Backend Tier 1` ISO C11. Comparisons keep narrow widths only when literals fit without truncation; otherwise both operands widen to 64 bits.
+
+Operators lower to bit-exact wrapping bit-vectors: `bvadd`, `bvsub`, `bvmul`, `bvand`, `bvor`, `bvxor`, `bvshl`, `bvlshr`, `bvudiv` / `bvsdiv`, and `bvurem` / `bvsrem`.
 
 Each query asserts entry preconditions and negated obligation formulas, then executes `(check-sat)`. An `unsat` answer proves the obligation within the encoded model.
 
 | Obligation | Negated Assertion Checked for `unsat` |
 | :--- | :--- |
 | `OBL_BOUNDS` | `(or (bvslt idx 0) (bvsge idx len))` for signed, or `(bvuge idx len)` for unsigned. |
-| `OBL_DIV` | `(= rhs 0)`, plus signed `MIN / -1` overflow check. |
+| `OBL_DIV` | `(= rhs 0)`, plus signed `INT64_MIN / -1` overflow check. |
 | `OBL_SHIFT` | `(bvuge count bit_width)` for unsigned, or signed negative count check. |
 | `OBL_ENSURES` | `(not post)` at each normal return path. |
 
 Early returns from `requires ... else <err>` guards skip `` `ensures` `` assertions, matching [rfc-seam-contracts.md](./rfc-seam-contracts.md).
+
+If any path skips encoding for an obligation coordinate, `Verify Lane V2` blocks any `Proved` upgrade for that coordinate.
 
 `while` and `for` loops stay over-approximated with verified `Verify Lane V1` invariants. `Verify Lane V2` never unrolls unbounded loops.
 
@@ -89,9 +93,9 @@ Early returns from `requires ... else <err>` guards skip `` `ensures` `` asserti
 ## Security, Subprocess Hardening, and Cache Isolation
 
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` never emit `.smt2` text or spawn `cvc5`. They return `unsupported`.
-* **Subprocess isolation:** `cvc5` runs via `Command::new` with zero shell invocation. Queries travel over stdin pipes with zero temp files unless `--emit-smt2` is set.
+* **Subprocess isolation:** Solvers run via `Command::new` with zero shell invocation. When `--cvc5` points to a `z3` binary, the runner passes `-smt2 -in rlimit=<N> sat.random_seed=0`. Queries travel over stdin pipes with zero temp files unless `--emit-smt2` is set.
 * **Output cap and hygiene:** Stdout caps at `64 KiB`. Every diagnostic or model string passes `srx_sn::inspect::scrub_secret_text` (`K-INV-12`) before printing.
-* **Isolated `V2` cache:** Cache version `sn-verify-v2.0` hashes `(VERIFIER_VERSION, cvc5_version, rlimit, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Entries save to `<key>.v2` using temporary files and atomic rename so `.v1` and `.v2` entries never collide.
+* **Isolated `V2` cache:** Cache version `sn-verify-v2.3` hashes `(VERIFIER_VERSION_V2, solver_version, rlimit, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Entries save to `<key>.v2` using temporary files and atomic rename so `.v1` and `.v2` entries never collide.
 
 ---
 
@@ -116,7 +120,7 @@ Each `--json` line keeps all `V1` fields and adds `"lane"` and `"solver_rlimit"`
 
 1. **Phase 1 (Implemented — Zero-solver export):** Pure-Rust `crates/sn-verify/src/smt2.rs` and `emit-smt2` export deterministic `.smt2` queries. CI requires zero solver binary.
 2. **Phase 2 (Implemented — Optional `cvc5` runner):** Pure-Rust `crates/sn-verify/src/cvc5.rs` adds `--rlimit`, wall-clock kill, `falsify.rs` replay, `K-INV-12` scrubbing, and `<key>.v2` caching.
-3. **Phase 3 (Post-`G8` soundness gate):** Run `10,000`-program differential testing against `Backend Tier 1` ISO C11 + UBSan and confirm `0` disagreements. A `120`-program baseline harness runs in `crates/sn-verify/tests/verify_soundness_c11.rs`.
+3. **Phase 3 (Post-`G8` soundness gate):** Run `10,000`-program differential testing against `Backend Tier 1` ISO C11 + UBSan and confirm `0` disagreements. A `500`-program harness runs in `crates/sn-verify/tests/verify_soundness_c11.rs` with optional live `cvc5`/`z3` cross-checking. All `159` `stdlib/` `QF_BV` obligations return `unsat` under live `z3`.
 
 ---
 
