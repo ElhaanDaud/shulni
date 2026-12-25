@@ -1026,3 +1026,607 @@ pub fn sum_to(n: I32) -> I64 ! {} {
         ],
     )
 }
+
+const U64_BOUNDARIES: &[u64] = &[
+    0,
+    1,
+    2,
+    127,
+    128,
+    255,
+    32_767,
+    32_768,
+    65_535,
+    0x7FFF_FFFF,
+    0x8000_0000,
+    0xFFFF_FFFF,
+    0x8000_0000_0000_0000,
+    0xFFFF_FFFF_FFFF_FFFF,
+];
+
+const I64_BOUNDARIES: &[i64] = &[
+    -1_000_000,
+    -32_767,
+    -128,
+    -127,
+    -7,
+    -1,
+    0,
+    1,
+    2,
+    127,
+    128,
+    255,
+    32_767,
+    32_768,
+    65_535,
+    0x7FFF_FFFF,
+    0x8000_0000,
+    0xFFFF_FFFF,
+];
+
+struct ExpandedCase {
+    decl: String,
+    c_call: String,
+    js_call: String,
+    is_signed_ret: bool,
+}
+
+fn pick_u64(rng: &mut u64) -> u64 {
+    let r = xorshift64(rng);
+    if (r & 1) == 0 {
+        let idx = (xorshift64(rng) as usize) % U64_BOUNDARIES.len();
+        U64_BOUNDARIES[idx]
+    } else {
+        xorshift64(rng)
+    }
+}
+
+fn pick_i64(rng: &mut u64) -> i64 {
+    let r = xorshift64(rng);
+    if (r & 1) == 0 {
+        let idx = (xorshift64(rng) as usize) % I64_BOUNDARIES.len();
+        I64_BOUNDARIES[idx]
+    } else {
+        // Keep away from I64::MIN literal edge in C11 source generation.
+        let v = xorshift64(rng) as i64;
+        if v == i64::MIN { i64::MIN + 1 } else { v }
+    }
+}
+
+fn expanded_module_preamble(m: usize) -> String {
+    let mp = format!("m{m}");
+    format!(
+        "pub struct M{m}Inner {{\n    x: U32,\n    y: I16,\n}}\n\n\
+         pub struct M{m}Boxed {{\n    inner: M{m}Inner,\n    arr: [U8; 4],\n}}\n\n\
+         pub enum M{m}TagVal {{\n    M{m}Empty,\n    M{m}Small(U32),\n    M{m}Wide(U64),\n}}\n\n\
+         fn opt_step_{mp}(v: U64, ok: Bool) -> Option<U64> ! {{}} {{\n\
+             if ok {{\n        Some(v + 3)\n    }} else {{\n        None\n    }}\n}}\n\n\
+         fn opt_chain_{mp}(v: U64, ok: Bool, c: U64) -> Option<U64> ! {{}} {{\n\
+             let step = opt_step_{mp}(v, ok)?\n    Some(step + c)\n}}\n\n\
+         fn res_step_{mp}(v: U64, code: U32) -> Result<U64, U32> ! {{}} {{\n\
+             if (v & 1) == 0 {{\n        Ok(v ^ code)\n    }} else {{\n        Err(code)\n    }}\n}}\n\n\
+         fn res_chain_{mp}(v: U64, code: U32, c: U64) -> Result<U64, U32> ! {{}} {{\n\
+             let step = res_step_{mp}(v, code)?\n    Ok(step + c)\n}}\n\n\
+         fn mutate_box_{mp}(b: &mut M{m}Boxed, delta: U32, slot: U32) -> U32 ! {{}} {{\n\
+             let i = slot & 3\n\
+             b.inner.x += delta\n\
+             b.inner.y += 3\n\
+             b.arr[i] += 5\n\
+             b.inner.x + b.arr[i]\n}}\n\n\
+         fn mix3_{mp}(a: U32, b: I32, c: U16) -> U64 ! {{}} {{\n\
+             let t: U64 = a\n\
+             let u: U64 = c\n\
+             (t ^ u) + (if b < 0 {{ 17 }} else {{ 31 }})\n}}\n\n"
+    )
+}
+
+fn generate_expanded_program(m: usize, idx: usize, rng: &mut u64) -> ExpandedCase {
+    let mp = format!("m{m}");
+    let kind = idx % 16;
+    let a = (xorshift64(rng) % 1000) + 1;
+    let b = (xorshift64(rng) % 1000) + 1;
+    let c = (xorshift64(rng) % 60) + 1;
+    let d8 = (xorshift64(rng) % 120) + 1;
+    let fn_name = format!("ef_{idx}");
+
+    match kind {
+        0 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let d = (y & 0xFFFF) | 1\n\
+                     let s = x & 63\n\
+                     ((x + y) ^ (x * {c})) + ((x / d) ^ (x % d)) + ((y << s) | (x >> (63 - s)))\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        1 => {
+            let x = pick_i64(rng);
+            let y = pick_i64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: I64, y: I64) -> I64 ! {{}} {{\n\
+                     let d: I64 = if y == 0 || y == -1 {{ 7 }} else {{ y }}\n\
+                     let q = x / d\n\
+                     let r = x % d\n\
+                     let k: I64 = if x < y {{ q + {c} }} else {{ r - {c} }}\n\
+                     k ^ (x - y)\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}(({x}ll), ({y}ll))"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: true,
+            }
+        }
+        2 => {
+            let x = (pick_u64(rng) & 0xFF) as u8;
+            let y = (pick_u64(rng) & 0xFFFF) as u16;
+            let decl = format!(
+                "pub fn {fn_name}(a0: U8, b0: U16) -> U64 ! {{}} {{\n\
+                     let a: U8 = a0\n\
+                     let b: U16 = b0\n\
+                     let s8 = a0 & 7\n\
+                     let s16 = b0 & 15\n\
+                     let d8: U8 = (b0 & 127) | 1\n\
+                     a += (b0 & 63)\n\
+                     a <<= s8\n\
+                     a %= d8\n\
+                     b += a\n\
+                     b >>= s16\n\
+                     b ^= a0\n\
+                     let ua: U64 = a\n\
+                     let ub: U64 = b\n\
+                     ua + ub\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}u, {y}u)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}, {y})"),
+                is_signed_ret: false,
+            }
+        }
+        3 => {
+            let x = (pick_i64(rng) & 0xFF) as u8 as i8;
+            let y = (pick_i64(rng) & 0xFFFF) as u16 as i16;
+            let decl = format!(
+                "pub fn {fn_name}(a0: I8, b0: I16) -> I64 ! {{}} {{\n\
+                     let a: I8 = a0\n\
+                     let b: I16 = b0\n\
+                     let d: I8 = (b0 & 31) | 1\n\
+                     let s = a0 & 7\n\
+                     a += 19\n\
+                     a /= d\n\
+                     a %= d\n\
+                     a <<= s\n\
+                     b += a\n\
+                     b -= (a0 & 63)\n\
+                     let sa: I64 = a\n\
+                     let sb: I64 = b\n\
+                     sa + sb\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}((int8_t)({x}), (int16_t)({y}))"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}, {y})"),
+                is_signed_ret: true,
+            }
+        }
+        4 => {
+            let x = (pick_u64(rng) & 0xFFFF_FFFF) as u32;
+            let y = (pick_i64(rng) & 0xFFFF_FFFF) as u32 as i32;
+            let decl = format!(
+                "pub fn {fn_name}(a0: U32, b0: I32) -> U64 ! {{}} {{\n\
+                     let u: U32 = a0\n\
+                     let s: I32 = b0\n\
+                     let d: I32 = if s == 0 || s == -1 {{ 5 }} else {{ s }}\n\
+                     let u2: U32 = (u + {c}) ^ (u << (u & 31))\n\
+                     let s2: I32 = (s / d) + (s % d)\n\
+                     let adj: U64 = if s2 < 0 {{ 11 }} else {{ 23 }}\n\
+                     let eu2: U64 = u2\n\
+                     let tail: U64 = if s < 0 {{ u >> (u & 15) }} else {{ u + 7 }}\n\
+                     (eu2 ^ adj) + tail\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}u, (int32_t)({y}))"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}, {y})"),
+                is_signed_ret: false,
+            }
+        }
+        5 => {
+            let x = pick_i64(rng);
+            let y = pick_i64(rng);
+            let lo = ((xorshift64(rng) % 24) as i64) - 16;
+            let len = (xorshift64(rng) % 8) as i64;
+            let hi = lo + len;
+            let decl = format!(
+                "pub fn {fn_name}(x: I64, y: I64) -> I64 ! {{}} {{\n\
+                     let acc: I64 = y\n\
+                     for i in {lo}..{hi} {{\n\
+                         acc += (x ^ i) + i\n\
+                     }}\n\
+                     acc\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}(({x}ll), ({y}ll))"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: true,
+            }
+        }
+        6 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let limit = (xorshift64(rng) % 12) + 1;
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let acc: U64 = x\n\
+                     let i: U64 = 0\n\
+                     loop {{\n\
+                         i += 1\n\
+                         if i > {limit} {{\n\
+                             break\n\
+                         }}\n\
+                         if (i & 1) == 0 {{\n\
+                             continue\n\
+                         }}\n\
+                         acc += (y ^ i) + {c}\n\
+                     }}\n\
+                     acc\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        7 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let r = opt_chain_{mp}(x, (y & 1) == 0, {c})\n\
+                     match r {{\n\
+                         Some(v) => v ^ y,\n\
+                         None => y + {a},\n\
+                     }}\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        8 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let r = res_chain_{mp}(x, y & 0xFFFF, {c})\n\
+                     match r {{\n\
+                         Ok(v) => v + {a},\n\
+                         Err(e) => e ^ {b},\n\
+                     }}\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        9 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let tag: M{m}TagVal = if (x % 3) == 0 {{\n\
+                         M{m}Empty\n\
+                     }} else if (x % 3) == 1 {{\n\
+                         M{m}Small((y & 0xFFFF) + {c})\n\
+                     }} else {{\n\
+                         M{m}Wide(x ^ y)\n\
+                     }}\n\
+                     match tag {{\n\
+                         M{m}Empty => y + {a},\n\
+                         M{m}Small(s) => s + {b},\n\
+                         M{m}Wide(w) => (w >> (x & 7)) ^ {c},\n\
+                     }}\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        10 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let box_val = M{m}Boxed {{\n\
+                         inner: M{m}Inner {{ x: x & 0xFFFF, y: (y & 127) - 64 }},\n\
+                         arr: [x & 255, y & 255, {c}, {d8}],\n\
+                     }}\n\
+                     let r = mutate_box_{mp}(&mut box_val, {c}, y & 3)\n\
+                     let t: U64 = box_val.inner.x\n\
+                     let u: U64 = box_val.arr[y & 3]\n\
+                     r + t + u\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        11 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let a8: [U8; 4] = [x & 255, y & 255, {d8}, 7]\n\
+                     let a16: [I16; 4] = [(x & 127) - 64, (y & 127) - 64, 15, -9]\n\
+                     let a32: [U32; 4] = [x & 0xFFFF, y & 0xFFFF, {c}, 99]\n\
+                     let slot = (x + y) & 3\n\
+                     let next_slot = (slot + 1) & 3\n\
+                     a8[slot] += 13\n\
+                     a8[next_slot] ^= (x & 63)\n\
+                     a16[slot] += 21\n\
+                     a32[slot] += a8[slot]\n\
+                     let s16: I64 = a16[slot]\n\
+                     let pos16: U64 = if s16 < 0 {{ 19 }} else {{ 37 }}\n\
+                     a32[slot] + a8[next_slot] + pos16\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        12 => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let g1 = (y != 0) && ((x / y) > {c})\n\
+                     let g2 = !(y == 0) && ((x % y) == 0)\n\
+                     let g3 = (x == 0) || ((y / x) >= 1)\n\
+                     (if g1 {{ x + {a} }} else {{ x ^ {b} }}) + (if g2 {{ {c} }} else {{ 0 }}) + (if g3 {{ 5 }} else {{ 11 }})\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        13 => {
+            let x = pick_i64(rng);
+            let y = pick_i64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: I64, y: I64) -> I64 ! {{}} {{\n\
+                     let r: I64 = if x < 0 {{\n\
+                         match y & 3 {{\n\
+                             0 => x + {c},\n\
+                             1 => (if y < 0 {{ -17 }} else {{ 17 }}) + x,\n\
+                             _ => x - {c},\n\
+                         }}\n\
+                     }} else if x == 0 {{\n\
+                         if y < 0 {{ -99 }} else {{ y & 0xFF }}\n\
+                     }} else {{\n\
+                         match x & 3 {{\n\
+                             0 => (if y < 0 {{ y }} else {{ x }}) + 1,\n\
+                             2 => x ^ y,\n\
+                             _ => x - (y & 0x7F),\n\
+                         }}\n\
+                     }}\n\
+                     r + (if r < 0 {{ -3 }} else {{ 3 }})\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}(({x}ll), ({y}ll))"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: true,
+            }
+        }
+        14 => {
+            let x = pick_u64(rng);
+            let y = if idx.is_multiple_of(5) {
+                0
+            } else {
+                pick_u64(rng)
+            };
+            let thresh = a % 1000;
+            let decl = format!(
+                "@no_trap\npub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} requires y > 0 else {a} requires x > {thresh} else {b} {{\n\
+                     (x / y) + (x % y) + (x & 255)\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+        _ => {
+            let x = pick_u64(rng);
+            let y = pick_u64(rng);
+            let decl = format!(
+                "pub fn {fn_name}(x: U64, y: U64) -> U64 ! {{}} {{\n\
+                     let h = Handle::new(x, y)\n\
+                     let m = mix3_{mp}(x & 0xFFFF, (y & 255) - 128, (x ^ y) & 0xFFFF)\n\
+                     let n = (~x) ^ (y | {a})\n\
+                     h.index() + h.generation() + m + (if h.is_valid() {{ n & 0xFFFF }} else {{ {b} }})\n}}\n"
+            );
+            ExpandedCase {
+                decl,
+                c_call: format!("sn_{fn_name}({x}ull, {y}ull)"),
+                js_call: format!("inst_{m}.exports.{fn_name}({x}n, {y}n)"),
+                is_signed_ret: false,
+            }
+        }
+    }
+}
+
+#[test]
+fn g10_ten_thousand_expanded_multitype_c11_vs_wasm_differential_parity() -> Result<(), String> {
+    if !has_node() {
+        eprintln!("NOTICE: node absent; skipping V8 WASM expanded differential execution.");
+        return Ok(());
+    }
+    let tmp = TempDir::new("10k-exp")?;
+    let abi_dir = tmp.path.join("abi");
+    let c_dir = tmp.path.join("c");
+    let w_dir = tmp.path.join("w");
+    fs::create_dir_all(&abi_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&c_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&w_dir).map_err(|e| e.to_string())?;
+
+    const MODULES: usize = 20;
+    const FNS_PER_MOD: usize = 500;
+    let total_fns = MODULES * FNS_PER_MOD;
+    assert_eq!(total_fns, 10_000);
+
+    let mut rng = 0xE79A_2026_1000_u64;
+    let mut c_sources: Vec<PathBuf> = Vec::with_capacity(MODULES * 2 + 1);
+    let mut driver_c = String::from("#include <stdint.h>\n#include <stdio.h>\n");
+    let mut driver_js = String::from("const fs = require('fs');\nconst out = [];\n");
+    let mut fn_sources: Vec<String> = Vec::with_capacity(total_fns);
+
+    for m in 0..MODULES {
+        let mut src = expanded_module_preamble(m);
+        let mut calls_c = String::new();
+        let mut calls_js = String::new();
+        for j in 0..FNS_PER_MOD {
+            let idx = m * FNS_PER_MOD + j;
+            let case = generate_expanded_program(m, idx, &mut rng);
+            src.push_str(&case.decl);
+            fn_sources.push(case.decl);
+            if case.is_signed_ret {
+                calls_c.push_str(&format!(
+                    "    printf(\"%lld\\n\", (long long){});\n",
+                    case.c_call
+                ));
+                calls_js.push_str(&format!(
+                    "out.push(BigInt.asIntN(64, BigInt({})).toString());\n",
+                    case.js_call
+                ));
+            } else {
+                calls_c.push_str(&format!(
+                    "    printf(\"%llu\\n\", (unsigned long long){});\n",
+                    case.c_call
+                ));
+                calls_js.push_str(&format!(
+                    "out.push(BigInt.asUintN(64, BigInt({})).toString());\n",
+                    case.js_call
+                ));
+            }
+        }
+
+        let crate_name = format!("exp_m_{m}");
+        let ir = check_source(&format!("{crate_name}.sn"), &src)
+            .map_err(|e| format!("expanded module {m} check failed: {e:?}"))?;
+        let c_art = c11::emit_c11(&ir, &crate_name)
+            .map_err(|e| format!("expanded module {m} c11 emit failed: {e:?}"))?;
+        c11::write_artifacts(&c_art, &c_dir, &abi_dir, &crate_name)?;
+        c_sources.push(c_dir.join(format!("{crate_name}.c")));
+
+        let w_art = wasm::emit_wasm(&ir, &crate_name)
+            .map_err(|e| format!("expanded module {m} wasm emit failed: {e:?}"))?;
+        validate_wasm_framing(&w_art.wasm_bytes)?;
+        wasm::write_wasm_artifacts(&w_art, &w_dir, &crate_name)?;
+
+        driver_js.push_str(&format!(
+            "const b_{m} = fs.readFileSync('{}');\n\
+             if (!WebAssembly.validate(b_{m})) {{ throw new Error('invalid wasm {crate_name}'); }}\n\
+             const inst_{m} = new WebAssembly.Instance(new WebAssembly.Module(b_{m}));\n",
+            js_path(&w_dir.join(format!("{crate_name}.wasm")))
+        ));
+        driver_js.push_str(&calls_js);
+        // Each module header defines shared srx_slice/array typedefs, so isolate
+        // `#include "{crate_name}.h"` in its own translation unit.
+        let mod_drv_path = c_dir.join(format!("drv_{crate_name}.c"));
+        let mod_drv_c = format!(
+            "#include <stdint.h>\n#include <stdio.h>\n#include \"{crate_name}.h\"\n\
+             void run_exp_m_{m}(void) {{\n{calls_c}}}\n"
+        );
+        fs::write(&mod_drv_path, mod_drv_c).map_err(|e| e.to_string())?;
+        c_sources.push(mod_drv_path);
+        driver_c.push_str(&format!("extern void run_exp_m_{m}(void);\n"));
+    }
+
+    driver_c.push_str("int main(void) {\n");
+    for m in 0..MODULES {
+        driver_c.push_str(&format!("    run_exp_m_{m}();\n"));
+    }
+    driver_c.push_str("    return 0;\n}\n");
+    driver_js.push_str("process.stdout.write(out.join('\\n') + '\\n');\n");
+
+    let drv_c_path = c_dir.join("driver.c");
+    let drv_js_path = w_dir.join("driver.js");
+    fs::write(&drv_c_path, driver_c).map_err(|e| e.to_string())?;
+    fs::write(&drv_js_path, driver_js).map_err(|e| e.to_string())?;
+    c_sources.push(drv_c_path);
+
+    let src_refs: Vec<&Path> = c_sources.iter().map(PathBuf::as_path).collect();
+    let c_out = compile_and_run_c11(&c_dir, &abi_dir, &src_refs, "g10_exp_c11")?;
+    assert!(
+        c_out.status.success(),
+        "expanded C11 driver failed (code={:?}): {}",
+        c_out.status.code(),
+        String::from_utf8_lossy(&c_out.stderr)
+    );
+
+    let w_out = Command::new("node")
+        .arg(&drv_js_path)
+        .output()
+        .map_err(|e| format!("failed spawning node: {e}"))?;
+    assert!(
+        w_out.status.success(),
+        "expanded WASM driver failed (code={:?}): {}",
+        w_out.status.code(),
+        String::from_utf8_lossy(&w_out.stderr)
+    );
+
+    let c_lines: Vec<&str> = std::str::from_utf8(&c_out.stdout)
+        .map_err(|e| e.to_string())?
+        .lines()
+        .collect();
+    let w_lines: Vec<&str> = std::str::from_utf8(&w_out.stdout)
+        .map_err(|e| e.to_string())?
+        .lines()
+        .collect();
+    assert_eq!(c_lines.len(), total_fns);
+    assert_eq!(w_lines.len(), total_fns);
+
+    let mut mismatches = 0usize;
+    for (i, (cv, wv)) in c_lines.iter().zip(w_lines.iter()).enumerate() {
+        if cv != wv {
+            if mismatches < 10 {
+                eprintln!(
+                    "MISMATCH ef_{i} (kind {}): c11={cv} wasm={wv}\n{}",
+                    i % 16,
+                    fn_sources[i]
+                );
+            }
+            mismatches += 1;
+        }
+    }
+    assert_eq!(
+        mismatches, 0,
+        "G10 expanded parity failed: {mismatches}/{total_fns} disagreements"
+    );
+    Ok(())
+}
