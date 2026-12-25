@@ -10,7 +10,7 @@ This roadmap separates **Shulni language SemVer releases** (`v0.1.0` to `v1.0.0`
 
 ```mermaid
 flowchart LR
-    V00["v0.0.1 (Canon + POD Scaffold)"] --> V01["v0.1.0 (Real Types, Yield, G0-G2/G5/G9/G15)"]
+    V00["v0.0.1 (Canon + Bootstrap Compiler)"] --> V01["v0.1.0 (Real Types, Yield, G0-G2/G5/G9/G15)"]
     V01 --> V02["v0.2.0 (Modules, Generics, 3-Stratum, 10 pn-* Crates)"]
     V02 --> V03["v0.3.0 (Backend Tier 2 WASI 0.3, FoundationBridge, Sharbh Core)"]
     V03 --> V04["v0.4.0 (Full Stage 2a==2b, sn-lsp, DWARF v5, OQ-5)"]
@@ -29,14 +29,14 @@ Per `SN-P06`, this table distinguishes working `v0.0.1` code from planned compil
 | `guide.rs` `LLGUIDANCE_EBNF` | Synced 1:1 with `frontend.rs` (`t-v01-ebnf-sync` done; `::` paths staged with `t-v01-real-types` / `t-v02-modules`). | Live (`v0.0.1` -> `v0.1.0`) |
 | `sn-base` & `sn-sys` | Native `.sn` stdlib packages `stdlib/sn-base` and `stdlib/sn-sys` (`sn.toml`, `sn.lock`, zero `! {Alloc}`) pass `HostOsSlab` and UBSan alongside the `#![no_std]` Rust bootstrap crates; `PQC_PROFILE` rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, `lease`, `spsc`, and `reactor` pass `McuStaticVault` (`t-v02-sn-stdlib`). | Live (`v0.2.0` done) |
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
-| `Backend Tier 2` (`sn-emit-wasm`) | Planned ahead of Sharbh `v0.4.0` `srx-wasm` (`SN-DEF-006`). | `v0.3.0` |
+| `Backend Tier 2` (`sn-emit-wasm`) | Implemented in `crates/srx-sn/src/wasm.rs` ahead of Sharbh `v0.4.0` `srx-wasm` (`t-v03-wasm-backend`). | Live (`v0.3.0` done) |
 | Physical `G0`/`G2`/`G14` & `G17.1`–`G17.2` | Harnesses ready; physical Pi Zero 2 W, `RP2350`, `7B–14B` models, and ACVP/dudect runs pending (`SN-DEF-007`). | `v0.1.0`–`v0.3.0` |
 
 ## 2. SemVer Milestones and Exit Gates
 
 | Release | Theme | Key Deliverables | Exit Thresholds | Sharbh Gates |
 | :--- | :--- | :--- | :--- | :--- |
-| **`v0.0.1`** | Canon & Scaffold | `srx-sn` POD bootstrap, `sn-base`/`sn-sys` Rust crates, `sn-xtask`, `sn-site`, 12 principles, 15 dossiers, GTM/SWOT. | All CI jobs green; `docs/plan/agents/gates/site check` exit `0`. | `G1`, `G9`, `G15`, `G16` (harnesses) |
+| **`v0.0.1`** | Canon & Scaffold | `srx-sn` bootstrap compiler, `sn-base`/`sn-sys` Rust crates, `sn-xtask`, `sn-site`, 12 principles, 15 dossiers, GTM/SWOT. | All CI jobs green; `docs/plan/agents/gates/site check` exit `0`. | `G1`, `G9`, `G15`, `G16` (harnesses) |
 | **`v0.1.0`** | Bootstrap Parity | Sync `guide.rs` EBNF; real `Result<T, E>`, `Option<T>`, tagged enums, fixed arrays; real multi-block `Yield` hoisting; run physical `G0`, `G2`, `G5`, `G14`. | Zero erased enums/arrays; zero UBSan/ASan/MSan/TSan hits; `G2` 3-arm CI report published. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
 | **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pn-*` crates. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `44` theme/`CVD` LUT parity. | `G4`, `G6`, `G13`, `G14`, `G16` |
 | **`v0.3.0`** | `Sharbh` Core & `WASI 0.3` | `Backend Tier 2` (`sn-emit-wasm` for `pn-web` & `srx-wasm`); coarse `FoundationBridge` codegen; host dispatch seams; migrate `srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`. | `>= 10,000` `Tier 1` vs `Tier 2` fuzz parity; `<= 2.0 MiB` gzip `pn-web`; `10,000` reactor cancels clean; `60 d` `srx-lint` canary. | `G3`, `G7`, `G10`, `G12`, `G16`, `G17.1`–`G17.7` |

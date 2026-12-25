@@ -36,6 +36,8 @@ deny = [
   { crate = "aws-lc-sys", reason = "aws-lc-sys is banned in default builds." },
   { crate = "cbindgen", reason = "MPL-2.0 license banned; use checked-in headers." },
   { crate = "uniffi", reason = "MPL-2.0 license banned; use pure extern \"C\" headers." },
+  { crate = "z3-sys", reason = "SN-AF-012 bans bundled SMT solver linkage in srx-sn; sn-verify runs cvc5 out-of-process." },
+  { crate = "z3", reason = "SN-AF-012 bans z3 wrapper crate pulling z3-sys; sn-verify runs cvc5 out-of-process." },
   { crate = "btleplug", reason = "Shulni ADR-0006 and Sharbh ADR-0018 forbid btleplug." },
   { crate = "bluer", reason = "Shulni ADR-0006 and Sharbh ADR-0018 forbid bluer." },
   { crate = "libdbus-sys", reason = "GPL-2.0+ banned; Shulni ADR-0006 forbids libdbus-sys." },

@@ -10,13 +10,14 @@
 
 ## 1. Normative Rule
 
-Shulni builds its bootstrap compiler, stdlib primitives, static site generator, and repository automation in pure stable Rust under the `MIT` license. No copyleft, source-available, or proprietary compiler code enters the workspace.
+Shulni builds its bootstrap compiler, stdlib primitives, static site generator, and repository automation in pure stable Rust under `Apache-2.0` (`crates/sn-base`: `Apache-2.0 WITH LLVM-exception`). No copyleft, source-available, or proprietary compiler code enters the workspace.
 
 ## 2. Mechanism and Current Bindings
 
-* Workspace lints enforce `unsafe_code = "forbid"`, `unwrap_used = "deny"`, and `expect_used = "deny"` across `sn-base`, `sn-sys`, `srx-sn`, and `sn-xtask`.
+* Workspace lints enforce `unsafe_code = "forbid"`, `unwrap_used = "deny"`, and `expect_used = "deny"` across root workspace members (`sn-base`, `sn-sys`, `srx-sn`, `sn-lsp`, `sn-bridge`, `sn-reg`). Standalone excluded workspaces (`sn-xtask`, `sn-verify`) enforce matching lints independently.
 * `deny.toml` allows only `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unlicense`, `CC0-1.0`, and `Apache-2.0 WITH LLVM-exception`.
-* `crates/srx-sn` and `crates/sn-xtask` declare zero external runtime crates (`std` only).
+* `crates/sn-base`, `crates/srx-sn`, and `crates/sn-xtask` declare zero Cargo dependencies (`std` only). `crates/sn-sys`, `crates/sn-bridge`, `crates/sn-lsp`, `crates/sn-reg`, and `crates/sn-verify` declare zero external runtime crates.
+* `crates/sn-reg` uses a `SHA-256` store, separate from Sharbh's `BLAKE3` content store.
 
 ## 3. Enforcement Gates
 

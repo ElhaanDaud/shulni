@@ -286,7 +286,7 @@ pub fn lease_path_for(cache_dir: &Path, epoch: u64, target_path: &Path) -> PathB
     cache_dir.join("leases").join(format!("{epoch}_{key}.yaml"))
 }
 
-/// Builds a v2 `Sidecar` from checked `ModuleIr`.
+/// Builds a v3 `Sidecar` from checked `ModuleIr`.
 pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
     let functions = module
         .functions
@@ -318,7 +318,7 @@ pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
     }
 }
 
-/// Serializes a `Sidecar` into canonical v2 YAML (`specs/sn.md` §5).
+/// Serializes a `Sidecar` into canonical v3 YAML (`specs/sn.md` §5).
 pub fn render_sidecar_yaml(sidecar: &Sidecar) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "schema_version: {}", sidecar.schema_version);
@@ -393,7 +393,7 @@ fn parse_span_inline(raw: &str) -> Result<(usize, usize, usize, usize), String> 
     ))
 }
 
-/// Parses canonical v2 sidecar YAML and fails closed on old or unknown schema versions.
+/// Parses canonical v3 sidecar YAML and fails closed on old or unknown schema versions.
 pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     let mut schema_version: Option<u32> = None;
     let mut hash_alg: Option<String> = None;
@@ -504,7 +504,7 @@ pub fn parse_sidecar_yaml(raw: &str) -> Result<Sidecar, String> {
     })
 }
 
-/// Loads a persisted v2 lease sidecar; fails closed with `StaleHandle` on miss, corruption, or v1.
+/// Loads a persisted v3 lease sidecar; fails closed with `StaleHandle` on miss, corruption, or non-v3.
 pub fn load_lease_sidecar(
     cache_dir: &Path,
     epoch: u64,
@@ -531,7 +531,7 @@ pub fn load_lease_sidecar(
     })
 }
 
-/// Atomically writes a v2 lease sidecar under `cache_dir/leases/`, retains `N = 8` epochs, and caps size.
+/// Atomically writes a v3 lease sidecar under `cache_dir/leases/`, retains `N = 8` epochs, and caps size.
 pub fn write_sidecar(
     cache_dir: &Path,
     sidecar: &Sidecar,

@@ -13,9 +13,9 @@ This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary pe
 | Dossier | Upstream | License | Verdict | Key Takeaway for Shulni |
 | :--- | :--- | :--- | :--- | :--- |
 | [rattle](./rattle/README.md) | `anthropics/rattle` | `Apache-2.0` (exc.) | `Disqualified` | Proof-carrying `SKILL.md` concept; preview unmaintained, Linux x86-64 only. |
-| [zerolang](./zerolang/README.md) | `vercel-labs/zerolang` | `Apache-2.0` | `Supersede` | Great JSON `fix --plan` UX; Shulni drops Node/TS and adds MCU + PQC. |
-| [blood](./blood/README.md) | `anomalyco/blood` | `MIT` | `Interop` / `Supersede` | `G0` wave study; Shulni drops `LLVM` & `@derive`, adds `RP2350` C11 + PQC. |
-| [moonbit](./moonbit/README.md) | `moonbitlang/*` | `Apache-2.0` / **Relaxed SSPL** | `Disqualified` (compiler) | Strong Wasm DX; Shulni stays `MIT`, zero-GC, and `WasmGC`-free. |
+| [zerolang](./zerolang/README.md) | `vercel-labs/zerolang` | `Apache-2.0` | `Supersede` | Structured JSON `fix --plan` output; Shulni drops Node/TS and adds MCU + PQC. |
+| [blood](./blood/README.md) | `anomalyco/blood` | `MIT` | `Interop` | `G0` wave study; Shulni drops `LLVM` & `@derive`, adds `RP2350` C11 + PQC. |
+| [moonbit](./moonbit/README.md) | `moonbitlang/*` | `Apache-2.0` / **Relaxed SSPL** | `Disqualified` (compiler) | Strong Wasm DX; Shulni stays `Apache-2.0` (`sn-base`: `Apache-2.0 WITH LLVM-exception`), zero-GC, and `WasmGC`-free. |
 | [fire](./fire/README.md) | `justrach/firelang` | `MIT` | `Supersede` | `SHA-256` pkgs, `Z3`/`Lean 4` contracts & `firecode`; Shulni drops multi-runtime deps. |
 | [mojo](./mojo/README.md) | `modular/modular` | `Apache-2.0 + LLVM` | `Interop` | GPU/MLIR kernels (`1.0`); opposite hardware floor from SBC/MCU/ADE. |
 | [with](./with/README.md) | `withlang-dev/with` | `MIT` | `Supersede` | Self-hosted `MIT` + `c_import`; Shulni drops bundled LLVM & adds effects/PQC. |
@@ -26,9 +26,13 @@ This catalog indexes `15` live-verified Tier-1 dossiers covering contemporary pe
 
 | Dossier | Upstream | License | Verdict | Key Takeaway for Shulni |
 | :--- | :--- | :--- | :--- | :--- |
-| [rust](./rust/README.md) | `rust-lang/rust` + `verus` | `MIT OR Apache-2.0` | `Foundation` / `Supersede` | Bootstrap & `FoundationBridge` host; Shulni removes `'a`, macros, `async` split. |
-| [zig](./zig/README.md) | `codeberg.org/ziglang/zig` | `MIT` | `Interop` / `Supersede` | Clean explicit allocators & `zig cc`; Shulni adds compile-time safety & effects. |
-| [c11](./c11/README.md) | `ISO/IEC 9899:2011` (`C23`) | Open std | `Foundation` / `Supersede` | `Backend Tier 1` portable target; superseded as authoring language. |
+| [rust](./rust/README.md) | `rust-lang/rust` + `verus` | `MIT OR Apache-2.0` | `Foundation` | Bootstrap & `FoundationBridge` host; Shulni removes `'a`, macros, `async` split. |
+| [zig](./zig/README.md) | `codeberg.org/ziglang/zig` | `MIT` | `Interop` | Clean explicit allocators & `zig cc`; Shulni adds compile-time safety & effects. |
+| [c11](./c11/README.md) | `ISO/IEC 9899:2011` (`C23`) | Open std | `Foundation` | `Backend Tier 1` portable target; superseded as authoring language. |
 | [koka](./koka/README.md) | `koka-lang/koka` | `Apache-2.0` | `Supersede` | Row effects pioneer; Shulni drops Perceus heap RC & multi-shot handlers. |
 | [austral](./austral/README.md) | `austral/austral` | `Apache-2.0 + LLVM` | `Supersede` | Non-storable borrow pioneer; Shulni adds `Handle<T>` & Rust-transfer syntax. |
 | [vale](./vale/README.md) | `ValeLang/Vale` (archived) | `Apache-2.0` | `Disqualified` | Archived; clean-room generational `Handle<T>` inspiration for `SlabPool`. |
+
+## Post-`G2` Routing Policy
+
+Per [design-refresh/SKILL.md](../.agents/skills/design-refresh/SKILL.md), `dossiers/` holds verified peer programming languages only (`1 row = 1 repo`, strict `4`-value `Shulni Verdict`, `<name>-<org>` slug disambiguation for collisions). Route papers to `research/`, protocols to `features/` or `specs/`, and dependencies or backends to `adr/`. Keep the first post-`G2` batch capped at `8` verified `MIT`/`Apache-2.0` peers (`semaprax`, `nanolang`, `blood-jkindrix`, `hylo`, `ante`, `mog`, `fstar-karamel`, `effekt-lang`).

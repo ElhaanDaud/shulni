@@ -272,7 +272,22 @@ const BANNED_DRIFT_PHRASES: &[(&str, &str)] = &[
     ),
 ];
 
-const BANNED_LICENSE_DRIFT_APACHE: &[&str] = &["License-MIT", "MIT License", "clean-room `MIT`"];
+const BANNED_LICENSE_DRIFT_APACHE: &[&str] = &[
+    "License-MIT",
+    "MIT License",
+    "clean-room `MIT`",
+    "under clean `MIT`",
+    "Shulni stays `MIT`",
+    "under the `MIT` license",
+    "zero-dep `MIT` Rust",
+];
+
+fn has_shulni_table_mit_drift(content: &str) -> bool {
+    content.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("| **Shulni (") && trimmed.contains("| `MIT` |")
+    })
+}
 
 const SYNC_TARGETS: &[&str] = &["README.md", "design/gtm.md"];
 
@@ -1134,6 +1149,9 @@ fn check_messaging_and_drift(
         "design/shulni.md",
         "design/roadmap.md",
         "design/portal.md",
+        "design/landscape.md",
+        "dossiers/README.md",
+        "principles/cleanroom.md",
     ] {
         let p = repo_root.join(rel);
         if !is_real_file(&p) {
@@ -1148,6 +1166,11 @@ fn check_messaging_and_drift(
                         "{rel}: stale license phrase '{bad}' found in Apache-2.0 repository."
                     ));
                 }
+            }
+            if has_shulni_table_mit_drift(&content) {
+                errors.push(format!(
+                    "{rel}: Shulni table row claims MIT license in Apache-2.0 repository."
+                ));
             }
         }
         for &(bad, reason) in BANNED_DRIFT_PHRASES {
@@ -1254,5 +1277,31 @@ trinity:
             assert!(write_atomic_nofollow(&link, b"nope").is_err());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_shulni_mit_drift_without_flagging_peers() {
+        assert!(has_shulni_table_mit_drift(
+            "| **Shulni (`sn`)** | `256 KiB` MCU | 3-Stratum | `MIT` | **First-Party** |"
+        ));
+        assert!(!has_shulni_table_mit_drift(
+            "| **Shulni (`sn`)** | `256 KiB` MCU | 3-Stratum | `Apache-2.0` | **First-Party** |"
+        ));
+        assert!(!has_shulni_table_mit_drift(
+            "| **Blood** | `LLVM` | Value | `MIT` | `Interop` |"
+        ));
+        for phrase in [
+            "under clean `MIT`.",
+            "Shulni stays `MIT`",
+            "under the `MIT` license",
+            "zero-dep `MIT` Rust",
+        ] {
+            assert!(
+                BANNED_LICENSE_DRIFT_APACHE
+                    .iter()
+                    .any(|b| phrase.contains(b)),
+                "Missing drift phrase check for: {phrase}"
+            );
+        }
     }
 }

@@ -57,7 +57,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-AF-006` | Multi-shot resumable continuations | Risks hidden heap cloning and breaks deterministic replay. |
 | `SN-AF-007` | `setjmp` / `longjmp` | Violates `G9` strict ISO C11 state-machine lowering. |
 | `SN-AF-008` | GNU C extensions (`&&label`, stmt exprs) | Breaks MSVC and strict `-std=c11 -pedantic-errors`. |
-| `SN-AF-009` | Constant-time crypto inside Stage 1 C11 | Optimizing compilers break CT guarantees and erase `zeroize`. |
+| `SN-AF-009` | Constant-time crypto inside Backend Tier 1 ISO C11 | Optimizing compilers break CT guarantees and erase `zeroize`. |
 | `SN-AF-010` | Ambient global I/O or clocks | Violates `SN-P03` explicit capability effects. |
 | `SN-AF-011` | Binary-only AST replacing Git text | Breaks `git diff`, `git blame`, and three-way PR review. |
 | `SN-AF-012` | `cbindgen` or `z3-sys` linking | Banned licenses (`MPL-2.0`) or heavy non-Tier-0 solver deps. |

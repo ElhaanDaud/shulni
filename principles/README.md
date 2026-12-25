@@ -13,7 +13,7 @@ This directory is the normative constitution of **Shulni (`sn` / `.sn`)**. It de
 | Path | Normative Role | Contents |
 | :--- | :--- | :--- |
 | `principles/` | Constitution | Durable invariants (`SN-P01` to `SN-P12`), precedence, and verified literature. |
-| `adr/` | Technical choices | Backend, memory model, effect dispatch, and Trinity authority records (`ADR-0001` to `0005`). |
+| `adr/` | Technical choices | Backend, memory model, effect dispatch, and Trinity authority records (`ADR-0001` to `ADR-0007`). |
 | `specs/` | Contracts | Grammar, SSA IR, 3-Stratum memory, `ModuleSeam` ABI, and `Backend Tier 2` WASI contracts. |
 | `features/` | Behavior | Feature freeze (`SN-FF-*`), refused anti-features (`SN-AF-*`), and sensible defaults. |
 | `plan/` | Backlog | SemVer milestones (`v0.1.0` to `v1.0.0`) synced to Mermaid DAG by `cargo xtask plan sync`. |
@@ -57,6 +57,7 @@ flowchart TD
 
 | Term | Exact Meaning in Shulni |
 | :--- | :--- |
+| **`Tier 0 Check`** | Fast compiler check phase targeting `p99 <= 100 ms` (`SN-IR-05`, `G1`). |
 | **`Backend Tier 1 / 2 / 3`** | Target code generators: ISO C11 (`sn-emit-core`), `wasm32`/`WASI 0.3` (`sn-emit-wasm`), and post-`v0.4` native emitters (`OQ-5`). |
 | **`Stage 1 / 2a / 2b`** | Compiler self-hosting bootstrap stages (`Stage 1` Rust builds `Stage 2a`, which builds bit-identical `Stage 2b` for `G8`). |
 | **`edit-CAS`** | Harness-side Compare-And-Swap function patching via `@fn:k` leases (not Sharbh's `BLAKE3` content store). |
@@ -65,3 +66,4 @@ flowchart TD
 | **`3-Stratum Memory`** | Values + lexical arenas, non-storable second-class `&`/`&mut` params, and generational `Handle<T>` (`SlabPool`). |
 | **`ModuleSeam`** | Tracked `<crate>/abi/<crate>.h` C-ABI header with `SRX_ABI_VERSION` and `_Static_assert` layout parity (`G16`). |
 | **`FoundationBridge`** | Coarse-grained handle-batched FFI seam wrapping audited Rust crates (`rustls`, `rusqlite`, `cedar`, `tree-sitter`, `ropey`, `loro`). |
+| **`StranglerSeam`** | GUI backend rollback switch controlled by `SRX_GUI_BACKEND`. |

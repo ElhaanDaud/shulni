@@ -24,7 +24,7 @@ All side effects use single-shot algebraic effect rows (`! { ... }`) lowered to 
 | :--- | :--- | :--- |
 | Alphabetically sorted `! { ... }` effect rows | Live | `crates/srx-sn/src/frontend.rs` |
 | Partitioned `BlockFfiPools` (`G12`) | Live | `crates/sn-sys/src/reactor.rs` |
-| Full multi-block `Yield` state-machine hoisting | Planned (`v0.1.0`) | `DEFERRED.md` (`SN-DEF-003`) |
+| Full multi-block `Yield` state-machine hoisting | Live | `t-v01-yield-hoisting` (`crates/srx-sn/src/c11.rs`) |
 
 ## 4. Refused Anti-Patterns
 

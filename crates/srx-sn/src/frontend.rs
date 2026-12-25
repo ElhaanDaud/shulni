@@ -1,4 +1,4 @@
-//! Wave 0 Shulini (`.sn`) lexer, recursive-descent parser, AST, and canonical formatter.
+//! Wave 0 Shulni (`.sn`) lexer, recursive-descent parser, AST, and canonical formatter.
 
 use std::fmt;
 
