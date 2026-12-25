@@ -150,6 +150,12 @@ pub const TK_QUESTION: U32 = 61
 
 pub const TK_KW_LOOP: U32 = 62
 
+pub const TK_KW_USE: U32 = 63
+
+pub const TK_KW_MOD: U32 = 64
+
+pub const TK_KW_AS: U32 = 65
+
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
@@ -260,6 +266,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes2(s, st, len, 105, 110) {
         return TK_KW_IN
     }
+    if match_bytes2(s, st, len, 97, 115) {
+        return TK_KW_AS
+    }
     if match_bytes3(s, st, len, 112, 117, 98) {
         return TK_KW_PUB
     }
@@ -271,6 +280,12 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     }
     if match_bytes3(s, st, len, 109, 117, 116) {
         return TK_KW_MUT
+    }
+    if match_bytes3(s, st, len, 117, 115, 101) {
+        return TK_KW_USE
+    }
+    if match_bytes3(s, st, len, 109, 111, 100) {
+        return TK_KW_MOD
     }
     if match_bytes4(s, st, len, 101, 108, 115, 101) {
         return TK_KW_ELSE
@@ -347,6 +362,11 @@ pub fn is_some_ident(len: U32, h: U64) -> Bool ! {} {
 @no_trap
 pub fn is_none_ident(len: U32, h: U64) -> Bool ! {} {
     len == 4 && h == 177270480
+}
+
+@no_trap
+pub fn is_unit_ident(len: U32, h: U64) -> Bool ! {} {
+    len == 4 && h == 192989316
 }
 
 @no_trap

@@ -31,6 +31,7 @@ use parse::ST_CALL
 use parse::ST_CONTINUE
 use parse::ST_ELSE
 use parse::ST_FIELD_ASSIGN
+use parse::ST_FIELD_INDEX_ASSIGN
 use parse::ST_FOR_START
 use parse::ST_IF_START
 use parse::ST_INDEX_ASSIGN
@@ -76,6 +77,12 @@ pub const ERR_BREAK_OUTSIDE_LOOP: U32 = 35
 
 pub const ERR_TRY_RET_MISMATCH: U32 = 36
 
+pub const ERR_MOD_UNRESOLVED: U32 = 37
+
+pub const ERR_MOD_PRIVATE: U32 = 38
+
+pub const ERR_VOID_RETURN_VAL: U32 = 39
+
 fn var_ref_kind(ln_arr: &[U32; 32], h_arr: &[U64; 32], ref_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
     while i < cnt {
@@ -87,13 +94,45 @@ fn var_ref_kind(ln_arr: &[U32; 32], h_arr: &[U64; 32], ref_arr: &[U32; 32], cnt:
     0
 }
 
-fn find_enum(a: &AstBuf, ln: U32, h: U64) -> U32 {
-    let i: U32 = 0
-    while i < a.en_count {
-        if a.en_name_ln[i] == ln && a.en_name_h[i] == h {
+fn find_mod(a: &AstBuf, ln: U32, h: U64) -> U32 {
+    let i: U32 = 1
+    while i < a.mod_count {
+        if a.mod_name_ln[i] == ln && a.mod_name_h[i] == h {
             return i
         }
         i += 1
+    }
+    255
+}
+
+fn find_enum_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let i: U32 = 0
+    while i < a.en_count {
+        if a.en_mod[i] == m && a.en_name_ln[i] == ln && a.en_name_h[i] == h {
+            return i
+        }
+        i += 1
+    }
+    255
+}
+
+fn resolve_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let direct = find_enum_in_mod(a, m, ln, h)
+    if direct != 255 {
+        return direct
+    }
+    let k: U32 = 0
+    while k < a.imp_count {
+        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
+            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+            if tm != 255 {
+                let hit = find_enum_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
+                if hit != 255 {
+                    return hit
+                }
+            }
+        }
+        k += 1
     }
     255
 }
@@ -112,10 +151,10 @@ fn find_enum_variant(a: &AstBuf, ei: U32, ln: U32, h: U64) -> U32 {
     255
 }
 
-fn find_const(a: &AstBuf, ln: U32, h: U64) -> U32 {
+fn find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
     while i < a.cn_count {
-        if a.cn_name_ln[i] == ln && a.cn_name_h[i] == h {
+        if a.cn_mod[i] == m && a.cn_name_ln[i] == ln && a.cn_name_h[i] == h {
             return i
         }
         i += 1
@@ -123,13 +162,55 @@ fn find_const(a: &AstBuf, ln: U32, h: U64) -> U32 {
     255
 }
 
-fn find_struct(a: &AstBuf, ln: U32, h: U64) -> U32 {
+fn resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let direct = find_const_in_mod(a, m, ln, h)
+    if direct != 255 {
+        return direct
+    }
+    let k: U32 = 0
+    while k < a.imp_count {
+        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
+            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+            if tm != 255 {
+                let hit = find_const_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
+                if hit != 255 {
+                    return hit
+                }
+            }
+        }
+        k += 1
+    }
+    255
+}
+
+fn find_struct_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
     while i < a.sd_count {
-        if a.sd_name_ln[i] == ln && a.sd_name_h[i] == h {
+        if a.sd_mod[i] == m && a.sd_name_ln[i] == ln && a.sd_name_h[i] == h {
             return i
         }
         i += 1
+    }
+    255
+}
+
+fn resolve_struct(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let direct = find_struct_in_mod(a, m, ln, h)
+    if direct != 255 {
+        return direct
+    }
+    let k: U32 = 0
+    while k < a.imp_count {
+        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
+            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+            if tm != 255 {
+                let hit = find_struct_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
+                if hit != 255 {
+                    return hit
+                }
+            }
+        }
+        k += 1
     }
     255
 }
@@ -148,13 +229,34 @@ fn find_struct_field(a: &AstBuf, si: U32, ln: U32, h: U64) -> U32 {
     255
 }
 
-fn find_fn(a: &AstBuf, ln: U32, h: U64) -> U32 {
+fn find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
     while i < a.fn_count {
-        if a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
+        if a.fn_mod[i] == m && a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
             return i
         }
         i += 1
+    }
+    255
+}
+
+fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let direct = find_fn_in_mod(a, m, ln, h)
+    if direct != 255 {
+        return direct
+    }
+    let k: U32 = 0
+    while k < a.imp_count {
+        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
+            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+            if tm != 255 {
+                let hit = find_fn_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
+                if hit != 255 {
+                    return hit
+                }
+            }
+        }
+        k += 1
     }
     255
 }
@@ -181,18 +283,18 @@ fn var_struct_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], sty_arr: &[U32; 32], cnt
     255
 }
 
-fn expr_struct_ty(a: &AstBuf, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vcnt: U32) -> U32 {
+fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vcnt: U32) -> U32 {
     let k = a.ex_kind[ex]
     if k == EX_STRUCT_LIT {
-        return find_struct(a, a.ex_name_ln[ex], a.ex_name_h[ex])
+        return resolve_struct(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_VAR {
         return var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_CALL {
-        let callee = find_fn(a, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let callee = resolve_fn(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
         if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
-            return find_struct(a, a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+            return resolve_struct(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
         }
     }
     255
@@ -220,18 +322,18 @@ fn var_arr_len(ln_arr: &[U32; 32], h_arr: &[U64; 32], arr_arr: &[U32; 32], cnt: 
     0
 }
 
-fn expr_enum_ty(a: &AstBuf, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
+fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
     let k = a.ex_kind[ex]
     if k == EX_ENUM_VAL {
-        return find_enum(a, a.ex_name_ln[ex], a.ex_name_h[ex])
+        return resolve_enum(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_VAR {
         return var_enum_ty(vln, vh, vety, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_CALL {
-        let callee = find_fn(a, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let callee = resolve_fn(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
         if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
-            return find_enum(a, a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+            return resolve_enum(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
         }
     }
     255
@@ -248,7 +350,7 @@ fn var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cnt: U3
     WRAP_NONE
 }
 
-fn expr_wrap_ty(a: &AstBuf, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U32; 32], vcnt: U32) -> U32 {
+fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U32; 32], vcnt: U32) -> U32 {
     let k = a.ex_kind[ex]
     if k == EX_WRAP {
         let op = a.ex_op[ex]
@@ -261,7 +363,7 @@ fn expr_wrap_ty(a: &AstBuf, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vwrap: &[U
         return var_wrap_ty(vln, vh, vwrap, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_CALL {
-        let callee = find_fn(a, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let callee = resolve_fn(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
         if callee != 255 {
             return a.fn_ret_wrap[callee]
         }
@@ -275,6 +377,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
     let stk_bh: [U64; 64] = [0; 64]
     let sp: U32 = 1
     stack[0] = root
+    let cur_mod = a.fn_mod[fi]
     while sp > 0 {
         sp -= 1
         let idx = stack[sp]
@@ -283,7 +386,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
         let k = a.ex_kind[idx]
         if k == EX_VAR {
             let is_bound = cur_bln > 0 && a.ex_name_ln[idx] == cur_bln && a.ex_name_h[idx] == cur_bh
-            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && find_const(a, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
+            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
                 return ERR_UNDEF_VAR
             }
             continue
@@ -312,7 +415,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             if fw == WRAP_NONE {
                 return ERR_TRY_RET_MISMATCH
             }
-            let ow = expr_wrap_ty(a, a.ex_lhs[idx], vln, vh, vwrap, vcnt)
+            let ow = expr_wrap_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vwrap, vcnt)
             if ow != fw {
                 return ERR_TRY_RET_MISMATCH
             }
@@ -350,7 +453,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             continue
         }
         if k == EX_ENUM_VAL {
-            let ei = find_enum(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+            let ei = resolve_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
             if ei == 255 {
                 return ERR_UNKNOWN_ENUM
             }
@@ -373,7 +476,21 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
         }
         if k == EX_INDEX {
             let base = a.ex_lhs[idx]
-            if a.ex_kind[base] != EX_VAR || var_arr_len(vln, vh, varr, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) == 0 {
+            let ok_arr = false
+            if a.ex_kind[base] == EX_VAR {
+                ok_arr = var_arr_len(vln, vh, varr, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) > 0
+            } else {
+                if a.ex_kind[base] == EX_FIELD {
+                    let fbsi = expr_struct_ty(a, cur_mod, a.ex_lhs[base], vln, vh, vsty, vcnt)
+                    if fbsi != 255 {
+                        let fsfi = find_struct_field(a, fbsi, a.ex_name_ln[base], a.ex_name_h[base])
+                        if fsfi != 255 && a.sf_arr_len[a.sd_f_st[fbsi] + fsfi] > 0 {
+                            ok_arr = true
+                        }
+                    }
+                }
+            }
+            if !ok_arr {
                 return ERR_INDEX_NOT_ARRAY
             }
             if sp + 2 <= 64 {
@@ -397,8 +514,8 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 stk_bh[sp] = cur_bh
                 sp += 1
             }
-            let sw = expr_wrap_ty(a, scrut, vln, vh, vwrap, vcnt)
-            let sei = expr_enum_ty(a, scrut, vln, vh, vety, vcnt)
+            let sw = expr_wrap_ty(a, cur_mod, scrut, vln, vh, vwrap, vcnt)
+            let sei = expr_enum_ty(a, cur_mod, scrut, vln, vh, vety, vcnt)
             let has_wild = false
             let cov_mask: U32 = 0
             let ai: U32 = 0
@@ -445,7 +562,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                                 return ERR_UNKNOWN_ENUM
                             }
                             if pk == PAT_ENUM {
-                                let pei = find_enum(a, a.ma_en_ln[gi], a.ma_en_h[gi])
+                                let pei = resolve_enum(a, cur_mod, a.ma_en_ln[gi], a.ma_en_h[gi])
                                 if pei == 255 || sei != 255 && pei != sei {
                                     return ERR_UNKNOWN_ENUM
                                 }
@@ -490,7 +607,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 stk_bh[sp] = cur_bh
                 sp += 1
             }
-            let bsi = expr_struct_ty(a, a.ex_lhs[idx], vln, vh, vsty, vcnt)
+            let bsi = expr_struct_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vsty, vcnt)
             if bsi == 255 {
                 return ERR_UNKNOWN_STRUCT
             }
@@ -500,7 +617,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             continue
         }
         if k == EX_STRUCT_LIT {
-            let si = find_struct(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+            let si = resolve_struct(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
             if si == 255 {
                 return ERR_UNKNOWN_STRUCT
             }
@@ -557,7 +674,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             continue
         }
         if k == EX_CALL {
-            let callee = find_fn(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+            let callee = resolve_fn(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
             if callee == 255 {
                 return ERR_UNDEF_FN
             }
@@ -661,9 +778,50 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
 }
 
 pub fn check_module(a: &AstBuf) -> U32 ! {} {
+    let ik: U32 = 0
+    while ik < a.imp_count {
+        let tm = find_mod(a, a.imp_mod_ln[ik], a.imp_mod_h[ik])
+        if tm == 255 {
+            return ERR_MOD_UNRESOLVED
+        }
+        let found = false
+        let tfi = find_fn_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
+        if tfi != 255 {
+            if !a.fn_is_pub[tfi] {
+                return ERR_MOD_PRIVATE
+            }
+            found = true
+        }
+        let tci = find_const_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
+        if tci != 255 {
+            if !a.cn_is_pub[tci] {
+                return ERR_MOD_PRIVATE
+            }
+            found = true
+        }
+        let tsi = find_struct_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
+        if tsi != 255 {
+            if !a.sd_is_pub[tsi] {
+                return ERR_MOD_PRIVATE
+            }
+            found = true
+        }
+        let tei = find_enum_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
+        if tei != 255 {
+            if !a.en_is_pub[tei] {
+                return ERR_MOD_PRIVATE
+            }
+            found = true
+        }
+        if !found {
+            return ERR_MOD_UNRESOLVED
+        }
+        ik += 1
+    }
     let reach: [U32; 8] = [0; 8]
     let fi: U32 = 0
     while fi < a.fn_count {
+        let cur_mod = a.fn_mod[fi]
         if a.fn_is_pub[fi] && (!a.fn_has_ret[fi] || !a.fn_has_eff[fi]) {
             return ERR_PUB_SEAM_INCOMPLETE
         }
@@ -686,13 +844,13 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 vln[vcnt] = a.p_name_ln[gp]
                 vh[vcnt] = a.p_name_h[gp]
                 if a.p_ty_ln[gp] > 0 && a.p_wrap[gp] == WRAP_NONE {
-                    vsty[vcnt] = find_struct(a, a.p_ty_ln[gp], a.p_ty_h[gp])
-                    vety[vcnt] = find_enum(a, a.p_ty_ln[gp], a.p_ty_h[gp])
+                    vsty[vcnt] = resolve_struct(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                    vety[vcnt] = resolve_enum(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
                 } else {
                     vsty[vcnt] = 255
                     vety[vcnt] = 255
                 }
-                varr[vcnt] = 0
+                varr[vcnt] = a.p_arr_len[gp]
                 vref[vcnt] = a.p_ref_kind[gp]
                 vwrap[vcnt] = a.p_wrap[gp]
                 vcnt += 1
@@ -721,6 +879,52 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
         while si < a.fn_s_cnt[fi] {
             let gs = a.fn_s_st[fi] + si
             let sk = a.st_kind[gs]
+            if sk == ST_FIELD_INDEX_ASSIGN {
+                if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
+                    return ERR_UNDEF_VAR
+                }
+                if var_ref_kind(&vln, &vh, &vref, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 1 {
+                    return ERR_IMMUT_REF_MUT
+                }
+                let bsi = var_struct_ty(&vln, &vh, &vsty, vcnt, a.st_name_ln[gs], a.st_name_h[gs])
+                if bsi == 255 {
+                    return ERR_UNKNOWN_STRUCT
+                }
+                let sfi = find_struct_field(a, bsi, a.st_ty_ln[gs], a.st_ty_h[gs])
+                if sfi == 255 {
+                    return ERR_UNKNOWN_FIELD
+                }
+                if a.sf_arr_len[a.sd_f_st[bsi] + sfi] == 0 {
+                    return ERR_INDEX_NOT_ARRAY
+                }
+                let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach)
+                if ie != 0 {
+                    return ie
+                }
+                let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach)
+                if re != 0 {
+                    return re
+                }
+                si += 1
+                continue
+            }
+            if sk == ST_RETURN {
+                if a.st_arr_len[gs] == 1 {
+                    if !a.fn_ret_is_unit[fi] {
+                        return ERR_VOID_RETURN_VAL
+                    }
+                } else {
+                    if a.fn_ret_is_unit[fi] {
+                        return ERR_VOID_RETURN_VAL
+                    }
+                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach)
+                    if err != 0 {
+                        return err
+                    }
+                }
+                si += 1
+                continue
+            }
             if sk == ST_LET {
                 let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, vcnt, &mut reach)
                 if err != 0 {
@@ -734,14 +938,14 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     alen = a.ex_val[a.st_expr[gs]]
                 }
                 if a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
-                    sty = find_struct(a, a.st_ty_ln[gs], a.st_ty_h[gs])
-                    ety = find_enum(a, a.st_ty_ln[gs], a.st_ty_h[gs])
+                    sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                    ety = resolve_enum(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
                 } else {
                     if alen == 0 && wty == WRAP_NONE {
-                        wty = expr_wrap_ty(a, a.st_expr[gs], &vln, &vh, &vwrap, vcnt)
+                        wty = expr_wrap_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt)
                         if wty == WRAP_NONE {
-                            sty = expr_struct_ty(a, a.st_expr[gs], &vln, &vh, &vsty, vcnt)
-                            ety = expr_enum_ty(a, a.st_expr[gs], &vln, &vh, &vety, vcnt)
+                            sty = expr_struct_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vsty, vcnt)
+                            ety = expr_enum_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vety, vcnt)
                         }
                     }
                 }
@@ -778,6 +982,9 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     if sk == ST_INDEX_ASSIGN {
                         if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
                             return ERR_UNDEF_VAR
+                        }
+                        if var_ref_kind(&vln, &vh, &vref, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 1 {
+                            return ERR_IMMUT_REF_MUT
                         }
                         if var_arr_len(&vln, &vh, &varr, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 0 {
                             return ERR_INDEX_NOT_ARRAY
