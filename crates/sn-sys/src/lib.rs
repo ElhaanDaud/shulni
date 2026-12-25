@@ -37,9 +37,9 @@ pub use dtn::{
     SN_DTN_TOMBSTONE_WIRE_VERSION, SN_FRONTIER_QR_MAX_BASE45_CHARS,
     SN_FRONTIER_QR_MAX_BINARY_BYTES, SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_MAX_FRAMES,
     SN_FRONTIER_QR_PREFIX, SnDtnBeaconFrame, SnDtnDeliveryTombstone, SnDtnDiscoveryEpoch,
-    SnDtnHaveSummary, SnDtnSpoolRing, SnDtnSpoolSlot, SnDtnSpoolTelemetry, dtn_xwing_open_into,
-    dtn_xwing_seal_into, sn_base45_decode_into, sn_base45_encode_into, sn_base45_encoded_len,
-    sn_optical_qr_decode_frame_into, sn_optical_qr_encode_frame_into,
+    SnDtnHaveSummary, SnDtnSpoolRing, SnDtnSpoolSlot, SnDtnSpoolTelemetry, SnOpticalQrAssembler,
+    dtn_xwing_open_into, dtn_xwing_seal_into, sn_base45_decode_into, sn_base45_encode_into,
+    sn_base45_encoded_len, sn_optical_qr_decode_frame_into, sn_optical_qr_encode_frame_into,
 };
 pub use ed25519::{
     ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,

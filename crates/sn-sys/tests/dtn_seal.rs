@@ -817,3 +817,95 @@ fn sn_optical_qr_frame_encode_decode_roundtrip_and_fail_closed() {
         Err(CryptoError::VerificationFailed)
     );
 }
+
+#[test]
+fn sn_optical_qr_assembler_out_of_order_zero_alloc_and_fail_closed() {
+    use sn_sys::{
+        SN_DTN_TOMBSTONE_WIRE_BYTES, SnDtnDeliveryTombstone, SnOpticalQrAssembler,
+        ed25519_public_key, sn_optical_qr_encode_frame_into,
+    };
+
+    let seed = [0x29u8; 32];
+    let vk = ed25519_public_key(&seed);
+    let tomb = SnDtnDeliveryTombstone::sign([0x77u8; 32], 1_700_000_001, &seed)
+        .unwrap_or_else(|e| panic!("sign tombstone failed: {e:?}"));
+    let mut tomb_wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    assert_eq!(
+        tomb.encode_into(&mut tomb_wire),
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    );
+
+    let mut f1 = [0u8; 160];
+    let mut f2 = [0u8; 160];
+    let mut f3 = [0u8; 160];
+    let mut f_bad_total = [0u8; 160];
+    let n1 = sn_optical_qr_encode_frame_into(1, 3, &tomb_wire[..46], &mut f1)
+        .unwrap_or_else(|e| panic!("encode f1 failed: {e:?}"));
+    let n2 = sn_optical_qr_encode_frame_into(2, 3, &tomb_wire[46..92], &mut f2)
+        .unwrap_or_else(|e| panic!("encode f2 failed: {e:?}"));
+    let n3 = sn_optical_qr_encode_frame_into(3, 3, &tomb_wire[92..], &mut f3)
+        .unwrap_or_else(|e| panic!("encode f3 failed: {e:?}"));
+    let nb = sn_optical_qr_encode_frame_into(1, 4, &tomb_wire[..46], &mut f_bad_total)
+        .unwrap_or_else(|e| panic!("encode bad total failed: {e:?}"));
+
+    let mut asm: SnOpticalQrAssembler<256> = SnOpticalQrAssembler::new();
+    let mut out = [0u8; 256];
+    assert_eq!(
+        asm.reassemble_into(&mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    // Ingest out of order: 3/3, then reject dup & wrong total, then 1/3, then 2/3.
+    assert_eq!(asm.ingest_frame(&f3[..n3]), Ok((1, 3, false)));
+    assert_eq!(asm.expected_total(), 3);
+    assert_eq!(asm.buffered_bytes(), 45);
+    assert_eq!(
+        asm.ingest_frame(&f3[..n3]),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        asm.ingest_frame(&f_bad_total[..nb]),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(asm.received_count(), 1);
+    assert_eq!(asm.buffered_bytes(), 45);
+    assert_eq!(asm.ingest_frame(&f1[..n1]), Ok((2, 3, false)));
+    assert_eq!(
+        asm.reassemble_into(&mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(asm.ingest_frame(&f2[..n2]), Ok((3, 3, true)));
+    assert_eq!(asm.buffered_bytes(), SN_DTN_TOMBSTONE_WIRE_BYTES);
+
+    // Undersized output buffer fails closed.
+    assert_eq!(
+        asm.reassemble_into(&mut out[..SN_DTN_TOMBSTONE_WIRE_BYTES - 1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    // Reassembled bytes match original wire payload and verify cryptographically.
+    assert_eq!(
+        asm.reassemble_into(&mut out),
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    );
+    assert_eq!(&out[..SN_DTN_TOMBSTONE_WIRE_BYTES], &tomb_wire);
+    let decoded = SnDtnDeliveryTombstone::decode_from(&out[..SN_DTN_TOMBSTONE_WIRE_BYTES])
+        .unwrap_or_else(|e| panic!("decode tombstone failed: {e:?}"));
+    assert_eq!(decoded.verify(&vk), Ok(()));
+
+    // Reset allows immediate reuse.
+    asm.reset();
+    assert_eq!(asm.expected_total(), 0);
+    assert_eq!(asm.received_count(), 0);
+    assert_eq!(asm.buffered_bytes(), 0);
+    assert!(!asm.is_complete());
+    assert_eq!(asm.ingest_frame(&f1[..n1]), Ok((1, 3, false)));
+
+    // Undersized internal arena fails closed with BufferTooSmall.
+    let mut tiny: SnOpticalQrAssembler<8> = SnOpticalQrAssembler::new();
+    assert_eq!(
+        tiny.ingest_frame(&f1[..n1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(tiny.received_count(), 0);
+    assert_eq!(tiny.buffered_bytes(), 0);
+}

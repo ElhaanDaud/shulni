@@ -1161,3 +1161,125 @@ pub fn sn_optical_qr_decode_frame_into(
     }
     Ok((idx, total, decoded_len))
 }
+
+/// Zero-alloc, `#![no_std]` out-of-order assembler for `1..=8` optical Base45 QR frames.
+///
+/// Zeroizes internal payload storage on `reset()` and `Drop`.
+#[derive(Clone, Debug)]
+pub struct SnOpticalQrAssembler<const MAX_BYTES: usize> {
+    expected_total: u8,
+    received_mask: u8,
+    frame_starts: [usize; SN_FRONTIER_QR_MAX_FRAMES as usize],
+    frame_lens: [usize; SN_FRONTIER_QR_MAX_FRAMES as usize],
+    used: usize,
+    storage: [u8; MAX_BYTES],
+}
+
+impl<const MAX_BYTES: usize> Drop for SnOpticalQrAssembler<MAX_BYTES> {
+    fn drop(&mut self) {
+        zeroize(&mut self.storage);
+    }
+}
+
+impl<const MAX_BYTES: usize> Default for SnOpticalQrAssembler<MAX_BYTES> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const MAX_BYTES: usize> SnOpticalQrAssembler<MAX_BYTES> {
+    /// Creates an empty zero-alloc optical QR frame assembler.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            expected_total: 0,
+            received_mask: 0,
+            frame_starts: [0; SN_FRONTIER_QR_MAX_FRAMES as usize],
+            frame_lens: [0; SN_FRONTIER_QR_MAX_FRAMES as usize],
+            used: 0,
+            storage: [0; MAX_BYTES],
+        }
+    }
+
+    /// Returns the expected frame total (`0` until the first valid frame arrives).
+    #[must_use]
+    pub const fn expected_total(&self) -> u8 {
+        self.expected_total
+    }
+
+    /// Returns the count of unique frames buffered so far.
+    #[must_use]
+    pub const fn received_count(&self) -> u8 {
+        self.received_mask.count_ones() as u8
+    }
+
+    /// Returns `true` when every expected frame (`1..=expected_total`) has arrived.
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.expected_total > 0 && self.received_count() == self.expected_total
+    }
+
+    /// Returns total decoded bytes currently stored in the internal ringless arena.
+    #[must_use]
+    pub const fn buffered_bytes(&self) -> usize {
+        self.used
+    }
+
+    /// Zeroizes all buffered bytes and clears frame state for immediate reuse.
+    pub fn reset(&mut self) {
+        zeroize(&mut self.storage[..self.used]);
+        self.expected_total = 0;
+        self.received_mask = 0;
+        self.frame_starts = [0; SN_FRONTIER_QR_MAX_FRAMES as usize];
+        self.frame_lens = [0; SN_FRONTIER_QR_MAX_FRAMES as usize];
+        self.used = 0;
+    }
+
+    /// Decodes and buffers one optical QR frame directly into `storage`.
+    ///
+    /// Returns `(received_count, total_frames, is_complete)`.
+    pub fn ingest_frame(&mut self, frame: &[u8]) -> Result<(u8, u8, bool), CryptoError> {
+        let (idx, total, decoded_len) =
+            sn_optical_qr_decode_frame_into(frame, &mut self.storage[self.used..])?;
+        if self.expected_total != 0 && self.expected_total != total {
+            zeroize(&mut self.storage[self.used..self.used + decoded_len]);
+            return Err(CryptoError::VerificationFailed);
+        }
+        let slot = usize::from(idx - 1);
+        let bit = 1u8 << slot;
+        if self.received_mask & bit != 0 {
+            zeroize(&mut self.storage[self.used..self.used + decoded_len]);
+            return Err(CryptoError::VerificationFailed);
+        }
+        self.expected_total = total;
+        self.frame_starts[slot] = self.used;
+        self.frame_lens[slot] = decoded_len;
+        self.used += decoded_len;
+        self.received_mask |= bit;
+        Ok((
+            self.received_count(),
+            self.expected_total,
+            self.is_complete(),
+        ))
+    }
+
+    /// Copies all collected frame payloads in canonical `1..=total` order into `out`.
+    pub fn reassemble_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if !self.is_complete() {
+            return Err(CryptoError::VerificationFailed);
+        }
+        if out.len() < self.used {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let mut written = 0usize;
+        let mut slot = 0usize;
+        while slot < usize::from(self.expected_total) {
+            let start = self.frame_starts[slot];
+            let len = self.frame_lens[slot];
+            out[written..written + len].copy_from_slice(&self.storage[start..start + len]);
+            written += len;
+            slot += 1;
+        }
+        Ok(written)
+    }
+}
