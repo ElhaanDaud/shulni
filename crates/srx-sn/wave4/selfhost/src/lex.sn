@@ -4,17 +4,17 @@ pub struct SrcBuf {
 }
 
 pub struct TokBuf {
-    kinds: [U32; 128],
-    starts: [U32; 128],
-    lens: [U32; 128],
-    hashes: [U64; 128],
-    vals: [U64; 128],
+    kinds: [U32; 192],
+    starts: [U32; 192],
+    lens: [U32; 192],
+    hashes: [U64; 192],
+    vals: [U64; 192],
     count: U32,
 }
 
 pub const SRC_CAP: U32 = 512
 
-pub const TOK_CAP: U32 = 128
+pub const TOK_CAP: U32 = 192
 
 pub const ERR_OK: U32 = 0
 
@@ -124,6 +124,20 @@ pub const TK_COLONCOLON: U32 = 48
 
 pub const TK_UNDERSCORE: U32 = 49
 
+pub const TK_AMP: U32 = 50
+
+pub const TK_TILDE: U32 = 51
+
+pub const TK_PLUSEQ: U32 = 52
+
+pub const TK_MINUSEQ: U32 = 53
+
+pub const TK_KW_MUT: U32 = 54
+
+pub const TK_KW_BREAK: U32 = 55
+
+pub const TK_KW_CONTINUE: U32 = 56
+
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
@@ -139,7 +153,7 @@ pub fn src_push(s: &mut SrcBuf, b: U8) -> Unit ! {} {
 
 @no_trap
 pub fn tok_buf_new() -> TokBuf ! {} {
-    TokBuf { kinds: [0; 128], starts: [0; 128], lens: [0; 128], hashes: [0; 128], vals: [0; 128], count: 0 }
+    TokBuf { kinds: [0; 192], starts: [0; 192], lens: [0; 192], hashes: [0; 192], vals: [0; 192], count: 0 }
 }
 
 @no_trap
@@ -243,6 +257,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes3(s, st, len, 102, 111, 114) {
         return TK_KW_FOR
     }
+    if match_bytes3(s, st, len, 109, 117, 116) {
+        return TK_KW_MUT
+    }
     if match_bytes4(s, st, len, 101, 108, 115, 101) {
         return TK_KW_ELSE
     }
@@ -264,6 +281,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes5(s, st, len, 109, 97, 116, 99, 104) {
         return TK_KW_MATCH
     }
+    if match_bytes5(s, st, len, 98, 114, 101, 97, 107) {
+        return TK_KW_BREAK
+    }
     if match_bytes6(s, st, len, 114, 101, 116, 117, 114, 110) {
         return TK_KW_RETURN
     }
@@ -272,6 +292,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     }
     if match_bytes8(s, st, len, 114, 101, 113, 117, 105, 114, 101, 115) {
         return TK_KW_REQUIRES
+    }
+    if match_bytes8(s, st, len, 99, 111, 110, 116, 105, 110, 117, 101) {
+        return TK_KW_CONTINUE
     }
     TK_IDENT
 }
@@ -417,28 +440,40 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                                                 kind = TK_COLONCOLON
                                                 adv = 2
                                             } else {
-                                                kind = match b0 {
-                                                    40 => TK_LPAREN,
-                                                    41 => TK_RPAREN,
-                                                    91 => TK_LBRACKET,
-                                                    93 => TK_RBRACKET,
-                                                    123 => TK_LBRACE,
-                                                    125 => TK_RBRACE,
-                                                    44 => TK_COMMA,
-                                                    46 => TK_DOT,
-                                                    58 => TK_COLON,
-                                                    59 => TK_SEMI,
-                                                    33 => TK_BANG,
-                                                    61 => TK_EQ,
-                                                    60 => TK_LT,
-                                                    62 => TK_GT,
-                                                    43 => TK_PLUS,
-                                                    45 => TK_MINUS,
-                                                    42 => TK_STAR,
-                                                    47 => TK_SLASH,
-                                                    37 => TK_PERCENT,
-                                                    64 => TK_AT,
-                                                    _ => 0,
+                                                if b0 == 43 && b1 == 61 {
+                                                    kind = TK_PLUSEQ
+                                                    adv = 2
+                                                } else {
+                                                    if b0 == 45 && b1 == 61 {
+                                                        kind = TK_MINUSEQ
+                                                        adv = 2
+                                                    } else {
+                                                        kind = match b0 {
+                                                            40 => TK_LPAREN,
+                                                            41 => TK_RPAREN,
+                                                            91 => TK_LBRACKET,
+                                                            93 => TK_RBRACKET,
+                                                            123 => TK_LBRACE,
+                                                            125 => TK_RBRACE,
+                                                            44 => TK_COMMA,
+                                                            46 => TK_DOT,
+                                                            58 => TK_COLON,
+                                                            59 => TK_SEMI,
+                                                            33 => TK_BANG,
+                                                            38 => TK_AMP,
+                                                            126 => TK_TILDE,
+                                                            61 => TK_EQ,
+                                                            60 => TK_LT,
+                                                            62 => TK_GT,
+                                                            43 => TK_PLUS,
+                                                            45 => TK_MINUS,
+                                                            42 => TK_STAR,
+                                                            47 => TK_SLASH,
+                                                            37 => TK_PERCENT,
+                                                            64 => TK_AT,
+                                                            _ => 0,
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

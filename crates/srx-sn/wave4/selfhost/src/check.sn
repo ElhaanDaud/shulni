@@ -3,20 +3,25 @@ use lex::TK_SLASH
 use parse::AstBuf
 use parse::EX_ARR_REPEAT
 use parse::EX_BIN
+use parse::EX_BORROW
 use parse::EX_CALL
 use parse::EX_ENUM_VAL
 use parse::EX_FIELD
 use parse::EX_INDEX
 use parse::EX_MATCH
 use parse::EX_STRUCT_LIT
+use parse::EX_UNARY
 use parse::EX_VAR
 use parse::PAT_ENUM
 use parse::PAT_INT
 use parse::PAT_WILD
 use parse::ST_ASSIGN
 use parse::ST_BLOCK_END
+use parse::ST_BREAK
 use parse::ST_CALL
+use parse::ST_CONTINUE
 use parse::ST_ELSE
+use parse::ST_FIELD_ASSIGN
 use parse::ST_FOR_START
 use parse::ST_IF_START
 use parse::ST_INDEX_ASSIGN
@@ -49,6 +54,23 @@ pub const ERR_UNKNOWN_ENUM: U32 = 30
 pub const ERR_NON_EXHAUSTIVE_MATCH: U32 = 31
 
 pub const ERR_INDEX_NOT_ARRAY: U32 = 32
+
+pub const ERR_IMMUT_REF_MUT: U32 = 33
+
+pub const ERR_BORROW_ALIAS: U32 = 34
+
+pub const ERR_BREAK_OUTSIDE_LOOP: U32 = 35
+
+fn var_ref_kind(ln_arr: &[U32; 32], h_arr: &[U64; 32], ref_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let i: U32 = 0
+    while i < cnt {
+        if ln_arr[i] == ln && h_arr[i] == h {
+            return ref_arr[i]
+        }
+        i += 1
+    }
+    0
+}
 
 fn find_enum(a: &AstBuf, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
@@ -200,7 +222,7 @@ fn expr_enum_ty(a: &AstBuf, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vety: &[U3
     255
 }
 
-fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], varr: &[U32; 32], vcnt: U32, reach: &mut [U32; 8]) -> U32 {
+fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], varr: &[U32; 32], vref: &[U32; 32], vcnt: U32, reach: &mut [U32; 8]) -> U32 {
     let stack: [U32; 64] = [0; 64]
     let sp: U32 = 1
     stack[0] = root
@@ -213,166 +235,255 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 return ERR_UNDEF_VAR
             }
         } else {
-            if k == EX_ENUM_VAL {
-                let ei = find_enum(a, a.ex_name_ln[idx], a.ex_name_h[idx])
-                if ei == 255 {
-                    return ERR_UNKNOWN_ENUM
-                }
-                if find_enum_variant(a, ei, a.ex_rhs[idx], a.ex_val[idx]) == 255 {
-                    return ERR_UNKNOWN_ENUM
+            if k == EX_UNARY {
+                if sp < 64 {
+                    stack[sp] = a.ex_lhs[idx]
+                    sp += 1
                 }
             } else {
-                if k == EX_ARR_REPEAT {
-                    if a.ex_val[idx] == 0 {
-                        return ERR_INDEX_NOT_ARRAY
+                if k == EX_BORROW {
+                    let base = a.ex_lhs[idx]
+                    if a.ex_kind[base] != EX_VAR {
+                        return ERR_UNDEF_VAR
+                    }
+                    if a.ex_op[idx] == 2 && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) == 1 {
+                        return ERR_IMMUT_REF_MUT
                     }
                     if sp < 64 {
-                        stack[sp] = a.ex_lhs[idx]
+                        stack[sp] = base
                         sp += 1
                     }
                 } else {
-                    if k == EX_INDEX {
-                        let base = a.ex_lhs[idx]
-                        if a.ex_kind[base] != EX_VAR || var_arr_len(vln, vh, varr, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) == 0 {
-                            return ERR_INDEX_NOT_ARRAY
+                    if k == EX_ENUM_VAL {
+                        let ei = find_enum(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+                        if ei == 255 {
+                            return ERR_UNKNOWN_ENUM
                         }
-                        if sp + 2 <= 64 {
-                            stack[sp] = base
-                            stack[sp + 1] = a.ex_rhs[idx]
-                            sp += 2
+                        if find_enum_variant(a, ei, a.ex_rhs[idx], a.ex_val[idx]) == 255 {
+                            return ERR_UNKNOWN_ENUM
                         }
                     } else {
-                        if k == EX_MATCH {
-                            let scrut = a.ex_lhs[idx]
-                            let arm_st = a.ex_rhs[idx]
-                            let ac = a.ex_argc[idx]
+                        if k == EX_ARR_REPEAT {
+                            if a.ex_val[idx] == 0 {
+                                return ERR_INDEX_NOT_ARRAY
+                            }
                             if sp < 64 {
-                                stack[sp] = scrut
+                                stack[sp] = a.ex_lhs[idx]
                                 sp += 1
                             }
-                            let sei = expr_enum_ty(a, scrut, vln, vh, vety, vcnt)
-                            let has_wild = false
-                            let cov_mask: U32 = 0
-                            let ai: U32 = 0
-                            while ai < ac {
-                                let gi = arm_st + ai
-                                if sp < 64 {
-                                    stack[sp] = a.ma_expr[gi]
-                                    sp += 1
-                                }
-                                let pk = a.ma_pat_kind[gi]
-                                if pk == PAT_WILD {
-                                    has_wild = true
-                                } else {
-                                    if pk == PAT_ENUM {
-                                        let pei = find_enum(a, a.ma_en_ln[gi], a.ma_en_h[gi])
-                                        if pei == 255 || sei != 255 && pei != sei {
-                                            return ERR_UNKNOWN_ENUM
-                                        }
-                                        let vi = find_enum_variant(a, pei, a.ma_va_ln[gi], a.ma_pat_val[gi])
-                                        if vi == 255 {
-                                            return ERR_UNKNOWN_ENUM
-                                        }
-                                        let vbit: U32 = 1 << vi
-                                        cov_mask = cov_mask | vbit
-                                    } else {
-                                        if pk == PAT_INT && sei != 255 {
-                                            return ERR_UNKNOWN_ENUM
-                                        }
-                                    }
-                                }
-                                ai += 1
-                            }
-                            if !has_wild {
-                                if sei == 255 {
-                                    return ERR_NON_EXHAUSTIVE_MATCH
-                                }
-                                let need_cnt = a.en_v_cnt[sei]
-                                let full_mask: U32 = (1 << need_cnt) - 1
-                                if cov_mask != full_mask {
-                                    return ERR_NON_EXHAUSTIVE_MATCH
-                                }
-                            }
                         } else {
-                            if k == EX_FIELD {
-                                if sp < 64 {
-                                    stack[sp] = a.ex_lhs[idx]
-                                    sp += 1
+                            if k == EX_INDEX {
+                                let base = a.ex_lhs[idx]
+                                if a.ex_kind[base] != EX_VAR || var_arr_len(vln, vh, varr, vcnt, a.ex_name_ln[base], a.ex_name_h[base]) == 0 {
+                                    return ERR_INDEX_NOT_ARRAY
                                 }
-                                let bsi = expr_struct_ty(a, a.ex_lhs[idx], vln, vh, vsty, vcnt)
-                                if bsi == 255 {
-                                    return ERR_UNKNOWN_STRUCT
-                                }
-                                if find_struct_field(a, bsi, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
-                                    return ERR_UNKNOWN_FIELD
+                                if sp + 2 <= 64 {
+                                    stack[sp] = base
+                                    stack[sp + 1] = a.ex_rhs[idx]
+                                    sp += 2
                                 }
                             } else {
-                                if k == EX_STRUCT_LIT {
-                                    let si = find_struct(a, a.ex_name_ln[idx], a.ex_name_h[idx])
-                                    if si == 255 {
-                                        return ERR_UNKNOWN_STRUCT
-                                    }
-                                    let ist = a.ex_lhs[idx]
+                                if k == EX_MATCH {
+                                    let scrut = a.ex_lhs[idx]
+                                    let arm_st = a.ex_rhs[idx]
                                     let ac = a.ex_argc[idx]
-                                    if ac != a.sd_f_cnt[si] {
-                                        return ERR_UNKNOWN_FIELD
+                                    if sp < 64 {
+                                        stack[sp] = scrut
+                                        sp += 1
                                     }
-                                    let seen_mask: U32 = 0
-                                    let ki: U32 = 0
-                                    while ki < ac {
-                                        let gi = ist + ki
-                                        let lfi = find_struct_field(a, si, a.si_name_ln[gi], a.si_name_h[gi])
-                                        if lfi == 255 {
-                                            return ERR_UNKNOWN_FIELD
-                                        }
-                                        let fbit: U32 = 1 << lfi
-                                        if seen_mask & fbit != 0 {
-                                            return ERR_UNKNOWN_FIELD
-                                        }
-                                        seen_mask = seen_mask | fbit
+                                    let sei = expr_enum_ty(a, scrut, vln, vh, vety, vcnt)
+                                    let has_wild = false
+                                    let cov_mask: U32 = 0
+                                    let ai: U32 = 0
+                                    while ai < ac {
+                                        let gi = arm_st + ai
                                         if sp < 64 {
-                                            stack[sp] = a.si_expr[gi]
+                                            stack[sp] = a.ma_expr[gi]
                                             sp += 1
                                         }
-                                        ki += 1
+                                        let pk = a.ma_pat_kind[gi]
+                                        if pk == PAT_WILD {
+                                            has_wild = true
+                                        } else {
+                                            if pk == PAT_ENUM {
+                                                let pei = find_enum(a, a.ma_en_ln[gi], a.ma_en_h[gi])
+                                                if pei == 255 || sei != 255 && pei != sei {
+                                                    return ERR_UNKNOWN_ENUM
+                                                }
+                                                let vi = find_enum_variant(a, pei, a.ma_va_ln[gi], a.ma_pat_val[gi])
+                                                if vi == 255 {
+                                                    return ERR_UNKNOWN_ENUM
+                                                }
+                                                let vbit: U32 = 1 << vi
+                                                cov_mask = cov_mask | vbit
+                                            } else {
+                                                if pk == PAT_INT && sei != 255 {
+                                                    return ERR_UNKNOWN_ENUM
+                                                }
+                                            }
+                                        }
+                                        ai += 1
+                                    }
+                                    if !has_wild {
+                                        if sei == 255 {
+                                            return ERR_NON_EXHAUSTIVE_MATCH
+                                        }
+                                        let need_cnt = a.en_v_cnt[sei]
+                                        let full_mask: U32 = (1 << need_cnt) - 1
+                                        if cov_mask != full_mask {
+                                            return ERR_NON_EXHAUSTIVE_MATCH
+                                        }
                                     }
                                 } else {
-                                    if k == EX_BIN {
-                                        if a.fn_is_no_trap[fi] && (a.ex_op[idx] == TK_SLASH || a.ex_op[idx] == TK_PERCENT) {
-                                            return ERR_NO_TRAP_OP
-                                        }
-                                        if sp + 2 <= 64 {
+                                    if k == EX_FIELD {
+                                        if sp < 64 {
                                             stack[sp] = a.ex_lhs[idx]
-                                            stack[sp + 1] = a.ex_rhs[idx]
-                                            sp += 2
+                                            sp += 1
+                                        }
+                                        let bsi = expr_struct_ty(a, a.ex_lhs[idx], vln, vh, vsty, vcnt)
+                                        if bsi == 255 {
+                                            return ERR_UNKNOWN_STRUCT
+                                        }
+                                        if find_struct_field(a, bsi, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
+                                            return ERR_UNKNOWN_FIELD
                                         }
                                     } else {
-                                        if k == EX_CALL {
-                                            let callee = find_fn(a, a.ex_name_ln[idx], a.ex_name_h[idx])
-                                            if callee == 255 {
-                                                return ERR_UNDEF_FN
+                                        if k == EX_STRUCT_LIT {
+                                            let si = find_struct(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+                                            if si == 255 {
+                                                return ERR_UNKNOWN_STRUCT
                                             }
-                                            if a.fn_is_no_trap[fi] && !a.fn_is_no_trap[callee] {
-                                                return ERR_NO_TRAP_OP
-                                            }
-                                            if a.fn_p_cnt[callee] != a.ex_argc[idx] {
-                                                return ERR_ARITY
-                                            }
-                                            let c_eff = a.fn_eff_mask[callee]
-                                            let f_eff = a.fn_eff_mask[fi]
-                                            if c_eff & ~f_eff != 0 {
-                                                return ERR_EFFECT_LEAK
-                                            }
-                                            let rbit: U32 = 1 << callee
-                                            reach[fi] = reach[fi] | rbit
+                                            let ist = a.ex_lhs[idx]
                                             let ac = a.ex_argc[idx]
-                                            if ac >= 1 && sp < 64 {
-                                                stack[sp] = a.ex_lhs[idx]
-                                                sp += 1
+                                            if ac != a.sd_f_cnt[si] {
+                                                return ERR_UNKNOWN_FIELD
                                             }
-                                            if ac >= 2 && sp < 64 {
-                                                stack[sp] = a.ex_rhs[idx]
-                                                sp += 1
+                                            let seen_mask: U32 = 0
+                                            let ki: U32 = 0
+                                            while ki < ac {
+                                                let gi = ist + ki
+                                                let lfi = find_struct_field(a, si, a.si_name_ln[gi], a.si_name_h[gi])
+                                                if lfi == 255 {
+                                                    return ERR_UNKNOWN_FIELD
+                                                }
+                                                let fbit: U32 = 1 << lfi
+                                                if seen_mask & fbit != 0 {
+                                                    return ERR_UNKNOWN_FIELD
+                                                }
+                                                seen_mask = seen_mask | fbit
+                                                if sp < 64 {
+                                                    stack[sp] = a.si_expr[gi]
+                                                    sp += 1
+                                                }
+                                                ki += 1
+                                            }
+                                        } else {
+                                            if k == EX_BIN {
+                                                if a.fn_is_no_trap[fi] && (a.ex_op[idx] == TK_SLASH || a.ex_op[idx] == TK_PERCENT) {
+                                                    return ERR_NO_TRAP_OP
+                                                }
+                                                if sp + 2 <= 64 {
+                                                    stack[sp] = a.ex_lhs[idx]
+                                                    stack[sp + 1] = a.ex_rhs[idx]
+                                                    sp += 2
+                                                }
+                                            } else {
+                                                if k == EX_CALL {
+                                                    let callee = find_fn(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+                                                    if callee == 255 {
+                                                        return ERR_UNDEF_FN
+                                                    }
+                                                    if a.fn_is_no_trap[fi] && !a.fn_is_no_trap[callee] {
+                                                        return ERR_NO_TRAP_OP
+                                                    }
+                                                    if a.fn_p_cnt[callee] != a.ex_argc[idx] {
+                                                        return ERR_ARITY
+                                                    }
+                                                    let c_eff = a.fn_eff_mask[callee]
+                                                    let f_eff = a.fn_eff_mask[fi]
+                                                    if c_eff & ~f_eff != 0 {
+                                                        return ERR_EFFECT_LEAK
+                                                    }
+                                                    let rbit: U32 = 1 << callee
+                                                    reach[fi] = reach[fi] | rbit
+                                                    let ac = a.ex_argc[idx]
+                                                    let p_base = a.fn_p_st[callee]
+                                                    let b0_ok = false
+                                                    let b0_ln: U32 = 0
+                                                    let b0_h: U64 = 0
+                                                    let b0_mut = false
+                                                    if ac >= 1 {
+                                                        let a0 = a.ex_lhs[idx]
+                                                        let wr0 = a.p_ref_kind[p_base]
+                                                        if wr0 == 2 {
+                                                            if a.ex_kind[a0] == EX_BORROW && a.ex_op[a0] == 1 {
+                                                                return ERR_IMMUT_REF_MUT
+                                                            }
+                                                            if a.ex_kind[a0] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[a0], a.ex_name_h[a0]) == 1 {
+                                                                return ERR_IMMUT_REF_MUT
+                                                            }
+                                                        }
+                                                        if a.ex_kind[a0] == EX_BORROW {
+                                                            let inner0 = a.ex_lhs[a0]
+                                                            if a.ex_kind[inner0] == EX_VAR {
+                                                                b0_ok = true
+                                                                b0_ln = a.ex_name_ln[inner0]
+                                                                b0_h = a.ex_name_h[inner0]
+                                                                b0_mut = a.ex_op[a0] == 2
+                                                            }
+                                                        } else {
+                                                            if wr0 > 0 && a.ex_kind[a0] == EX_VAR {
+                                                                b0_ok = true
+                                                                b0_ln = a.ex_name_ln[a0]
+                                                                b0_h = a.ex_name_h[a0]
+                                                                b0_mut = wr0 == 2
+                                                            }
+                                                        }
+                                                        if sp < 64 {
+                                                            stack[sp] = a0
+                                                            sp += 1
+                                                        }
+                                                    }
+                                                    if ac >= 2 {
+                                                        let a1 = a.ex_rhs[idx]
+                                                        let wr1 = a.p_ref_kind[p_base + 1]
+                                                        if wr1 == 2 {
+                                                            if a.ex_kind[a1] == EX_BORROW && a.ex_op[a1] == 1 {
+                                                                return ERR_IMMUT_REF_MUT
+                                                            }
+                                                            if a.ex_kind[a1] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[a1], a.ex_name_h[a1]) == 1 {
+                                                                return ERR_IMMUT_REF_MUT
+                                                            }
+                                                        }
+                                                        let b1_ok = false
+                                                        let b1_ln: U32 = 0
+                                                        let b1_h: U64 = 0
+                                                        let b1_mut = false
+                                                        if a.ex_kind[a1] == EX_BORROW {
+                                                            let inner1 = a.ex_lhs[a1]
+                                                            if a.ex_kind[inner1] == EX_VAR {
+                                                                b1_ok = true
+                                                                b1_ln = a.ex_name_ln[inner1]
+                                                                b1_h = a.ex_name_h[inner1]
+                                                                b1_mut = a.ex_op[a1] == 2
+                                                            }
+                                                        } else {
+                                                            if wr1 > 0 && a.ex_kind[a1] == EX_VAR {
+                                                                b1_ok = true
+                                                                b1_ln = a.ex_name_ln[a1]
+                                                                b1_h = a.ex_name_h[a1]
+                                                                b1_mut = wr1 == 2
+                                                            }
+                                                        }
+                                                        if b0_ok && b1_ok && b0_ln == b1_ln && b0_h == b1_h && (b0_mut || b1_mut) {
+                                                            return ERR_BORROW_ALIAS
+                                                        }
+                                                        if sp < 64 {
+                                                            stack[sp] = a1
+                                                            sp += 1
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -399,9 +510,12 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
         let vsty: [U32; 32] = [255; 32]
         let vety: [U32; 32] = [255; 32]
         let varr: [U32; 32] = [0; 32]
+        let vref: [U32; 32] = [0; 32]
         let vcnt: U32 = 0
         let scope_vcnt: [U32; 16] = [0; 16]
+        let scope_is_loop: [Bool; 16] = [false; 16]
         let sc_sp: U32 = 0
+        let loop_depth: U32 = 0
         let pi: U32 = 0
         while pi < a.fn_p_cnt[fi] {
             let gp = a.fn_p_st[fi] + pi
@@ -416,6 +530,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     vety[vcnt] = 255
                 }
                 varr[vcnt] = 0
+                vref[vcnt] = a.p_ref_kind[gp]
                 vcnt += 1
             }
             pi += 1
@@ -426,12 +541,12 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
             if a.fn_is_no_trap[fi] && !a.req_has_else[gr] {
                 return ERR_NO_TRAP_REQUIRES_ELSE
             }
-            let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
+            let rce = check_expr(a, fi, a.req_cond[gr], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
             if rce != 0 {
                 return rce
             }
             if a.req_has_else[gr] {
-                let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
+                let ree = check_expr(a, fi, a.req_else[gr], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
                 if ree != 0 {
                     return ree
                 }
@@ -443,7 +558,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
             let gs = a.fn_s_st[fi] + si
             let sk = a.st_kind[gs]
             if sk == ST_LET {
-                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
+                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
                 if err != 0 {
                     return err
                 }
@@ -468,81 +583,128 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                     vsty[vcnt] = sty
                     vety[vcnt] = ety
                     varr[vcnt] = alen
+                    vref[vcnt] = 0
                     vcnt += 1
                 }
             } else {
-                if sk == ST_INDEX_ASSIGN {
+                if sk == ST_FIELD_ASSIGN {
                     if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
                         return ERR_UNDEF_VAR
                     }
-                    if var_arr_len(&vln, &vh, &varr, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 0 {
-                        return ERR_INDEX_NOT_ARRAY
+                    if var_ref_kind(&vln, &vh, &vref, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 1 {
+                        return ERR_IMMUT_REF_MUT
                     }
-                    let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
-                    if ie != 0 {
-                        return ie
+                    let bsi = var_struct_ty(&vln, &vh, &vsty, vcnt, a.st_name_ln[gs], a.st_name_h[gs])
+                    if bsi == 255 {
+                        return ERR_UNKNOWN_STRUCT
                     }
-                    let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
-                    if re != 0 {
-                        return re
+                    if find_struct_field(a, bsi, a.st_ty_ln[gs], a.st_ty_h[gs]) == 255 {
+                        return ERR_UNKNOWN_FIELD
+                    }
+                    let fe = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                    if fe != 0 {
+                        return fe
                     }
                 } else {
-                    if sk == ST_ASSIGN {
+                    if sk == ST_INDEX_ASSIGN {
                         if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
                             return ERR_UNDEF_VAR
                         }
-                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
-                        if err != 0 {
-                            return err
+                        if var_arr_len(&vln, &vh, &varr, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) == 0 {
+                            return ERR_INDEX_NOT_ARRAY
+                        }
+                        let ie = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                        if ie != 0 {
+                            return ie
+                        }
+                        let re = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                        if re != 0 {
+                            return re
                         }
                     } else {
-                        if sk == ST_FOR_START {
-                            let lo_err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
-                            if lo_err != 0 {
-                                return lo_err
+                        if sk == ST_ASSIGN {
+                            if !var_defined(&vln, &vh, vcnt, a.st_name_ln[gs], a.st_name_h[gs]) {
+                                return ERR_UNDEF_VAR
                             }
-                            let hi_err = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
-                            if hi_err != 0 {
-                                return hi_err
-                            }
-                            if sc_sp < 16 {
-                                scope_vcnt[sc_sp] = vcnt
-                                sc_sp += 1
-                            }
-                            if vcnt < 32 {
-                                vln[vcnt] = a.st_name_ln[gs]
-                                vh[vcnt] = a.st_name_h[gs]
-                                vsty[vcnt] = 255
-                                vety[vcnt] = 255
-                                varr[vcnt] = 0
-                                vcnt += 1
+                            let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                            if err != 0 {
+                                return err
                             }
                         } else {
-                            if sk == ST_IF_START || sk == ST_WHILE_START {
-                                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
-                                if err != 0 {
-                                    return err
+                            if sk == ST_FOR_START {
+                                let lo_err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                                if lo_err != 0 {
+                                    return lo_err
+                                }
+                                let hi_err = check_expr(a, fi, a.st_expr2[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                                if hi_err != 0 {
+                                    return hi_err
                                 }
                                 if sc_sp < 16 {
                                     scope_vcnt[sc_sp] = vcnt
+                                    scope_is_loop[sc_sp] = true
                                     sc_sp += 1
                                 }
+                                loop_depth += 1
+                                if vcnt < 32 {
+                                    vln[vcnt] = a.st_name_ln[gs]
+                                    vh[vcnt] = a.st_name_h[gs]
+                                    vsty[vcnt] = 255
+                                    vety[vcnt] = 255
+                                    varr[vcnt] = 0
+                                    vref[vcnt] = 0
+                                    vcnt += 1
+                                }
                             } else {
-                                if sk == ST_RETURN || sk == ST_CALL {
-                                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, vcnt, &mut reach)
+                                if sk == ST_WHILE_START {
+                                    let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
                                     if err != 0 {
                                         return err
                                     }
+                                    if sc_sp < 16 {
+                                        scope_vcnt[sc_sp] = vcnt
+                                        scope_is_loop[sc_sp] = true
+                                        sc_sp += 1
+                                    }
+                                    loop_depth += 1
                                 } else {
-                                    if sk == ST_ELSE {
-                                        if sc_sp > 0 {
-                                            vcnt = scope_vcnt[sc_sp - 1]
+                                    if sk == ST_IF_START {
+                                        let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                                        if err != 0 {
+                                            return err
+                                        }
+                                        if sc_sp < 16 {
+                                            scope_vcnt[sc_sp] = vcnt
+                                            scope_is_loop[sc_sp] = false
+                                            sc_sp += 1
                                         }
                                     } else {
-                                        if sk == ST_BLOCK_END {
-                                            if sc_sp > 0 {
-                                                sc_sp -= 1
-                                                vcnt = scope_vcnt[sc_sp]
+                                        if sk == ST_BREAK || sk == ST_CONTINUE {
+                                            if loop_depth == 0 {
+                                                return ERR_BREAK_OUTSIDE_LOOP
+                                            }
+                                        } else {
+                                            if sk == ST_RETURN || sk == ST_CALL {
+                                                let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, vcnt, &mut reach)
+                                                if err != 0 {
+                                                    return err
+                                                }
+                                            } else {
+                                                if sk == ST_ELSE {
+                                                    if sc_sp > 0 {
+                                                        vcnt = scope_vcnt[sc_sp - 1]
+                                                    }
+                                                } else {
+                                                    if sk == ST_BLOCK_END {
+                                                        if sc_sp > 0 {
+                                                            sc_sp -= 1
+                                                            vcnt = scope_vcnt[sc_sp]
+                                                            if scope_is_loop[sc_sp] && loop_depth > 0 {
+                                                                loop_depth -= 1
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
