@@ -78,6 +78,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "id=\"studio-cta\"",
         "id=\"faq\"",
         "sn-inv-faq",
+        "class=\"filter-pill\"",
         "0 B JS",
     ] {
         assert!(

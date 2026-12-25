@@ -1729,13 +1729,13 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 <a class=\"btn\" href=\"{}\">{} Explore Verified Waves</a>\
 <a class=\"btn\" href=\"{}\">Inspect Gate Ledger</a>\
 </div>\n\
-<nav class=\"filter-bar\" aria-label=\"Investor brief sections\">\
-<a class=\"filter-chip\" href=\"#walkthrough\">Walkthrough</a>\
-<a class=\"filter-chip\" href=\"#proof-strip\">Proof Strip</a>\
-<a class=\"filter-chip\" href=\"#gates\">Proof Gates</a>\
-<a class=\"filter-chip\" href=\"#governance\">90/10 Split</a>\
-<a class=\"filter-chip\" href=\"#faq\">FAQ</a>\
-<a class=\"filter-chip\" href=\"#diligence\">Diligence</a>\
+<nav class=\"hero-pills\" aria-label=\"Investor brief sections\">\
+<a class=\"filter-pill\" href=\"#walkthrough\">Walkthrough</a>\
+<a class=\"filter-pill\" href=\"#proof-strip\">Proof Strip</a>\
+<a class=\"filter-pill\" href=\"#gates\">Proof Gates</a>\
+<a class=\"filter-pill\" href=\"#governance\">90/10 Split</a>\
+<a class=\"filter-pill\" href=\"#faq\">FAQ</a>\
+<a class=\"filter-pill\" href=\"#diligence\">Diligence</a>\
 </nav>\n\
 </section>\n\
 {walkthrough}\
