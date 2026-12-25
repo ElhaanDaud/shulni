@@ -1076,3 +1076,88 @@ pub fn sn_base45_decode_into(input: &[u8], out: &mut [u8]) -> Result<usize, Cryp
     }
     Ok(out_idx)
 }
+
+/// Header prefix for optical Base45 QR `SyncFrontier` frames.
+pub const SN_FRONTIER_QR_PREFIX: &[u8] = b"SRX-FRONTIER-V1:";
+/// Maximum numbered optical frames permitted for one `SyncFrontier` waterline.
+pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
+/// Maximum RFC 9285 Base45 ASCII characters permitted per optical QR frame.
+pub const SN_FRONTIER_QR_MAX_BASE45_CHARS: usize = 4_296;
+/// Maximum binary payload bytes per QR version-40 frame.
+pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
+/// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
+pub const SN_FRONTIER_QR_MAX_FRAME_BYTES: usize =
+    SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_BASE45_CHARS;
+
+/// Encodes one binary payload into `SRX-FRONTIER-V1:<idx>/<total>:<base45>` inside `out`.
+pub fn sn_optical_qr_encode_frame_into(
+    idx: u8,
+    total: u8,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Result<usize, CryptoError> {
+    if idx == 0
+        || total == 0
+        || idx > total
+        || total > SN_FRONTIER_QR_MAX_FRAMES
+        || payload.is_empty()
+        || payload.len() > SN_FRONTIER_QR_MAX_BINARY_BYTES
+    {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let b45_len = sn_base45_encoded_len(payload.len());
+    if b45_len > SN_FRONTIER_QR_MAX_BASE45_CHARS {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let header_len = SN_FRONTIER_QR_PREFIX.len() + 4;
+    let needed = header_len + b45_len;
+    if out.len() < needed {
+        return Err(CryptoError::BufferTooSmall);
+    }
+    let prefix_len = SN_FRONTIER_QR_PREFIX.len();
+    out[..prefix_len].copy_from_slice(SN_FRONTIER_QR_PREFIX);
+    out[prefix_len] = b'0' + idx;
+    out[prefix_len + 1] = b'/';
+    out[prefix_len + 2] = b'0' + total;
+    out[prefix_len + 3] = b':';
+    let written = sn_base45_encode_into(payload, &mut out[header_len..needed])?;
+    Ok(header_len + written)
+}
+
+/// Validates and decodes one `SRX-FRONTIER-V1:<idx>/<total>:<base45>` frame into `out`.
+///
+/// Returns `(frame_index, frame_total, decoded_len)`.
+pub fn sn_optical_qr_decode_frame_into(
+    frame: &[u8],
+    out: &mut [u8],
+) -> Result<(u8, u8, usize), CryptoError> {
+    let prefix_len = SN_FRONTIER_QR_PREFIX.len();
+    let header_len = prefix_len + 4;
+    if frame.len() > SN_FRONTIER_QR_MAX_FRAME_BYTES || frame.len() <= header_len {
+        return Err(CryptoError::VerificationFailed);
+    }
+    if &frame[..prefix_len] != SN_FRONTIER_QR_PREFIX {
+        return Err(CryptoError::InvalidDomainTag);
+    }
+    if !matches!(frame[prefix_len], b'1'..=b'8')
+        || frame[prefix_len + 1] != b'/'
+        || !matches!(frame[prefix_len + 2], b'1'..=b'8')
+        || frame[prefix_len + 3] != b':'
+    {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let idx = frame[prefix_len] - b'0';
+    let total = frame[prefix_len + 2] - b'0';
+    if idx > total || total > SN_FRONTIER_QR_MAX_FRAMES {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let b45 = &frame[header_len..];
+    if b45.is_empty() || b45.len() > SN_FRONTIER_QR_MAX_BASE45_CHARS {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let decoded_len = sn_base45_decode_into(b45, out)?;
+    if decoded_len == 0 || decoded_len > SN_FRONTIER_QR_MAX_BINARY_BYTES {
+        return Err(CryptoError::VerificationFailed);
+    }
+    Ok((idx, total, decoded_len))
+}

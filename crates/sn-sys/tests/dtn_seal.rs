@@ -707,3 +707,113 @@ fn sn_base45_rfc9285_vectors_dtn_frames_and_fail_closed() {
         Err(CryptoError::BufferTooSmall)
     );
 }
+
+#[test]
+fn sn_optical_qr_frame_encode_decode_roundtrip_and_fail_closed() {
+    use sn_sys::{
+        SN_DTN_BEACON_WIRE_BYTES, SN_DTN_TOMBSTONE_WIRE_BYTES, SN_FRONTIER_QR_MAX_BASE45_CHARS,
+        SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_PREFIX, SnDtnDeliveryTombstone,
+        SnDtnDiscoveryEpoch, sn_optical_qr_decode_frame_into, sn_optical_qr_encode_frame_into,
+    };
+
+    let mut frame = [0u8; 512];
+    let mut out = [0u8; 256];
+
+    let n = sn_optical_qr_encode_frame_into(1, 2, b"AB", &mut frame)
+        .unwrap_or_else(|e| panic!("encode frame failed: {e:?}"));
+    assert_eq!(&frame[..n], b"SRX-FRONTIER-V1:1/2:BB8");
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(&frame[..n], &mut out),
+        Ok((1, 2, 2))
+    );
+    assert_eq!(&out[..2], b"AB");
+
+    // Round-trip 33-byte SnDtnBeaconFrame.
+    let disc: SnDtnDiscoveryEpoch<2> = SnDtnDiscoveryEpoch::try_new([0x44u8; 32])
+        .unwrap_or_else(|e| panic!("init kdisc failed: {e:?}"));
+    let beacon = disc.emit_beacon(101);
+    let mut beacon_wire = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+    assert_eq!(
+        beacon.encode_into(&mut beacon_wire),
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    );
+    let bn = sn_optical_qr_encode_frame_into(2, 3, &beacon_wire, &mut frame)
+        .unwrap_or_else(|e| panic!("encode beacon frame failed: {e:?}"));
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(&frame[..bn], &mut out),
+        Ok((2, 3, SN_DTN_BEACON_WIRE_BYTES))
+    );
+    assert_eq!(&out[..SN_DTN_BEACON_WIRE_BYTES], &beacon_wire);
+
+    // Round-trip 137-byte SnDtnDeliveryTombstone.
+    let tomb = SnDtnDeliveryTombstone::sign([0x77u8; 32], 1_700_000_001, &[0x29u8; 32])
+        .unwrap_or_else(|e| panic!("sign tombstone failed: {e:?}"));
+    let mut tomb_wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    assert_eq!(
+        tomb.encode_into(&mut tomb_wire),
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    );
+    let tn = sn_optical_qr_encode_frame_into(1, 1, &tomb_wire, &mut frame)
+        .unwrap_or_else(|e| panic!("encode tombstone frame failed: {e:?}"));
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(&frame[..tn], &mut out),
+        Ok((1, 1, SN_DTN_TOMBSTONE_WIRE_BYTES))
+    );
+    assert_eq!(&out[..SN_DTN_TOMBSTONE_WIRE_BYTES], &tomb_wire);
+
+    // Fail-closed encode errors.
+    assert_eq!(
+        sn_optical_qr_encode_frame_into(0, 1, b"AB", &mut frame),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_frame_into(3, 2, b"AB", &mut frame),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_frame_into(1, 9, b"AB", &mut frame),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_frame_into(1, 1, b"", &mut frame),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_encode_frame_into(1, 1, b"AB", &mut frame[..10]),
+        Err(CryptoError::BufferTooSmall)
+    );
+
+    // Fail-closed decode errors.
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(b"WRONG-PREFIX-V1:1/1:BB8", &mut out),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(b"SRX-FRONTIER-V1:01/2:BB8", &mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(b"SRX-FRONTIER-V1:+1/2:BB8", &mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(b"SRX-FRONTIER-V1:1/1:ZZZ", &mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(b"SRX-FRONTIER-V1:1/1:", &mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(b"SRX-FRONTIER-V1:1/2:BB8", &mut out[..1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    let mut oversize = [b'0'; SN_FRONTIER_QR_MAX_FRAME_BYTES + 1];
+    oversize[..SN_FRONTIER_QR_PREFIX.len()].copy_from_slice(SN_FRONTIER_QR_PREFIX);
+    oversize[SN_FRONTIER_QR_PREFIX.len()..SN_FRONTIER_QR_PREFIX.len() + 4].copy_from_slice(b"1/1:");
+    assert_eq!(oversize.len() - 20, SN_FRONTIER_QR_MAX_BASE45_CHARS + 1);
+    assert_eq!(
+        sn_optical_qr_decode_frame_into(&oversize, &mut out),
+        Err(CryptoError::VerificationFailed)
+    );
+}

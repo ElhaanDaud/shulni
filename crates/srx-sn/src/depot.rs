@@ -168,6 +168,9 @@ pub const SN_FRONTIER_QR_MAX_BINARY_BYTES: usize = 2_953;
 pub const SN_FRONTIER_QR_MAX_BASE45_CHARS: usize = 4_296;
 /// Maximum numbered optical frames permitted for one `SyncFrontier` waterline.
 pub const SN_FRONTIER_QR_MAX_FRAMES: u8 = 8;
+/// Maximum total wire bytes for one optical QR frame (`prefix + "8/8:" + base45`).
+pub const SN_FRONTIER_QR_MAX_FRAME_BYTES: usize =
+    SN_FRONTIER_QR_PREFIX.len() + 4 + SN_FRONTIER_QR_MAX_BASE45_CHARS;
 /// Maximum payload bytes for high-priority DTN control preemption pool (`4 KiB`).
 pub const SN_DTN_CONTROL_MAX_BYTES: usize = 4_096;
 /// Discovery-key (`K_disc`) epoch rotation interval in seconds (`15 min`).
@@ -1020,6 +1023,11 @@ fn base45_digit(byte: u8) -> Option<u32> {
 pub fn validate_optical_frontier_qr_frame(
     frame: &str,
 ) -> Result<(u8, u8, usize), DepotPolicyError> {
+    if frame.len() > SN_FRONTIER_QR_MAX_FRAME_BYTES {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "frontier QR frame exceeds maximum length".to_owned(),
+        ));
+    }
     let rest = frame.strip_prefix(SN_FRONTIER_QR_PREFIX).ok_or_else(|| {
         DepotPolicyError::InvalidGattContract("missing frontier QR prefix".to_owned())
     })?;
@@ -1029,12 +1037,17 @@ pub fn validate_optical_frontier_qr_frame(
     let (idx_s, total_s) = header.split_once('/').ok_or_else(|| {
         DepotPolicyError::InvalidGattContract("missing frontier QR frame fraction".to_owned())
     })?;
-    let idx = idx_s.parse::<u8>().map_err(|_| {
-        DepotPolicyError::InvalidGattContract("invalid frontier QR frame index".to_owned())
-    })?;
-    let total = total_s.parse::<u8>().map_err(|_| {
-        DepotPolicyError::InvalidGattContract("invalid frontier QR frame total".to_owned())
-    })?;
+    if idx_s.len() != 1
+        || total_s.len() != 1
+        || !idx_s.as_bytes()[0].is_ascii_digit()
+        || !total_s.as_bytes()[0].is_ascii_digit()
+    {
+        return Err(DepotPolicyError::InvalidGattContract(
+            "invalid frontier QR frame header digits".to_owned(),
+        ));
+    }
+    let idx = idx_s.as_bytes()[0] - b'0';
+    let total = total_s.as_bytes()[0] - b'0';
     if idx == 0 || total == 0 || idx > total || total > SN_FRONTIER_QR_MAX_FRAMES {
         return Err(DepotPolicyError::InvalidGattContract(
             "frontier QR frame index/total out of range".to_owned(),

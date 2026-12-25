@@ -542,6 +542,25 @@ fn validates_xwing_rp2350_vault_budget_and_optical_frontier_qr_frames() {
         validate_optical_frontier_qr_frame(&too_long),
         Err(DepotPolicyError::InvalidGattContract(_))
     ));
+    // Reject leading zero, plus sign, and frame exceeding SN_FRONTIER_QR_MAX_FRAME_BYTES.
+    use srx_sn::depot::{
+        SN_FRONTIER_QR_MAX_BASE45_CHARS, SN_FRONTIER_QR_MAX_FRAME_BYTES, SN_FRONTIER_QR_PREFIX,
+    };
+    for bad in ["SRX-FRONTIER-V1:01/2:BB8", "SRX-FRONTIER-V1:+1/2:BB8"] {
+        assert!(matches!(
+            validate_optical_frontier_qr_frame(bad),
+            Err(DepotPolicyError::InvalidGattContract(_))
+        ));
+    }
+    let oversize = format!(
+        "{SN_FRONTIER_QR_PREFIX}1/1:{}",
+        "0".repeat(SN_FRONTIER_QR_MAX_BASE45_CHARS + 1)
+    );
+    assert!(oversize.len() > SN_FRONTIER_QR_MAX_FRAME_BYTES);
+    assert!(matches!(
+        validate_optical_frontier_qr_frame(&oversize),
+        Err(DepotPolicyError::InvalidGattContract(_))
+    ));
 }
 
 #[test]
