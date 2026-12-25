@@ -777,6 +777,15 @@ impl RelEnv {
     }
 
     fn refine_cmp(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, consts: &BTreeMap<String, i128>) {
+        // In Backend Tier 1 C11 (`c11.rs`), mixed signed/unsigned comparisons cast both sides to
+        // `(int64_t)`. Unsigned values above `i64::MAX` wrap negative, so skip refinement there.
+        let (li, _) = self.eval_interval(lhs, consts);
+        let (ri, _) = self.eval_interval(rhs, consts);
+        let cmp_signed = self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts);
+        if cmp_signed && (li.hi > i128::from(i64::MAX) || ri.hi > i128::from(i64::MAX)) {
+            return;
+        }
+
         // Handle `x <= C - y` and `x < C - y` sum-bound forms only when `C - y` cannot wrap.
         if let Some(lx) = expr_to_path(lhs)
             && let Expr::Bin {
@@ -902,8 +911,6 @@ impl RelEnv {
             return;
         }
 
-        let (li, _) = self.eval_interval(lhs, consts);
-        let (ri, _) = self.eval_interval(rhs, consts);
         let lpath = expr_to_path(lhs).filter(|p| !consts.contains_key(p));
         let rpath = expr_to_path(rhs).filter(|p| !consts.contains_key(p));
 

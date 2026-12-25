@@ -1630,3 +1630,98 @@ pub fn while_nested_for_step_u8_wraps() -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v1_callee_summary_and_mixed_signed_cmp_soundness() -> Result<(), String> {
+    let src = "\
+fn guarded_nz(x: U32) -> U32 ! {} requires x > 0 else 0 ensures result >= 1 {
+    x
+}
+
+fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
+    a - 1
+}
+
+fn make_zero() -> Result<U32, U32> ! {} {
+    Ok(0)
+}
+
+fn mixed_res(flag: Bool) -> Result<U32, U32> ! {} {
+    if flag {
+        return Ok(1)
+    }
+    make_zero()
+}
+
+pub fn requires_else_ensures_fallback_trap(x: U32) -> U32 ! {} {
+    let r: U32 = guarded_nz(x)
+    10 / r
+}
+
+pub fn self_shadow_ensures_trap() -> U32 ! {} {
+    let x: U32 = 1
+    let x: U32 = dec_nonzero(x)
+    10 / x
+}
+
+pub fn forwarded_result_summary_trap(flag: Bool) -> Result<U32, U32> ! {} {
+    let v: U32 = mixed_res(flag)?
+    Ok(10 / v)
+}
+
+pub fn u64_eq_neg_one_trap(x: U64) -> U64 ! {} {
+    if x == -1 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn u64_lt_zero_signed_trap(x: U64, y: I64) -> U64 ! {} requires y == 0 {
+    if x < y {
+        return 10 / 0
+    }
+    0
+}
+";
+    let report = verify_source("summary_cmp.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in ["u64_eq_neg_one_trap", "u64_lt_zero_signed_trap"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    for name in [
+        "requires_else_ensures_fallback_trap",
+        "self_shadow_ensures_trap",
+        "forwarded_result_summary_trap",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Unknown,
+            "expected '{name}' unknown (never proved), got {rep:#?}"
+        );
+    }
+    let mut_param_src = "\
+fn sneaky_mut(x: U32) -> U32 ! {} ensures result == x {
+    x = 0
+    x
+}
+";
+    let err = verify_source("sneaky.sn", mut_param_src, &VerifyConfig::default())
+        .expect_err("srx-sn must reject mutated param referenced in ensures");
+    assert!(
+        err.iter().any(|d| d.code == "CONTRACT_MUTATED_PARAM"),
+        "expected CONTRACT_MUTATED_PARAM, got {err:?}"
+    );
+    Ok(())
+}

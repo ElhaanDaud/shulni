@@ -112,6 +112,10 @@ enum CaseKind {
     BuggyFieldU8WrapDiv,
     BuggyWhileMutBorrowMonotoneDiv,
     BuggyWhileDoubleStepWrapDiv,
+    BuggyRequiresElseEnsuresDiv,
+    BuggyU64LtZeroSignedDiv,
+    BuggySelfShadowEnsuresDiv,
+    BuggyU64EqNegOneDiv,
 }
 
 impl CaseKind {
@@ -137,6 +141,10 @@ impl CaseKind {
                 | Self::BuggyFieldU8WrapDiv
                 | Self::BuggyWhileMutBorrowMonotoneDiv
                 | Self::BuggyWhileDoubleStepWrapDiv
+                | Self::BuggyRequiresElseEnsuresDiv
+                | Self::BuggyU64LtZeroSignedDiv
+                | Self::BuggySelfShadowEnsuresDiv
+                | Self::BuggyU64EqNegOneDiv
         )
     }
 }
@@ -238,7 +246,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 16 {
+        _ => match (idx / 16) % 20 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -329,11 +337,35 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyWhileMutBorrowMonotoneDiv,
             ),
-            _ => (
+            15 => (
                 format!(
                     "pub fn {fn_name}() -> U64 ! {{}} {{\n    let i: U8 = 16\n    while i < 200 {{\n        i += 60\n        i += 60\n        let _q: U64 = 10 / i\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyWhileDoubleStepWrapDiv,
+            ),
+            16 => (
+                format!(
+                    "pub fn {fn_name}(x: U32) -> U32 ! {{}} {{\n    let r: U32 = guarded_nz(x)\n    10 / r\n}}\n"
+                ),
+                CaseKind::BuggyRequiresElseEnsuresDiv,
+            ),
+            17 => (
+                format!(
+                    "pub fn {fn_name}(x: U64, y: I64) -> U64 ! {{}} requires y == 0 {{\n    if x < y {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU64LtZeroSignedDiv,
+            ),
+            18 => (
+                format!(
+                    "pub fn {fn_name}() -> U32 ! {{}} {{\n    let x: U32 = 1\n    let x: U32 = dec_nonzero(x)\n    10 / x\n}}\n"
+                ),
+                CaseKind::BuggySelfShadowEnsuresDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    if x == -1 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU64EqNegOneDiv,
             ),
         },
     };
@@ -355,6 +387,14 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
     b.val = 0
     0
 }
+
+fn guarded_nz(x: U32) -> U32 ! {} requires x > 0 else 0 ensures result >= 1 {
+    x
+}
+
+fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
+    a - 1
+}
 ";
     let mut combined_sn = String::from(prelude);
     combined_sn.push('\n');
@@ -366,11 +406,11 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
         cases.push((idx, name, src, kind));
     }
 
-    // Verify `V1` and `emit_source_smt2` over all 500 generated functions + 1 helper.
+    // Verify `V1` and `emit_source_smt2` over all 500 generated functions + 3 helpers.
     let v1_report =
         sn_verify::verify_source("soundness500.sn", &combined_sn, &VerifyConfig::default())
             .map_err(|d| format!("check failed: {d:?}"))?;
-    assert_eq!(v1_report.functions.len(), 501);
+    assert_eq!(v1_report.functions.len(), 503);
 
     let smt_report = emit_source_smt2(
         "soundness500.sn",
@@ -564,7 +604,11 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyIfShadowEscapeDiv
             | CaseKind::BuggyFieldU8WrapDiv
             | CaseKind::BuggyWhileMutBorrowMonotoneDiv
-            | CaseKind::BuggyWhileDoubleStepWrapDiv => {}
+            | CaseKind::BuggyWhileDoubleStepWrapDiv
+            | CaseKind::BuggyRequiresElseEnsuresDiv
+            | CaseKind::BuggyU64LtZeroSignedDiv
+            | CaseKind::BuggySelfShadowEnsuresDiv
+            | CaseKind::BuggyU64EqNegOneDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

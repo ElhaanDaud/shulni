@@ -349,12 +349,24 @@ impl<'a> Interp<'a> {
                         let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
                         Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
                     }
-                    BinOp::Eq => Ok(Val::Bool(li == ri)),
-                    BinOp::Ne => Ok(Val::Bool(li != ri)),
-                    BinOp::Lt => Ok(Val::Bool(li < ri)),
-                    BinOp::Le => Ok(Val::Bool(li <= ri)),
-                    BinOp::Gt => Ok(Val::Bool(li > ri)),
-                    BinOp::Ge => Ok(Val::Bool(li >= ri)),
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        let cmp_signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let (cl, cr) = if cmp_signed {
+                            (wrap_64_val(li, true), wrap_64_val(ri, true))
+                        } else {
+                            (li, ri)
+                        };
+                        let b = match op {
+                            BinOp::Eq => cl == cr,
+                            BinOp::Ne => cl != cr,
+                            BinOp::Lt => cl < cr,
+                            BinOp::Le => cl <= cr,
+                            BinOp::Gt => cl > cr,
+                            BinOp::Ge => cl >= cr,
+                            _ => return Err(Flow::Abort),
+                        };
+                        Ok(Val::Bool(b))
+                    }
                     BinOp::And | BinOp::Or => Err(Flow::Abort),
                 }
             }

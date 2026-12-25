@@ -92,6 +92,9 @@ struct FnSummary {
     result_pred: Option<ResultPredKind>,
     proved_ensures: Vec<Expr>,
     plain_requires: Vec<Expr>,
+    has_requires_else: bool,
+    all_fallbacks_are_err: bool,
+    fallback_requires: Vec<Expr>,
     param_names: Vec<String>,
 }
 
@@ -260,7 +263,13 @@ impl<'a> Analyzer<'a> {
         Some(pmap)
     }
 
-    fn apply_callee_ensures(&self, env: &mut RelEnv, bound_name: &str, value: &Expr) {
+    fn apply_callee_ensures(
+        &self,
+        env: &mut RelEnv,
+        req_env: &RelEnv,
+        bound_name: &str,
+        value: &Expr,
+    ) {
         let call = match value {
             Expr::Try(inner, _) => inner.as_ref(),
             other => other,
@@ -277,11 +286,33 @@ impl<'a> Analyzer<'a> {
         if summary.proved_ensures.is_empty() {
             return;
         }
-        let Some(pmap) = self.callee_requires_proved(env, summary, args) else {
+        let Some(pmap) = self.callee_requires_proved(req_env, summary, args) else {
             return;
         };
+        if summary.has_requires_else {
+            let try_all_err = matches!(value, Expr::Try(..)) && summary.all_fallbacks_are_err;
+            if !try_all_err {
+                let all_fb_proved = summary.fallback_requires.iter().all(|req| {
+                    subst_expr(req, &pmap, None)
+                        .is_some_and(|sub| req_env.proves_cond(&sub, &self.consts))
+                });
+                if !all_fb_proved {
+                    return;
+                }
+            }
+        }
+        let aliased_params: BTreeSet<String> = summary
+            .param_names
+            .iter()
+            .zip(args.iter())
+            .filter(|(_, arg)| expr_mentions_ident(arg, bound_name))
+            .map(|(pname, _)| pname.clone())
+            .collect();
         let res_ident = Expr::Ident(bound_name.to_owned(), *span);
         for ens in &summary.proved_ensures {
+            if !aliased_params.is_empty() && expr_mentions_any_ident(ens, &aliased_params) {
+                continue;
+            }
             if let Some(sub) = subst_expr(ens, &pmap, Some(&res_ident)) {
                 env.refine_cond(&sub, true, &self.consts);
             }
@@ -378,10 +409,32 @@ impl<'a> Analyzer<'a> {
                     if Interval::from_ir_ty(ok_ty).is_some() {
                         let (iv, _) = env.eval_interval(&args[0], &self.consts);
                         let widened = widen_if_wraps(iv, ok_ty);
-                        self.ok_ret = Some(match (self.ok_ret, widened) {
-                            (None, w) => return self.set_ok_ret(w),
-                            (Some(prev), Some(w)) => prev.join(w),
-                            (Some(prev), None) => prev,
+                        match (self.ok_ret, widened) {
+                            (None, w) => self.ok_ret = w,
+                            (Some(prev), Some(w)) => self.ok_ret = Some(prev.join(w)),
+                            (Some(prev), None) => self.ok_ret = Some(prev),
+                        }
+                        self.ok_ret_seen = true;
+                    }
+                } else if matches!(
+                    ret_expr,
+                    Expr::Call { callee, .. } if callee == "Err" || callee.ends_with("::Err")
+                ) {
+                    // `Err(...)` cannot produce an `Ok` payload.
+                } else {
+                    self.record_ok_param_facts(env, None);
+                    if matches!(ok_ty.as_ref(), IrTy::Handle(_)) {
+                        let hiv = Interval::new(0, i128::from(u32::MAX));
+                        self.ok_handle_idx = Some(match self.ok_handle_idx {
+                            None => hiv,
+                            Some(prev) => prev.join(hiv),
+                        });
+                        self.ok_handle_idx_seen = true;
+                    }
+                    if let Some(ty_iv) = Interval::from_ir_ty(ok_ty) {
+                        self.ok_ret = Some(match self.ok_ret {
+                            None => ty_iv,
+                            Some(prev) => prev.join(ty_iv),
                         });
                         self.ok_ret_seen = true;
                     }
@@ -411,11 +464,6 @@ impl<'a> Analyzer<'a> {
             }
             _ => {}
         }
-    }
-
-    fn set_ok_ret(&mut self, widened: Option<Interval>) {
-        self.ok_ret = widened;
-        self.ok_ret_seen = true;
     }
 
     fn bind_ty_in_env(&mut self, env: &mut RelEnv, path: &str, ty: &IrTy) {
@@ -758,6 +806,11 @@ impl<'a> Analyzer<'a> {
                 } => {
                     block_lets.insert(name.clone());
                     let (mut iv, mut form) = self.eval_expr(&mut env, value);
+                    let pre_let_env = if matches!(value, Expr::Call { .. } | Expr::Try(..)) {
+                        Some(env.clone())
+                    } else {
+                        None
+                    };
                     let resolved_ty = if let Some(st) = ty {
                         Some(IrTy::from_surface(st))
                     } else {
@@ -785,52 +838,60 @@ impl<'a> Analyzer<'a> {
                         env.set_ty_bound(&hk, Interval::new(0, i128::from(u32::MAX)));
                         env.set_var(&hk, h_iv, None);
                     }
-                    if let Expr::Call { callee, args, .. } = value
-                        && let Some(summary) = self.lookup_summary(callee)
-                        && self.callee_requires_proved(&env, summary, args).is_some()
-                    {
-                        if let Some(ok_h_iv) = summary.ok_handle_idx {
-                            let ok_hk = ok_handle_idx_key(name);
-                            env.set_ty_bound(&ok_hk, Interval::new(0, i128::from(u32::MAX)));
-                            env.set_var(&ok_hk, ok_h_iv, None);
-                        }
-                        let mut facts = Vec::new();
-                        for (&pidx, &piv) in &summary.ok_param_handle_idx {
-                            if let Some(arg) = args.get(pidx)
-                                && let Some(ap) = arg_to_path(arg)
-                            {
-                                facts.push((handle_idx_key(&ap), piv));
+                    if let Some(ref req_env) = pre_let_env {
+                        if let Expr::Call { callee, args, .. } = value
+                            && let Some(summary) = self.lookup_summary(callee)
+                            && self
+                                .callee_requires_proved(req_env, summary, args)
+                                .is_some()
+                        {
+                            if let Some(ok_h_iv) = summary.ok_handle_idx {
+                                let ok_hk = ok_handle_idx_key(name);
+                                env.set_ty_bound(&ok_hk, Interval::new(0, i128::from(u32::MAX)));
+                                env.set_var(&ok_hk, ok_h_iv, None);
+                            }
+                            let mut facts = Vec::new();
+                            for (&pidx, &piv) in &summary.ok_param_handle_idx {
+                                if let Some(arg) = args.get(pidx)
+                                    && let Some(ap) = arg_to_path(arg)
+                                {
+                                    facts.push((handle_idx_key(&ap), piv));
+                                }
+                            }
+                            if !facts.is_empty() {
+                                env.result_ok_facts.insert(name.clone(), facts);
                             }
                         }
-                        if !facts.is_empty() {
-                            env.result_ok_facts.insert(name.clone(), facts);
+                        if let Expr::Try(inner, _) = value
+                            && let Expr::Call { callee, args, .. } = inner.as_ref()
+                            && let Some(summary) = self.lookup_summary(callee)
+                            && self
+                                .callee_requires_proved(req_env, summary, args)
+                                .is_some()
+                        {
+                            for (&pidx, &piv) in &summary.ok_param_handle_idx {
+                                if let Some(arg) = args.get(pidx)
+                                    && let Some(ap) = arg_to_path(arg)
+                                {
+                                    env.tighten(&handle_idx_key(&ap), piv);
+                                }
+                            }
+                            for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
+                                if let Some(arg) = args.get(*pidx)
+                                    && let Some(ap) = arg_to_path(arg)
+                                {
+                                    let target_path = match field_opt {
+                                        Some(f) => format!("{ap}.{f}"),
+                                        None => ap,
+                                    };
+                                    if !path_conflicts_with(name, &target_path) {
+                                        env.add_diff(name, &target_path, *c);
+                                    }
+                                }
+                            }
                         }
+                        self.apply_callee_ensures(&mut env, req_env, name, value);
                     }
-                    if let Expr::Try(inner, _) = value
-                        && let Expr::Call { callee, args, .. } = inner.as_ref()
-                        && let Some(summary) = self.lookup_summary(callee)
-                        && self.callee_requires_proved(&env, summary, args).is_some()
-                    {
-                        for (&pidx, &piv) in &summary.ok_param_handle_idx {
-                            if let Some(arg) = args.get(pidx)
-                                && let Some(ap) = arg_to_path(arg)
-                            {
-                                env.tighten(&handle_idx_key(&ap), piv);
-                            }
-                        }
-                        for (pidx, field_opt, c) in &summary.ok_ret_param_diffs {
-                            if let Some(arg) = args.get(*pidx)
-                                && let Some(ap) = arg_to_path(arg)
-                            {
-                                let target_path = match field_opt {
-                                    Some(f) => format!("{ap}.{f}"),
-                                    None => ap,
-                                };
-                                env.add_diff(name, &target_path, *c);
-                            }
-                        }
-                    }
-                    self.apply_callee_ensures(&mut env, name, value);
                 }
                 Stmt::Assign {
                     name,
@@ -2096,10 +2157,20 @@ fn build_summaries_pass(
             .iter()
             .filter(|o| o.kind == ObligationKind::Ensures)
             .all(|o| o.status == ObligationStatus::Proved);
+        let mutated_param_names: BTreeSet<String> = func
+            .params
+            .iter()
+            .filter(|(pname, _, _)| analyzer.is_param_mutated(pname))
+            .map(|(pname, _, _)| pname.clone())
+            .collect();
         let proved_ensures = if all_ensures_proved {
             func.contracts
                 .iter()
-                .filter(|c| c.kind == ContractKind::Ensures)
+                .filter(|c| {
+                    c.kind == ContractKind::Ensures
+                        && (mutated_param_names.is_empty()
+                            || !expr_mentions_any_ident(&c.expr, &mutated_param_names))
+                })
                 .map(|c| c.expr.clone())
                 .collect()
         } else {
@@ -2111,6 +2182,24 @@ fn build_summaries_pass(
             .filter(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
             .map(|c| c.expr.clone())
             .collect();
+        let fallback_requires: Vec<Expr> = func
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Requires && c.fallback.is_some())
+            .map(|c| c.expr.clone())
+            .collect();
+        let has_requires_else = !fallback_requires.is_empty();
+        let all_fallbacks_are_err = func
+            .contracts
+            .iter()
+            .filter(|c| c.kind == ContractKind::Requires)
+            .filter_map(|c| c.fallback.as_ref())
+            .all(|fb| {
+                matches!(
+                    fb,
+                    Expr::Call { callee, .. } if callee == "Err" || callee.ends_with("::Err")
+                )
+            });
         let param_names = func.params.iter().map(|(n, _, _)| n.clone()).collect();
         let ok_ret_param_diffs = analyzer
             .ok_ret_param_diffs
@@ -2148,6 +2237,9 @@ fn build_summaries_pass(
                 result_pred: detect_result_pred(func),
                 proved_ensures,
                 plain_requires,
+                has_requires_else,
+                all_fallbacks_are_err,
+                fallback_requires,
                 param_names,
             },
         );
@@ -2290,5 +2382,88 @@ fn path_is_mutated(path: &str, mutated: &BTreeSet<String>) -> bool {
                 .is_some_and(|rest| rest.starts_with('.'))
             || m.strip_prefix(path)
                 .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
+    let mut set = BTreeSet::new();
+    set.insert(target.to_owned());
+    expr_mentions_any_ident(expr, &set)
+}
+
+fn expr_mentions_any_ident(expr: &Expr, names: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Ident(n, _) => names.contains(n),
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => expr_mentions_any_ident(inner, names),
+        Expr::Bin { lhs, rhs, .. } => {
+            expr_mentions_any_ident(lhs, names) || expr_mentions_any_ident(rhs, names)
+        }
+        Expr::Index { target, index, .. } => {
+            expr_mentions_any_ident(target, names) || expr_mentions_any_ident(index, names)
+        }
+        Expr::Call { args, .. } => args.iter().any(|a| expr_mentions_any_ident(a, names)),
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_mentions_any_ident(receiver, names)
+                || args.iter().any(|a| expr_mentions_any_ident(a, names))
+        }
+        Expr::ArrayLit(items, _) => items.iter().any(|it| expr_mentions_any_ident(it, names)),
+        Expr::StructLit { fields, .. } => fields
+            .iter()
+            .any(|(_, fe)| expr_mentions_any_ident(fe, names)),
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_mentions_any_ident(scrutinee, names)
+                || arms
+                    .iter()
+                    .any(|arm| expr_mentions_any_ident(&arm.expr, names))
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_mentions_any_ident(cond, names)
+                || stmts_mention_any_ident(then_body, names)
+                || stmts_mention_any_ident(else_body, names)
+        }
+        Expr::Loop { body, .. } => stmts_mention_any_ident(body, names),
+        _ => false,
+    }
+}
+
+fn stmts_mention_any_ident(stmts: &[Stmt], names: &BTreeSet<String>) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Let { value, .. } => expr_mentions_any_ident(value, names),
+        Stmt::Assign { name, value, .. } => {
+            names.contains(name) || expr_mentions_any_ident(value, names)
+        }
+        Stmt::IndexAssign {
+            name, index, value, ..
+        } => {
+            names.contains(name)
+                || expr_mentions_any_ident(index, names)
+                || expr_mentions_any_ident(value, names)
+        }
+        Stmt::Return { value, .. } => value
+            .as_ref()
+            .is_some_and(|v| expr_mentions_any_ident(v, names)),
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            expr_mentions_any_ident(start, names)
+                || expr_mentions_any_ident(end, names)
+                || stmts_mention_any_ident(body, names)
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_mentions_any_ident(cond, names) || stmts_mention_any_ident(body, names)
+        }
+        Stmt::Expr(e) => expr_mentions_any_ident(e, names),
+        Stmt::Break(_) | Stmt::Continue(_) => false,
     })
 }
