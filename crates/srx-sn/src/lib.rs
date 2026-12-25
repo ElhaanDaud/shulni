@@ -17,6 +17,7 @@ pub mod inspect;
 pub mod ir;
 pub mod mono;
 pub mod pkg;
+pub mod repomap;
 pub mod sha256;
 pub mod wasm;
 

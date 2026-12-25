@@ -47,3 +47,10 @@ flowchart LR
 * Never auto-apply `SignatureWidening`, `CapabilityChange`, `ContractChange`, or `PqcUnsafe` diagnostics.
 * `check`, `pkg-check`, and `cas-patch` cap structured JSONL streams (`8` diagnostics and `4096` bytes by default) while always emitting the first entry.
 * Pass `--max-diagnostics <N>` (`0` for unlimited) or `--no-diag-cap` to override capping; omitted entries append one `{"op":"truncated",...}` sentinel line.
+
+## 5. Deterministic Project Repo-Map (`repo-map`)
+
+* `srx-sn repo-map [--seed <file>]... [--max-tokens <N>] [--json] <path...>` maps `.sn` files, directories, or `sn.toml` manifests.
+* Symbol ranking uses pure integer `u64`/`u128` Personalized-PageRank iterations (`SN-P04`) for bit-for-bit cross-platform determinism.
+* `--max-tokens` defaults to `2000` and packs ranked symbols via binary search; omitted symbols emit `# omitted_symbols: <N>` or `omitted_symbols`.
+* Static `G15` `stdlib-index` remains unchanged and separate from project `repo-map`.

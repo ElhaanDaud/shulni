@@ -1,0 +1,672 @@
+//! Deterministic, integer-ranked project repo-map (`srx-sn repo-map`).
+//!
+//! Zero floating-point arithmetic (`SN-P04`), zero external dependencies, and
+//! secret-scrubbed output (`K-INV-12`). Keeps the static `G15` `stdlib-index` unchanged.
+
+use crate::frontend::{self, Effect, Expr, FnDecl, Module, Stmt};
+use crate::guide;
+use crate::inspect;
+use crate::ir;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Default token budget for `srx-sn repo-map` (matches `G15` order of magnitude).
+pub const DEFAULT_REPO_MAP_MAX_TOKENS: usize = 2000;
+
+const RANK_SCALE: u128 = 1_000_000;
+const DAMPING_NUM: u128 = 85;
+const DAMPING_DEN: u128 = 100;
+const RANK_ITERATIONS: usize = 16;
+
+/// Extracted function node included in a [`RepoMap`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoSymbol {
+    pub file: String,
+    pub fn_index: usize,
+    pub handle: String,
+    pub name: String,
+    pub is_pub: bool,
+    pub signature: String,
+    pub effects: Vec<String>,
+    pub callees: Vec<String>,
+    pub dep_env_hash: String,
+    pub score: u64,
+}
+
+/// Summary of a top-level struct, enum, or extern inside one `.sn` file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoTypeSummary {
+    pub file: String,
+    pub kind: &'static str,
+    pub name: String,
+    pub is_pub: bool,
+    pub detail: String,
+}
+
+/// Complete deterministic repo map prior to token-budget packing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoMap {
+    pub files_scanned: usize,
+    pub degraded_files: Vec<String>,
+    pub types: Vec<RepoTypeSummary>,
+    pub symbols: Vec<RepoSymbol>,
+}
+
+/// Options controlling repo-map discovery, ranking, and packing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoMapOptions {
+    pub seeds: Vec<PathBuf>,
+    pub max_tokens: usize,
+}
+
+impl Default for RepoMapOptions {
+    fn default() -> Self {
+        Self {
+            seeds: Vec::new(),
+            max_tokens: DEFAULT_REPO_MAP_MAX_TOKENS,
+        }
+    }
+}
+
+fn to_posix(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn walk_dir_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("Failed reading directory '{}': {e}", dir.display()))?;
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|ent| ent.path()))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if path.is_dir() {
+            if name == "target" || name == ".git" || name.starts_with('.') {
+                continue;
+            }
+            walk_dir_sn(&path, out)?;
+        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("sn") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Discovers `.sn` files from directories, `sn.toml` manifests, or explicit file paths.
+pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, PathBuf)>), String> {
+    if inputs.is_empty() {
+        return Err("repo-map requires at least one path.".to_owned());
+    }
+    let first = &inputs[0];
+    let base_root = if first.is_dir() {
+        first.clone()
+    } else {
+        first
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    };
+    let canon_root = fs::canonicalize(&base_root).unwrap_or_else(|_| base_root.clone());
+
+    let mut raw_files: Vec<PathBuf> = Vec::new();
+    for input in inputs {
+        if !input.exists() {
+            return Err(format!("Path does not exist: '{}'.", input.display()));
+        }
+        if input.is_dir() {
+            walk_dir_sn(input, &mut raw_files)?;
+        } else if input.file_name().and_then(|n| n.to_str()) == Some("sn.toml") {
+            let parent = input
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            walk_dir_sn(parent, &mut raw_files)?;
+        } else if input.is_file() {
+            raw_files.push(input.clone());
+        }
+    }
+
+    let mut dedup: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for path in raw_files {
+        let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let rel = canon
+            .strip_prefix(&canon_root)
+            .map(to_posix)
+            .unwrap_or_else(|_| to_posix(&path));
+        dedup.entry(rel).or_insert(canon);
+    }
+    Ok((canon_root, dedup.into_iter().collect()))
+}
+
+fn collect_expr_callees(expr: &Expr, out: &mut BTreeSet<String>) {
+    match expr {
+        Expr::Call { callee, args, .. } => {
+            let short = callee.rsplit("::").next().unwrap_or(callee.as_str());
+            if !short.is_empty() {
+                out.insert(short.to_owned());
+            }
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            collect_expr_callees(receiver, out);
+            for a in args {
+                collect_expr_callees(a, out);
+            }
+        }
+        Expr::Field { target, .. } | Expr::Borrow { target, .. } => {
+            collect_expr_callees(target, out);
+        }
+        Expr::Index { target, index, .. } => {
+            collect_expr_callees(target, out);
+            collect_expr_callees(index, out);
+        }
+        Expr::ArrayLit(items, _) => {
+            for item in items {
+                collect_expr_callees(item, out);
+            }
+        }
+        Expr::ArrayRepeat { value, .. } | Expr::Unary { expr: value, .. } | Expr::Try(value, _) => {
+            collect_expr_callees(value, out);
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_expr_callees(v, out);
+            }
+        }
+        Expr::Bin { lhs, rhs, .. } => {
+            collect_expr_callees(lhs, out);
+            collect_expr_callees(rhs, out);
+        }
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_expr_callees(cond, out);
+            for s in then_body {
+                collect_stmt_callees(s, out);
+            }
+            for s in else_body {
+                collect_stmt_callees(s, out);
+            }
+        }
+        Expr::Loop { body, .. } => {
+            for s in body {
+                collect_stmt_callees(s, out);
+            }
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            collect_expr_callees(scrutinee, out);
+            for arm in arms {
+                collect_expr_callees(&arm.expr, out);
+            }
+        }
+        Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => {}
+    }
+}
+
+fn collect_stmt_callees(stmt: &Stmt, out: &mut BTreeSet<String>) {
+    match stmt {
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => collect_expr_callees(value, out),
+        Stmt::IndexAssign { index, value, .. } => {
+            collect_expr_callees(index, out);
+            collect_expr_callees(value, out);
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_expr_callees(cond, out);
+            for s in body {
+                collect_stmt_callees(s, out);
+            }
+        }
+        Stmt::ForRange {
+            start, end, body, ..
+        } => {
+            collect_expr_callees(start, out);
+            collect_expr_callees(end, out);
+            for s in body {
+                collect_stmt_callees(s, out);
+            }
+        }
+        Stmt::Return { value: Some(v), .. } => collect_expr_callees(v, out),
+        Stmt::Expr(e) => collect_expr_callees(e, out),
+        Stmt::Return { value: None, .. } | Stmt::Break(_) | Stmt::Continue(_) => {}
+    }
+}
+
+fn format_effects(effects: &[Effect]) -> Vec<String> {
+    let mut names: Vec<String> = effects.iter().map(|e| e.as_str().to_owned()).collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn format_fn_signature(f: &FnDecl, effects: &[String]) -> String {
+    let mut out = String::new();
+    if f.is_pub {
+        out.push_str("pub ");
+    }
+    let _ = write!(out, "fn {}(", f.name);
+    for (idx, p) in f.params.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        let _ = write!(out, "{}: {}", p.name, p.ty);
+    }
+    let _ = write!(out, ") -> {} ! {{{}}}", f.ret_ty, effects.join(", "));
+    out
+}
+
+fn collect_module_items(
+    rel: &str,
+    ast: &Module,
+    dep_hashes: &BTreeMap<String, String>,
+    types: &mut Vec<RepoTypeSummary>,
+    symbols: &mut Vec<RepoSymbol>,
+) {
+    for s in &ast.structs {
+        types.push(RepoTypeSummary {
+            file: rel.to_owned(),
+            kind: "struct",
+            name: s.name.clone(),
+            is_pub: s.is_pub,
+            detail: format!("fields={}", s.fields.len()),
+        });
+    }
+    for en in &ast.enums {
+        types.push(RepoTypeSummary {
+            file: rel.to_owned(),
+            kind: "enum",
+            name: en.name.clone(),
+            is_pub: en.is_pub,
+            detail: format!("variants={}", en.variants.len()),
+        });
+    }
+    for ex in &ast.externs {
+        let eff = format_effects(&ex.effects);
+        types.push(RepoTypeSummary {
+            file: rel.to_owned(),
+            kind: "extern",
+            name: ex.name.clone(),
+            is_pub: false,
+            detail: format!("!{{{}}}", eff.join(",")),
+        });
+    }
+    for (idx, f) in ast.functions.iter().enumerate() {
+        let effects = f.effects.as_deref().map(format_effects).unwrap_or_default();
+        let mut callee_set = BTreeSet::new();
+        for stmt in &f.body {
+            collect_stmt_callees(stmt, &mut callee_set);
+        }
+        let signature = format_fn_signature(f, &effects);
+        let dep_env_hash = dep_hashes
+            .get(&f.name)
+            .map(|h| h.chars().take(12).collect())
+            .unwrap_or_default();
+        symbols.push(RepoSymbol {
+            file: rel.to_owned(),
+            fn_index: idx,
+            handle: format!("@fn:{idx}"),
+            name: f.name.clone(),
+            is_pub: f.is_pub,
+            signature,
+            effects,
+            callees: callee_set.into_iter().collect(),
+            dep_env_hash,
+            score: 0,
+        });
+    }
+}
+
+/// Runs deterministic integer Personalized-PageRank-style scoring over symbol call edges.
+fn compute_integer_ranks(symbols: &mut [RepoSymbol], seed_files: &BTreeSet<String>) {
+    let n = symbols.len();
+    if n == 0 {
+        return;
+    }
+
+    let mut name_to_indices: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, sym) in symbols.iter().enumerate() {
+        name_to_indices
+            .entry(sym.name.clone())
+            .or_default()
+            .push(idx);
+    }
+
+    let mut seed_weights: Vec<u128> = Vec::with_capacity(n);
+    let mut seed_sum: u128 = 0;
+    for sym in symbols.iter() {
+        let mut w: u128 = 1;
+        if sym.is_pub {
+            w = w.saturating_add(1);
+        }
+        if seed_files.contains(&sym.file) {
+            w = w.saturating_add(3);
+        }
+        seed_weights.push(w);
+        seed_sum = seed_sum.saturating_add(w);
+    }
+    if seed_sum == 0 {
+        seed_sum = 1;
+    }
+
+    let base_teleport: Vec<u128> = seed_weights
+        .iter()
+        .map(|w| w.saturating_mul(RANK_SCALE) / seed_sum)
+        .collect();
+
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(n);
+    for (idx, sym) in symbols.iter().enumerate() {
+        let mut targets = BTreeSet::new();
+        for callee in &sym.callees {
+            if let Some(matches) = name_to_indices.get(callee) {
+                for &t in matches {
+                    if t != idx {
+                        targets.insert(t);
+                    }
+                }
+            }
+        }
+        adj.push(targets.into_iter().collect());
+    }
+
+    let mut ranks = base_teleport.clone();
+    let teleport_coeff = DAMPING_DEN - DAMPING_NUM;
+
+    for _ in 0..RANK_ITERATIONS {
+        let mut next: Vec<u128> = base_teleport
+            .iter()
+            .map(|t| t.saturating_mul(teleport_coeff) / DAMPING_DEN)
+            .collect();
+        let mut dangling_mass: u128 = 0;
+        for (src_idx, targets) in adj.iter().enumerate() {
+            let share = ranks[src_idx].saturating_mul(DAMPING_NUM) / DAMPING_DEN;
+            if targets.is_empty() {
+                dangling_mass = dangling_mass.saturating_add(share);
+            } else {
+                let deg = targets.len() as u128;
+                let per_edge = share / deg;
+                for &dst in targets {
+                    next[dst] = next[dst].saturating_add(per_edge);
+                }
+            }
+        }
+        if dangling_mass > 0 {
+            for (dst, w) in seed_weights.iter().enumerate() {
+                next[dst] = next[dst].saturating_add(dangling_mass.saturating_mul(*w) / seed_sum);
+            }
+        }
+        ranks = next;
+    }
+
+    for (sym, r) in symbols.iter_mut().zip(ranks) {
+        sym.score = u64::try_from(r).unwrap_or(u64::MAX);
+    }
+}
+
+/// Builds a deterministic, integer-ranked [`RepoMap`] for the provided paths.
+pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, String> {
+    let (canon_root, files) = discover_sn_files(inputs)?;
+    let mut seed_files = BTreeSet::new();
+    for s in seeds {
+        let canon = fs::canonicalize(s).unwrap_or_else(|_| s.clone());
+        let rel = canon
+            .strip_prefix(&canon_root)
+            .map(to_posix)
+            .unwrap_or_else(|_| to_posix(s));
+        seed_files.insert(rel);
+    }
+
+    let mut degraded_files = Vec::new();
+    let mut types = Vec::new();
+    let mut symbols = Vec::new();
+
+    for (rel, path) in &files {
+        let src = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(_) => {
+                degraded_files.push(rel.clone());
+                continue;
+            }
+        };
+        let ast = match frontend::parse_module(rel, &src) {
+            Ok(ast) => ast,
+            Err(_) => {
+                degraded_files.push(rel.clone());
+                continue;
+            }
+        };
+        let mut dep_hashes = BTreeMap::new();
+        if let Ok(module_ir) = ir::lower_and_check(&ast, &src) {
+            for f in &module_ir.functions {
+                dep_hashes.insert(f.name.clone(), f.dep_env_hash.clone());
+            }
+        } else {
+            degraded_files.push(rel.clone());
+        }
+        collect_module_items(rel, &ast, &dep_hashes, &mut types, &mut symbols);
+    }
+
+    compute_integer_ranks(&mut symbols, &seed_files);
+    symbols.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.file.cmp(&b.file))
+            .then_with(|| a.fn_index.cmp(&b.fn_index))
+    });
+    types.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.name.cmp(&b.name)));
+
+    Ok(RepoMap {
+        files_scanned: files.len(),
+        degraded_files,
+        types,
+        symbols,
+    })
+}
+
+fn json_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_text_prefix(map: &RepoMap, included_syms: usize, omitted_syms: usize) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "# shulni repo-map (files={} symbols={}/{})",
+        map.files_scanned,
+        included_syms,
+        map.symbols.len()
+    );
+    let mut current_file = "";
+    for sym in map.symbols.iter().take(included_syms) {
+        if sym.file != current_file {
+            current_file = sym.file.as_str();
+            let _ = writeln!(out, "{current_file}:");
+        }
+        let safe_sig = inspect::scrub_secret_text(&sym.signature);
+        let _ = writeln!(out, "  {} {} [rank={}]", sym.handle, safe_sig, sym.score);
+    }
+    if omitted_syms > 0 {
+        let _ = writeln!(out, "# omitted_symbols: {omitted_syms}");
+    }
+    out
+}
+
+/// Renders a [`RepoMap`] as compact token-budgeted text outline.
+pub fn render_repo_map_text(map: &RepoMap, max_tokens: usize) -> String {
+    let total = map.symbols.len();
+    if max_tokens == 0 || total == 0 {
+        return render_text_prefix(map, total, 0);
+    }
+    let mut lo = 0usize;
+    let mut hi = total;
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = render_text_prefix(map, mid, total - mid);
+        if guide::estimate_token_count(&candidate) <= max_tokens {
+            best = mid;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    render_text_prefix(map, best, total - best)
+}
+
+fn render_json_prefix(
+    map: &RepoMap,
+    included_syms: usize,
+    omitted_syms: usize,
+    max_tokens: usize,
+) -> String {
+    let mut out = String::new();
+    let _ = write!(
+        out,
+        "{{\"schema_version\":1,\"files_scanned\":{},\"degraded_files\":[",
+        map.files_scanned
+    );
+    for (idx, f) in map.degraded_files.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\"", json_escape(f));
+    }
+    let _ = write!(
+        out,
+        "],\"max_tokens\":{max_tokens},\"total_symbols\":{},\"included_symbols\":{included_syms},\"omitted_symbols\":{omitted_syms},\"symbols\":[",
+        map.symbols.len()
+    );
+    for (idx, sym) in map.symbols.iter().take(included_syms).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let safe_sig = inspect::scrub_secret_text(&sym.signature);
+        let _ = write!(
+            out,
+            "{{\"file\":\"{}\",\"handle\":\"{}\",\"name\":\"{}\",\"is_pub\":{},\"score\":{},\"dep_env_hash\":\"{}\",\"sig\":\"{}\"}}",
+            json_escape(&sym.file),
+            json_escape(&sym.handle),
+            json_escape(&sym.name),
+            sym.is_pub,
+            sym.score,
+            json_escape(&sym.dep_env_hash),
+            json_escape(&safe_sig)
+        );
+    }
+    out.push_str("]}");
+    out
+}
+
+/// Renders a [`RepoMap`] as deterministic, secret-scrubbed, token-budgeted JSON.
+pub fn render_repo_map_json(map: &RepoMap, max_tokens: usize) -> String {
+    let total = map.symbols.len();
+    if max_tokens == 0 || total == 0 {
+        return render_json_prefix(map, total, 0, max_tokens);
+    }
+    let mut lo = 0usize;
+    let mut hi = total;
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = render_json_prefix(map, mid, total - mid, max_tokens);
+        if guide::estimate_token_count(&candidate) <= max_tokens {
+            best = mid;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    render_json_prefix(map, best, total - best, max_tokens)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!(
+            "srx-sn-repomap-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn repo_map_is_deterministic_seed_boosted_and_token_capped() -> Result<(), String> {
+        let dir = unique_dir("det");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let core = dir.join("core.sn");
+        let leaf = dir.join("leaf.sn");
+        let broken = dir.join("broken.sn");
+
+        fs::write(
+            &core,
+            "pub fn helper(x: U64) -> U64 ! {} { x + 1 }\npub fn entry(x: U64) -> U64 ! {} { helper(x) }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            &leaf,
+            "pub fn leaf_a(x: U64) -> U64 ! {} { x }\npub fn leaf_b(x: U64) -> U64 ! {} { leaf_a(x) }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(&broken, "pub fn bad( -> U64 { \n").map_err(|e| e.to_string())?;
+
+        let map1 = build_repo_map(std::slice::from_ref(&dir), &[])?;
+        let map2 = build_repo_map(std::slice::from_ref(&dir), &[])?;
+        assert_eq!(map1, map2);
+        assert_eq!(map1.files_scanned, 3);
+        assert_eq!(map1.degraded_files, vec!["broken.sn".to_owned()]);
+        assert_eq!(map1.symbols.len(), 4);
+
+        let seeded = build_repo_map(std::slice::from_ref(&dir), std::slice::from_ref(&leaf))?;
+        let top = seeded
+            .symbols
+            .first()
+            .ok_or_else(|| "expected at least one symbol".to_owned())?;
+        assert_eq!(top.file, "leaf.sn");
+
+        let capped = render_repo_map_text(&map1, 45);
+        assert!(guide::estimate_token_count(&capped) <= 45, "got:\n{capped}");
+        assert!(capped.contains("# omitted_symbols:"));
+
+        let json = render_repo_map_json(&map1, 0);
+        assert!(json.contains("\"schema_version\":1"));
+        assert!(json.contains("\"omitted_symbols\":0"));
+        assert!(json.contains("\"degraded_files\":[\"broken.sn\"]"));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

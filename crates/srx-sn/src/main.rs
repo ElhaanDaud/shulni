@@ -2,7 +2,7 @@
 
 use srx_sn::{
     CompileConfig, c11, cas, check_source_with_config, dwarf, fn_handles_from_source, frontend,
-    guide, inspect, ir, pkg, wasm,
+    guide, inspect, ir, pkg, repomap, wasm,
 };
 use std::env;
 use std::fs;
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|fix|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan> [args...]"
+        "Usage: srx-sn <fmt|fix|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan|repo-map> [args...]"
     );
 }
 
@@ -46,6 +46,7 @@ fn run() -> Result<(), (u8, String)> {
         "graph" => cmd_graph(rest),
         "budget" => cmd_budget(rest),
         "fix-plan" => cmd_fix_plan(rest),
+        "repo-map" => cmd_repo_map(rest),
         other => Err((3, format!("Unknown subcommand '{other}'."))),
     }
 }
@@ -1897,6 +1898,56 @@ fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
     let path_str = path.display().to_string();
     let repairs = inspect::build_fix_plan(&path_str, &src);
     println!("{}", inspect::render_fix_plan_json(&path_str, &repairs));
+    Ok(())
+}
+
+fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
+    let mut seeds = Vec::new();
+    let mut max_tokens = repomap::DEFAULT_REPO_MAP_MAX_TOKENS;
+    let mut json = false;
+    let mut paths = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--seed" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "repo-map --seed requires a file path.".to_owned()));
+                };
+                seeds.push(PathBuf::from(val));
+            }
+            "--max-tokens" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "repo-map --max-tokens requires a non-negative integer.".to_owned(),
+                    ));
+                };
+                max_tokens = val
+                    .parse::<usize>()
+                    .map_err(|e| (3, format!("Bad --max-tokens value '{val}': {e}")))?;
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown repo-map argument '{other}'.")));
+            }
+            p => paths.push(PathBuf::from(p)),
+        }
+        i += 1;
+    }
+    if paths.is_empty() {
+        return Err((
+            3,
+            "repo-map requires at least one file, directory, or sn.toml path.".to_owned(),
+        ));
+    }
+    let map = repomap::build_repo_map(&paths, &seeds).map_err(|e| (1, e))?;
+    if json {
+        println!("{}", repomap::render_repo_map_json(&map, max_tokens));
+    } else {
+        print!("{}", repomap::render_repo_map_text(&map, max_tokens));
+    }
     Ok(())
 }
 
