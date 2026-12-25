@@ -1,6 +1,7 @@
 //! End-to-end contract tests for `sn-bridge` (`specs/abi.md` §1–3, `features/interop.md` §3).
 
 use sn_bridge::codegen;
+use sn_bridge::pqc_mtu;
 use sn_bridge::runtime::{
     self, BackendRoute, BridgeStatus, BufferEditOp, FLAG_SECRET_IN_ARENA, FoundationHost,
     MAX_BATCH_OPS, ParseDelta, PolicyRequest, StreamFrameMeta, SyntaxSpan, TxBatchHeader,
@@ -977,6 +978,219 @@ int main(void) {
             String::from_utf8_lossy(&run.stderr)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn g16_stdlib_base_and_sys_tracked_abi_headers_zero_drift() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+
+    let mut include_flags = Vec::new();
+    for (dir_name, crate_name, header_name) in [
+        ("stdlib/sn-base", "sn_base", "sn_base.h"),
+        ("stdlib/sn-sys", "sn_sys", "sn_sys.h"),
+    ] {
+        let pkg_dir = repo_root.join(dir_name);
+        let manifest_path = pkg_dir.join("sn.toml");
+        // HostOsSlab is required because sn-base::crypto declares Aes256GcmSivHostOnly (G17.4).
+        let (loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
+            &manifest_path,
+            srx_sn::ir::TargetProfile::HostOsSlab,
+        )
+        .map_err(|e| format!("check {crate_name} host: {e:?}"))?;
+        let lock_text = fs::read_to_string(pkg_dir.join("sn.lock"))
+            .map_err(|e| format!("read {dir_name}/sn.lock: {e}"))?;
+        srx_sn::pkg::verify_lockfile(&lock_text, &loaded.lock)?;
+
+        let c11_art = srx_sn::c11::emit_c11(&ir_mod, crate_name)
+            .map_err(|e| format!("emit_c11 {crate_name}: {e:?}"))?;
+        let abi_dir = pkg_dir.join("abi");
+        let tracked_h_path = abi_dir.join(header_name);
+        let tracked_h = fs::read_to_string(&tracked_h_path)
+            .map_err(|e| format!("read {}: {e}", tracked_h_path.display()))?;
+        assert_eq!(
+            c11_art.header_source,
+            tracked_h,
+            "tracked {} drifted from emit_c11",
+            tracked_h_path.display()
+        );
+        assert!(tracked_h.contains("#define SRX_ABI_VERSION 1u"));
+        include_flags.push(abi_dir);
+    }
+
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let dir = temp_dir("g16-stdlib-headers");
+        for (idx, (crate_name, header_name)) in [("sn_base", "sn_base.h"), ("sn_sys", "sn_sys.h")]
+            .into_iter()
+            .enumerate()
+        {
+            let inc = &include_flags[idx];
+            let tu = dir.join(format!("check_{crate_name}.c"));
+            let obj = dir.join(if is_msvc {
+                format!("check_{crate_name}.obj")
+            } else {
+                format!("check_{crate_name}.o")
+            });
+            fs::write(
+                &tu,
+                format!("#include \"{header_name}\"\nint g16_{crate_name}_ok(void) {{ return (int)SRX_ABI_VERSION; }}\n"),
+            )
+            .map_err(|e| e.to_string())?;
+            let mut cmd = Command::new(&cc);
+            if is_msvc {
+                cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-", "/c"])
+                    .arg(format!("/I{}", inc.display()))
+                    .arg(&tu)
+                    .arg(format!("/Fo:{}", obj.display()));
+            } else {
+                cmd.args([
+                    "-std=c11",
+                    "-pedantic-errors",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-c",
+                ])
+                .arg("-I")
+                .arg(inc)
+                .arg(&tu)
+                .arg("-o")
+                .arg(&obj);
+            }
+            let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+            assert!(
+                out.status.success(),
+                "strict C11 header check failed for {header_name}:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn g17_7_mtu_1280_1500_multi_segment_client_hello_and_zero_canary_leaks() -> Result<(), String> {
+    let mut share = [0u8; sn_base::crypto::X25519MLKEM768_CLIENT_SHARE_BYTES];
+    for (i, b) in share.iter_mut().enumerate() {
+        *b = ((i * 37 + 13) & 0xFF) as u8;
+    }
+    let hello = pqc_mtu::build_x25519_mlkem768_client_hello("relay.sharbh.local", &share, 256);
+    assert!(
+        hello.len() > pqc_mtu::ETH_STD_MTU,
+        "expected ClientHello > 1500 B, got {}",
+        hello.len()
+    );
+
+    let mut host = FoundationHost::<4>::new();
+    let (seg_1280, re_1280) =
+        pqc_mtu::transfer_client_hello_over_host(&mut host, &hello, pqc_mtu::IPV6_MIN_MTU, 0)
+            .map_err(|e| format!("1280 B MTU transfer failed: {e:?}"))?;
+    assert!(seg_1280 >= 2);
+    assert_eq!(re_1280, hello);
+    assert_eq!(
+        pqc_mtu::parse_x25519_mlkem768_key_share(&re_1280),
+        Ok(share.as_slice())
+    );
+
+    let (seg_1500, re_1500) =
+        pqc_mtu::transfer_client_hello_over_host(&mut host, &hello, pqc_mtu::ETH_STD_MTU, 0)
+            .map_err(|e| format!("1500 B MTU transfer failed: {e:?}"))?;
+    assert!(seg_1500 >= 2);
+    assert_eq!(re_1500, hello);
+    assert_eq!(
+        pqc_mtu::parse_x25519_mlkem768_key_share(&re_1500),
+        Ok(share.as_slice())
+    );
+
+    // Negative: below IPv6 minimum MTU fails closed.
+    assert_eq!(
+        pqc_mtu::transfer_client_hello_over_host(&mut host, &hello, 576, 0),
+        Err(BridgeStatus::SchemaUnsupported)
+    );
+
+    // Negative: FLAG_SECRET_IN_ARENA fails closed and drains slot cleanly (no leak).
+    assert_eq!(
+        pqc_mtu::transfer_client_hello_over_host(
+            &mut host,
+            &hello,
+            pqc_mtu::IPV6_MIN_MTU,
+            FLAG_SECRET_IN_ARENA
+        ),
+        Err(BridgeStatus::SecretDenied)
+    );
+    let (seg_after, _) =
+        pqc_mtu::transfer_client_hello_over_host(&mut host, &hello, pqc_mtu::IPV6_MIN_MTU, 0)
+            .map_err(|e| format!("post-deny transfer failed: {e:?}"))?;
+    assert!(seg_after >= 2);
+
+    // Negative: truncated / downgraded 32-byte X25519-only key_share fails closed.
+    let truncated = &hello[..hello.len() - 40];
+    assert_eq!(
+        pqc_mtu::parse_x25519_mlkem768_key_share(truncated),
+        Err(BridgeStatus::SchemaUnsupported)
+    );
+    // Craft a minimal ClientHello carrying X25519 (0x001d, 32 B) instead of X25519MLKEM768.
+    let x25519_ext: [u8; 42] = [
+        0x00, 0x33, 0x00, 0x26, // key_share ext len = 38
+        0x00, 0x24, // client_shares len = 36
+        0x00, 0x1d, 0x00, 0x20, // X25519, len = 32
+        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
+        0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
+        0xAA, 0xAA,
+    ];
+    let mut down_body = vec![0x03, 0x03];
+    down_body.extend_from_slice(&[0u8; 32]);
+    down_body.push(0x00);
+    down_body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01, 0x01, 0x00]);
+    down_body.extend_from_slice(&(x25519_ext.len() as u16).to_be_bytes());
+    down_body.extend_from_slice(&x25519_ext);
+    let down_hs_len = down_body.len() as u32;
+    let down_rec_len = (down_hs_len + 4) as u16;
+    let mut downgraded = vec![0x16, 0x03, 0x01];
+    downgraded.extend_from_slice(&down_rec_len.to_be_bytes());
+    downgraded.push(0x01);
+    downgraded.extend_from_slice(&down_hs_len.to_be_bytes()[1..4]);
+    downgraded.extend_from_slice(&down_body);
+    assert_eq!(
+        pqc_mtu::parse_x25519_mlkem768_key_share(&downgraded),
+        Err(BridgeStatus::SchemaUnsupported)
+    );
+
+    // Telemetry canary scrub across OTLP JSON, .srxcap, and srx doctor records.
+    let samples = [
+        "{\"span\":\"pqc.handshake\",\"err\":\"SRX-PQC-SK1:canary_key_01\"}",
+        "srxcap record key=SRX-PQC-WRAP1:canary_wrap_02 aws=AKIAIOSFODNN7EXAMPLE",
+        "srx doctor: token=ghp_canarytoken123456\n-----BEGIN PRIVATE KEY-----\nMIIE_CANARY\n-----END PRIVATE KEY-----",
+    ];
+    for raw in samples {
+        for scrubbed in [
+            pqc_mtu::scrub_telemetry_record(raw),
+            srx_sn::inspect::scrub_secret_text(raw),
+        ] {
+            assert!(
+                !pqc_mtu::contains_secret_canary(&scrubbed),
+                "unredacted canary prefix remained: {scrubbed}"
+            );
+            for leak in [
+                "canary_key_01",
+                "canary_wrap_02",
+                "AKIAIOSFODNN7EXAMPLE",
+                "ghp_canarytoken123456",
+                "MIIE_CANARY",
+            ] {
+                assert!(
+                    !scrubbed.contains(leak),
+                    "canary leaked ({leak}): {scrubbed}"
+                );
+            }
+        }
     }
     Ok(())
 }

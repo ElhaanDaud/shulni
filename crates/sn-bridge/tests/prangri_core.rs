@@ -105,12 +105,52 @@ fn prangri_core_ten_pn_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> Res
 
     let dir = temp_dir("tier12");
 
-    // 3. Backend Tier 1: strict ISO C11 (+ UBSan on Unix/macOS) execution.
+    // 3. Backend Tier 1: tracked G16 abi header + G7 platform trap-sink metadata + strict ISO C11 (+ UBSan).
+    let c11_art = srx_sn::c11::emit_c11(&ir_mod, "prangri_core")
+        .map_err(|e| format!("emit_c11 prangri_core: {e:?}"))?;
+    let tracked_h_path = pkg_dir.join("abi/prangri_core.h");
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("read {}: {e}", tracked_h_path.display()))?;
+    assert_eq!(
+        c11_art.header_source, tracked_h,
+        "tracked stdlib/prangri-core/abi/prangri_core.h drifted from emit_c11"
+    );
+
+    let platform_art = srx_sn::c11::emit_c11_with_options(
+        &ir_mod,
+        "prangri_core",
+        srx_sn::c11::C11Options {
+            contract_mode: srx_sn::c11::ContractMode::Erase,
+            target_profile: srx_sn::ir::TargetProfile::McuStaticVault,
+            emit_line_directives: false,
+            emit_dwarf: false,
+            trap_sink: srx_sn::c11::TrapSink::Platform,
+            emit_trap_shim: false,
+        },
+    )
+    .map_err(|e| format!("emit_c11 platform prangri_core: {e:?}"))?;
+    let parsed_map = srx_sn::c11::parse_source_map_v2_yaml(&platform_art.source_map_yaml)?;
+    assert_eq!(parsed_map.schema_version, 2);
+    assert_eq!(parsed_map.profile, "rp2350");
+    assert_eq!(parsed_map.trap_sink, "platform");
+    let mut seen_site_ids = std::collections::BTreeSet::<u32>::new();
+    for site in &parsed_map.trap_sites {
+        assert_ne!(site.mod_tag_24, 0, "mod_tag_24 must be non-zero");
+        assert_ne!(site.fn_tag_24, 0, "fn_tag_24 must be non-zero");
+        assert!(site.local_idx >= 1, "local_idx must be >= 1");
+        assert!(site.fault_kind <= 11, "fault_kind out of range");
+        assert!(!site.fn_name.is_empty(), "trap site fn_name missing");
+        assert!(!site.body_hash.is_empty(), "trap site body_hash missing");
+        assert!(
+            seen_site_ids.insert(site.site_id),
+            "duplicate site_id 0x{:08x} in prangri-core .map.yaml",
+            site.site_id
+        );
+    }
+
     if let Some((cc, is_msvc)) = detect_c11_cc() {
         let out_dir = dir.join("c11");
         let abi_dir = out_dir.join("abi");
-        let c11_art = srx_sn::c11::emit_c11(&ir_mod, "prangri_core")
-            .map_err(|e| format!("emit_c11 prangri_core: {e:?}"))?;
         srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "prangri_core")?;
         let driver = out_dir.join("driver.c");
         fs::write(
