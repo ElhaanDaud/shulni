@@ -3,6 +3,7 @@ use lex::TK_SHL
 use lex::TK_SHR
 use lex::TK_SLASH
 use parse::AstBuf
+use parse::EX_ARR_LIT
 use parse::EX_ARR_REPEAT
 use parse::EX_BIN
 use parse::EX_BORROW
@@ -117,22 +118,35 @@ fn find_enum_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn resolve_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
-    let direct = find_enum_in_mod(a, m, ln, h)
-    if direct != 255 {
-        return direct
-    }
-    let k: U32 = 0
-    while k < a.imp_count {
-        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
-            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
-            if tm != 255 {
-                let hit = find_enum_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
-                if hit != 255 {
-                    return hit
-                }
-            }
+    let cur_m = m
+    let cur_ln = ln
+    let cur_h = h
+    let hop: U32 = 0
+    while hop < 4 {
+        let direct = find_enum_in_mod(a, cur_m, cur_ln, cur_h)
+        if direct != 255 {
+            return direct
         }
-        k += 1
+        let found = false
+        let k: U32 = 0
+        while k < a.imp_count {
+            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
+                let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+                if tm == 255 {
+                    return 255
+                }
+                cur_m = tm
+                cur_ln = a.imp_item_ln[k]
+                cur_h = a.imp_item_h[k]
+                found = true
+                break
+            }
+            k += 1
+        }
+        if !found {
+            break
+        }
+        hop += 1
     }
     255
 }
@@ -163,22 +177,35 @@ fn find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
-    let direct = find_const_in_mod(a, m, ln, h)
-    if direct != 255 {
-        return direct
-    }
-    let k: U32 = 0
-    while k < a.imp_count {
-        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
-            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
-            if tm != 255 {
-                let hit = find_const_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
-                if hit != 255 {
-                    return hit
-                }
-            }
+    let cur_m = m
+    let cur_ln = ln
+    let cur_h = h
+    let hop: U32 = 0
+    while hop < 4 {
+        let direct = find_const_in_mod(a, cur_m, cur_ln, cur_h)
+        if direct != 255 {
+            return direct
         }
-        k += 1
+        let found = false
+        let k: U32 = 0
+        while k < a.imp_count {
+            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
+                let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+                if tm == 255 {
+                    return 255
+                }
+                cur_m = tm
+                cur_ln = a.imp_item_ln[k]
+                cur_h = a.imp_item_h[k]
+                found = true
+                break
+            }
+            k += 1
+        }
+        if !found {
+            break
+        }
+        hop += 1
     }
     255
 }
@@ -195,22 +222,35 @@ fn find_struct_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn resolve_struct(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
-    let direct = find_struct_in_mod(a, m, ln, h)
-    if direct != 255 {
-        return direct
-    }
-    let k: U32 = 0
-    while k < a.imp_count {
-        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
-            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
-            if tm != 255 {
-                let hit = find_struct_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
-                if hit != 255 {
-                    return hit
-                }
-            }
+    let cur_m = m
+    let cur_ln = ln
+    let cur_h = h
+    let hop: U32 = 0
+    while hop < 4 {
+        let direct = find_struct_in_mod(a, cur_m, cur_ln, cur_h)
+        if direct != 255 {
+            return direct
         }
-        k += 1
+        let found = false
+        let k: U32 = 0
+        while k < a.imp_count {
+            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
+                let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+                if tm == 255 {
+                    return 255
+                }
+                cur_m = tm
+                cur_ln = a.imp_item_ln[k]
+                cur_h = a.imp_item_h[k]
+                found = true
+                break
+            }
+            k += 1
+        }
+        if !found {
+            break
+        }
+        hop += 1
     }
     255
 }
@@ -241,22 +281,35 @@ fn find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
-    let direct = find_fn_in_mod(a, m, ln, h)
-    if direct != 255 {
-        return direct
-    }
-    let k: U32 = 0
-    while k < a.imp_count {
-        if a.imp_from_mod[k] == m && a.imp_alias_ln[k] == ln && a.imp_alias_h[k] == h {
-            let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
-            if tm != 255 {
-                let hit = find_fn_in_mod(a, tm, a.imp_item_ln[k], a.imp_item_h[k])
-                if hit != 255 {
-                    return hit
-                }
-            }
+    let cur_m = m
+    let cur_ln = ln
+    let cur_h = h
+    let hop: U32 = 0
+    while hop < 4 {
+        let direct = find_fn_in_mod(a, cur_m, cur_ln, cur_h)
+        if direct != 255 {
+            return direct
         }
-        k += 1
+        let found = false
+        let k: U32 = 0
+        while k < a.imp_count {
+            if a.imp_from_mod[k] == cur_m && a.imp_alias_ln[k] == cur_ln && a.imp_alias_h[k] == cur_h && (hop == 0 || a.imp_is_pub[k]) {
+                let tm = find_mod(a, a.imp_mod_ln[k], a.imp_mod_h[k])
+                if tm == 255 {
+                    return 255
+                }
+                cur_m = tm
+                cur_ln = a.imp_item_ln[k]
+                cur_h = a.imp_item_h[k]
+                found = true
+                break
+            }
+            k += 1
+        }
+        if !found {
+            break
+        }
+        hop += 1
     }
     255
 }
@@ -471,6 +524,24 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 stk_bln[sp] = cur_bln
                 stk_bh[sp] = cur_bh
                 sp += 1
+            }
+            continue
+        }
+        if k == EX_ARR_LIT {
+            let ec = a.ex_argc[idx]
+            if ec == 0 {
+                return ERR_INDEX_NOT_ARRAY
+            }
+            let ca_st = a.ex_lhs[idx]
+            let ei: U32 = 0
+            while ei < ec {
+                if sp < 64 {
+                    stack[sp] = a.ca_expr[ca_st + ei]
+                    stk_bln[sp] = cur_bln
+                    stk_bh[sp] = cur_bh
+                    sp += 1
+                }
+                ei += 1
             }
             continue
         }
@@ -692,85 +763,56 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             let rbit: U32 = 1 << callee
             reach[fi] = reach[fi] | rbit
             let ac = a.ex_argc[idx]
+            let ca_st = a.ex_lhs[idx]
             let p_base = a.fn_p_st[callee]
-            let b0_ok = false
-            let b0_ln: U32 = 0
-            let b0_h: U64 = 0
-            let b0_mut = false
-            if ac >= 1 {
-                let a0 = a.ex_lhs[idx]
-                let wr0 = a.p_ref_kind[p_base]
-                if wr0 == 2 {
-                    if a.ex_kind[a0] == EX_BORROW && a.ex_op[a0] == 1 {
+            let b_ok: [Bool; 8] = [false; 8]
+            let b_ln: [U32; 8] = [0; 8]
+            let b_h: [U64; 8] = [0; 8]
+            let b_mut: [Bool; 8] = [false; 8]
+            let ai: U32 = 0
+            while ai < ac {
+                let arg = a.ca_expr[ca_st + ai]
+                let wr = a.p_ref_kind[p_base + ai]
+                if wr == 2 {
+                    if a.ex_kind[arg] == EX_BORROW && a.ex_op[arg] == 1 {
                         return ERR_IMMUT_REF_MUT
                     }
-                    if a.ex_kind[a0] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[a0], a.ex_name_h[a0]) == 1 {
+                    if a.ex_kind[arg] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[arg], a.ex_name_h[arg]) == 1 {
                         return ERR_IMMUT_REF_MUT
                     }
                 }
-                if a.ex_kind[a0] == EX_BORROW {
-                    let inner0 = a.ex_lhs[a0]
-                    if a.ex_kind[inner0] == EX_VAR {
-                        b0_ok = true
-                        b0_ln = a.ex_name_ln[inner0]
-                        b0_h = a.ex_name_h[inner0]
-                        b0_mut = a.ex_op[a0] == 2
+                if ai < 8 {
+                    if a.ex_kind[arg] == EX_BORROW {
+                        let inner = a.ex_lhs[arg]
+                        if a.ex_kind[inner] == EX_VAR {
+                            b_ok[ai] = true
+                            b_ln[ai] = a.ex_name_ln[inner]
+                            b_h[ai] = a.ex_name_h[inner]
+                            b_mut[ai] = a.ex_op[arg] == 2
+                        }
+                    } else {
+                        if wr > 0 && a.ex_kind[arg] == EX_VAR {
+                            b_ok[ai] = true
+                            b_ln[ai] = a.ex_name_ln[arg]
+                            b_h[ai] = a.ex_name_h[arg]
+                            b_mut[ai] = wr == 2
+                        }
                     }
-                } else {
-                    if wr0 > 0 && a.ex_kind[a0] == EX_VAR {
-                        b0_ok = true
-                        b0_ln = a.ex_name_ln[a0]
-                        b0_h = a.ex_name_h[a0]
-                        b0_mut = wr0 == 2
+                    let aj: U32 = 0
+                    while aj < ai {
+                        if b_ok[ai] && b_ok[aj] && b_ln[ai] == b_ln[aj] && b_h[ai] == b_h[aj] && (b_mut[ai] || b_mut[aj]) {
+                            return ERR_BORROW_ALIAS
+                        }
+                        aj += 1
                     }
                 }
                 if sp < 64 {
-                    stack[sp] = a0
+                    stack[sp] = arg
                     stk_bln[sp] = cur_bln
                     stk_bh[sp] = cur_bh
                     sp += 1
                 }
-            }
-            if ac >= 2 {
-                let a1 = a.ex_rhs[idx]
-                let wr1 = a.p_ref_kind[p_base + 1]
-                if wr1 == 2 {
-                    if a.ex_kind[a1] == EX_BORROW && a.ex_op[a1] == 1 {
-                        return ERR_IMMUT_REF_MUT
-                    }
-                    if a.ex_kind[a1] == EX_VAR && var_ref_kind(vln, vh, vref, vcnt, a.ex_name_ln[a1], a.ex_name_h[a1]) == 1 {
-                        return ERR_IMMUT_REF_MUT
-                    }
-                }
-                let b1_ok = false
-                let b1_ln: U32 = 0
-                let b1_h: U64 = 0
-                let b1_mut = false
-                if a.ex_kind[a1] == EX_BORROW {
-                    let inner1 = a.ex_lhs[a1]
-                    if a.ex_kind[inner1] == EX_VAR {
-                        b1_ok = true
-                        b1_ln = a.ex_name_ln[inner1]
-                        b1_h = a.ex_name_h[inner1]
-                        b1_mut = a.ex_op[a1] == 2
-                    }
-                } else {
-                    if wr1 > 0 && a.ex_kind[a1] == EX_VAR {
-                        b1_ok = true
-                        b1_ln = a.ex_name_ln[a1]
-                        b1_h = a.ex_name_h[a1]
-                        b1_mut = wr1 == 2
-                    }
-                }
-                if b0_ok && b1_ok && b0_ln == b1_ln && b0_h == b1_h && (b0_mut || b1_mut) {
-                    return ERR_BORROW_ALIAS
-                }
-                if sp < 64 {
-                    stack[sp] = a1
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    sp += 1
-                }
+                ai += 1
             }
         }
     }
@@ -780,38 +822,70 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
 pub fn check_module(a: &AstBuf) -> U32 ! {} {
     let ik: U32 = 0
     while ik < a.imp_count {
-        let tm = find_mod(a, a.imp_mod_ln[ik], a.imp_mod_h[ik])
-        if tm == 255 {
+        let cur_tm = find_mod(a, a.imp_mod_ln[ik], a.imp_mod_h[ik])
+        let cur_ln = a.imp_item_ln[ik]
+        let cur_h = a.imp_item_h[ik]
+        if cur_tm == 255 {
             return ERR_MOD_UNRESOLVED
         }
         let found = false
-        let tfi = find_fn_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
-        if tfi != 255 {
-            if !a.fn_is_pub[tfi] {
-                return ERR_MOD_PRIVATE
+        let hop: U32 = 0
+        while hop < 4 {
+            let tfi = find_fn_in_mod(a, cur_tm, cur_ln, cur_h)
+            if tfi != 255 {
+                if !a.fn_is_pub[tfi] {
+                    return ERR_MOD_PRIVATE
+                }
+                found = true
+                break
             }
-            found = true
-        }
-        let tci = find_const_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
-        if tci != 255 {
-            if !a.cn_is_pub[tci] {
-                return ERR_MOD_PRIVATE
+            let tci = find_const_in_mod(a, cur_tm, cur_ln, cur_h)
+            if tci != 255 {
+                if !a.cn_is_pub[tci] {
+                    return ERR_MOD_PRIVATE
+                }
+                found = true
+                break
             }
-            found = true
-        }
-        let tsi = find_struct_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
-        if tsi != 255 {
-            if !a.sd_is_pub[tsi] {
-                return ERR_MOD_PRIVATE
+            let tsi = find_struct_in_mod(a, cur_tm, cur_ln, cur_h)
+            if tsi != 255 {
+                if !a.sd_is_pub[tsi] {
+                    return ERR_MOD_PRIVATE
+                }
+                found = true
+                break
             }
-            found = true
-        }
-        let tei = find_enum_in_mod(a, tm, a.imp_item_ln[ik], a.imp_item_h[ik])
-        if tei != 255 {
-            if !a.en_is_pub[tei] {
-                return ERR_MOD_PRIVATE
+            let tei = find_enum_in_mod(a, cur_tm, cur_ln, cur_h)
+            if tei != 255 {
+                if !a.en_is_pub[tei] {
+                    return ERR_MOD_PRIVATE
+                }
+                found = true
+                break
             }
-            found = true
+            let reexp = false
+            let jk: U32 = 0
+            while jk < a.imp_count {
+                if a.imp_from_mod[jk] == cur_tm && a.imp_alias_ln[jk] == cur_ln && a.imp_alias_h[jk] == cur_h {
+                    if !a.imp_is_pub[jk] {
+                        return ERR_MOD_PRIVATE
+                    }
+                    let next_tm = find_mod(a, a.imp_mod_ln[jk], a.imp_mod_h[jk])
+                    if next_tm == 255 {
+                        return ERR_MOD_UNRESOLVED
+                    }
+                    cur_tm = next_tm
+                    cur_ln = a.imp_item_ln[jk]
+                    cur_h = a.imp_item_h[jk]
+                    reexp = true
+                    break
+                }
+                jk += 1
+            }
+            if !reexp {
+                break
+            }
+            hop += 1
         }
         if !found {
             return ERR_MOD_UNRESOLVED
@@ -934,8 +1008,13 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 let ety: U32 = 255
                 let wty: U32 = a.st_wrap[gs]
                 let alen = a.st_arr_len[gs]
-                if alen == 0 && a.ex_kind[a.st_expr[gs]] == EX_ARR_REPEAT {
-                    alen = a.ex_val[a.st_expr[gs]]
+                let rhs_ex = a.st_expr[gs]
+                let rhs_k = a.ex_kind[rhs_ex]
+                if a.st_arr_len[gs] > 0 && (rhs_k == EX_ARR_REPEAT || rhs_k == EX_ARR_LIT) && a.ex_val[rhs_ex] != a.st_arr_len[gs] {
+                    return ERR_INDEX_NOT_ARRAY
+                }
+                if alen == 0 && (rhs_k == EX_ARR_REPEAT || rhs_k == EX_ARR_LIT) {
+                    alen = a.ex_val[rhs_ex]
                 }
                 if a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
                     sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])

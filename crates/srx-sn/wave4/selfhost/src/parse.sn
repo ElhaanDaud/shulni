@@ -192,6 +192,8 @@ pub struct AstBuf {
     ex_val: [U64; 96],
     ex_argc: [U32; 96],
     ex_count: U32,
+    ca_expr: [U32; 64],
+    ca_count: U32,
     uses_result: Bool,
     uses_option: Bool,
     pos: U32,
@@ -224,6 +226,8 @@ pub const REQ_CAP: U32 = 16
 pub const STMT_CAP: U32 = 48
 
 pub const EXPR_CAP: U32 = 96
+
+pub const CALL_ARG_CAP: U32 = 64
 
 pub const ERR_PARSE_SYNTAX: U32 = 10
 
@@ -262,6 +266,8 @@ pub const EX_BORROW: U32 = 13
 pub const EX_WRAP: U32 = 14
 
 pub const EX_TRY: U32 = 15
+
+pub const EX_ARR_LIT: U32 = 16
 
 pub const WRAP_NONE: U32 = 0
 
@@ -347,9 +353,11 @@ const BK_FOR: U32 = 5
 
 const BK_LOOP: U32 = 6
 
+const BK_ELSE_WRAP: U32 = 7
+
 @no_trap
 pub fn ast_new() -> AstBuf ! {} {
-    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 16], imp_mod_ln: [0; 16], imp_mod_h: [0; 16], imp_item_ln: [0; 16], imp_item_h: [0; 16], imp_alias_ln: [0; 16], imp_alias_h: [0; 16], imp_is_pub: [false; 16], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_count: 0, ev_name_st: [0; 16], ev_name_ln: [0; 16], ev_name_h: [0; 16], ev_count: 0, ma_pat_kind: [0; 16], ma_pat_val: [0; 16], ma_en_st: [0; 16], ma_en_ln: [0; 16], ma_en_h: [0; 16], ma_va_st: [0; 16], ma_va_ln: [0; 16], ma_expr: [0; 16], ma_count: 0, cn_name_st: [0; 8], cn_name_ln: [0; 8], cn_name_h: [0; 8], cn_mod: [0; 8], cn_is_pub: [false; 8], cn_val: [0; 8], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_count: 0, sf_name_st: [0; 16], sf_name_ln: [0; 16], sf_name_h: [0; 16], sf_arr_len: [0; 16], sf_count: 0, si_name_st: [0; 32], si_name_ln: [0; 32], si_name_h: [0; 32], si_expr: [0; 32], si_count: 0, fn_name_st: [0; 8], fn_name_ln: [0; 8], fn_name_h: [0; 8], fn_mod: [0; 8], fn_is_pub: [false; 8], fn_is_no_trap: [false; 8], fn_has_ret: [false; 8], fn_ret_is_unit: [false; 8], fn_ret_ty_st: [0; 8], fn_ret_ty_ln: [0; 8], fn_ret_ty_h: [0; 8], fn_ret_wrap: [0; 8], fn_has_eff: [false; 8], fn_eff_mask: [0; 8], fn_p_st: [0; 8], fn_p_cnt: [0; 8], fn_req_st: [0; 8], fn_req_cnt: [0; 8], fn_s_st: [0; 8], fn_s_cnt: [0; 8], fn_count: 0, req_cond: [0; 16], req_else: [0; 16], req_has_else: [false; 16], req_count: 0, p_name_st: [0; 16], p_name_ln: [0; 16], p_name_h: [0; 16], p_ty_st: [0; 16], p_ty_ln: [0; 16], p_ty_h: [0; 16], p_ref_kind: [0; 16], p_wrap: [0; 16], p_arr_len: [0; 16], p_count: 0, st_kind: [0; 48], st_name_st: [0; 48], st_name_ln: [0; 48], st_name_h: [0; 48], st_ty_st: [0; 48], st_ty_ln: [0; 48], st_ty_h: [0; 48], st_wrap: [0; 48], st_arr_len: [0; 48], st_expr: [0; 48], st_expr2: [0; 48], st_count: 0, ex_kind: [0; 96], ex_op: [0; 96], ex_lhs: [0; 96], ex_rhs: [0; 96], ex_name_st: [0; 96], ex_name_ln: [0; 96], ex_name_h: [0; 96], ex_val: [0; 96], ex_argc: [0; 96], ex_count: 0, uses_result: false, uses_option: false, pos: 0 }
+    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 16], imp_mod_ln: [0; 16], imp_mod_h: [0; 16], imp_item_ln: [0; 16], imp_item_h: [0; 16], imp_alias_ln: [0; 16], imp_alias_h: [0; 16], imp_is_pub: [false; 16], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_count: 0, ev_name_st: [0; 16], ev_name_ln: [0; 16], ev_name_h: [0; 16], ev_count: 0, ma_pat_kind: [0; 16], ma_pat_val: [0; 16], ma_en_st: [0; 16], ma_en_ln: [0; 16], ma_en_h: [0; 16], ma_va_st: [0; 16], ma_va_ln: [0; 16], ma_expr: [0; 16], ma_count: 0, cn_name_st: [0; 8], cn_name_ln: [0; 8], cn_name_h: [0; 8], cn_mod: [0; 8], cn_is_pub: [false; 8], cn_val: [0; 8], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_count: 0, sf_name_st: [0; 16], sf_name_ln: [0; 16], sf_name_h: [0; 16], sf_arr_len: [0; 16], sf_count: 0, si_name_st: [0; 32], si_name_ln: [0; 32], si_name_h: [0; 32], si_expr: [0; 32], si_count: 0, fn_name_st: [0; 8], fn_name_ln: [0; 8], fn_name_h: [0; 8], fn_mod: [0; 8], fn_is_pub: [false; 8], fn_is_no_trap: [false; 8], fn_has_ret: [false; 8], fn_ret_is_unit: [false; 8], fn_ret_ty_st: [0; 8], fn_ret_ty_ln: [0; 8], fn_ret_ty_h: [0; 8], fn_ret_wrap: [0; 8], fn_has_eff: [false; 8], fn_eff_mask: [0; 8], fn_p_st: [0; 8], fn_p_cnt: [0; 8], fn_req_st: [0; 8], fn_req_cnt: [0; 8], fn_s_st: [0; 8], fn_s_cnt: [0; 8], fn_count: 0, req_cond: [0; 16], req_else: [0; 16], req_has_else: [false; 16], req_count: 0, p_name_st: [0; 16], p_name_ln: [0; 16], p_name_h: [0; 16], p_ty_st: [0; 16], p_ty_ln: [0; 16], p_ty_h: [0; 16], p_ref_kind: [0; 16], p_wrap: [0; 16], p_arr_len: [0; 16], p_count: 0, st_kind: [0; 48], st_name_st: [0; 48], st_name_ln: [0; 48], st_name_h: [0; 48], st_ty_st: [0; 48], st_ty_ln: [0; 48], st_ty_h: [0; 48], st_wrap: [0; 48], st_arr_len: [0; 48], st_expr: [0; 48], st_expr2: [0; 48], st_count: 0, ex_kind: [0; 96], ex_op: [0; 96], ex_lhs: [0; 96], ex_rhs: [0; 96], ex_name_st: [0; 96], ex_name_ln: [0; 96], ex_name_h: [0; 96], ex_val: [0; 96], ex_argc: [0; 96], ex_count: 0, ca_expr: [0; 64], ca_count: 0, uses_result: false, uses_option: false, pos: 0 }
 }
 
 fn peek(t: &TokBuf, a: &AstBuf) -> U32 {
@@ -571,10 +579,9 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let vsp: U32 = 0
     let op_stk: [U32; 32] = [0; 32]
     let osp: U32 = 0
-    let call_node: [U32; 8] = [0; 8]
-    let call_argc: [U32; 8] = [0; 8]
-    let call_arg0: [U32; 8] = [0; 8]
-    let call_arg1: [U32; 8] = [0; 8]
+    let call_node: [U32; 4] = [0; 4]
+    let call_argc: [U32; 4] = [0; 4]
+    let call_args: [U32; 32] = [0; 32]
     let csp: U32 = 0
     let slsp: U32 = 0
     let sl_node: U32 = 0
@@ -583,7 +590,9 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let sl_cur_st: U32 = 0
     let sl_cur_ln: U32 = 0
     let sl_cur_h: U64 = 0
-    let arr_rep_depth: U32 = 0
+    let asp: U32 = 0
+    let arr_cnt: [U32; 4] = [0; 4]
+    let arr_elems: [U32; 64] = [0; 64]
     let idx_depth: U32 = 0
     let msp: U32 = 0
     let m_in_scrut = false
@@ -690,13 +699,14 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 continue
             }
             if k == TK_LBRACKET {
-                if osp >= 32 {
+                if asp >= 4 || osp >= 32 {
                     return Err(ERR_PARSE_CAP)
                 }
                 a.pos += 1
+                arr_cnt[asp] = 0
+                asp += 1
                 op_stk[osp] = OP_ARR_REP
                 osp += 1
-                arr_rep_depth += 1
                 expect_primary = true
                 continue
             }
@@ -762,13 +772,11 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                         expect_primary = false
                         continue
                     }
-                    if csp >= 8 || osp >= 32 {
+                    if csp >= 4 || osp >= 32 {
                         return Err(ERR_PARSE_CAP)
                     }
                     call_node[csp] = cid
                     call_argc[csp] = 0
-                    call_arg0[csp] = 0
-                    call_arg1[csp] = 0
                     csp += 1
                     op_stk[osp] = OP_CALL
                     osp += 1
@@ -885,7 +893,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             expect_primary = true
             continue
         }
-        if k == TK_SEMI && arr_rep_depth > 0 {
+        if k == TK_SEMI && asp > 0 {
             while osp > 0 && op_stk[osp - 1] < OP_LPAREN {
                 let top = op_stk[osp - 1]
                 osp -= 1
@@ -895,11 +903,11 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 }
                 vsp = unwrap_u32(rr)
             }
-            if osp == 0 || op_stk[osp - 1] != OP_ARR_REP || vsp == 0 {
+            if osp == 0 || op_stk[osp - 1] != OP_ARR_REP || vsp == 0 || arr_cnt[asp - 1] != 0 {
                 return Err(ERR_PARSE_SYNTAX)
             }
             osp -= 1
-            arr_rep_depth -= 1
+            asp -= 1
             a.pos += 1
             if peek(t, a) != TK_INT {
                 return Err(ERR_PARSE_SYNTAX)
@@ -922,7 +930,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             expect_primary = false
             continue
         }
-        if k == TK_RBRACKET && idx_depth > 0 {
+        if k == TK_RBRACKET && (idx_depth > 0 || asp > 0) {
             while osp > 0 && op_stk[osp - 1] < OP_LPAREN {
                 let top = op_stk[osp - 1]
                 osp -= 1
@@ -932,23 +940,63 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 }
                 vsp = unwrap_u32(rr)
             }
-            if osp == 0 || op_stk[osp - 1] != OP_INDEX || vsp < 2 {
+            if osp == 0 {
                 return Err(ERR_PARSE_SYNTAX)
             }
-            osp -= 1
-            idx_depth -= 1
-            a.pos += 1
-            let idx_ex = val_stk[vsp - 1]
-            let base_ex = val_stk[vsp - 2]
-            vsp -= 2
-            let ir = push_expr(a, EX_INDEX, 0, base_ex, idx_ex, 0, 0, 0, 0, 0)
-            if is_err_u32(ir) {
-                return ir
+            if op_stk[osp - 1] == OP_INDEX {
+                if vsp < 2 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                osp -= 1
+                idx_depth -= 1
+                a.pos += 1
+                let idx_ex = val_stk[vsp - 1]
+                let base_ex = val_stk[vsp - 2]
+                vsp -= 2
+                let ir = push_expr(a, EX_INDEX, 0, base_ex, idx_ex, 0, 0, 0, 0, 0)
+                if is_err_u32(ir) {
+                    return ir
+                }
+                val_stk[vsp] = unwrap_u32(ir)
+                vsp += 1
+                expect_primary = false
+                continue
             }
-            val_stk[vsp] = unwrap_u32(ir)
-            vsp += 1
-            expect_primary = false
-            continue
+            if op_stk[osp - 1] == OP_ARR_REP {
+                if asp == 0 || vsp == 0 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                osp -= 1
+                asp -= 1
+                a.pos += 1
+                let ec = arr_cnt[asp]
+                if ec >= 16 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                arr_elems[asp * 16 + ec] = val_stk[vsp - 1]
+                vsp -= 1
+                ec += 1
+                if a.ca_count + ec > CALL_ARG_CAP {
+                    return Err(ERR_PARSE_CAP)
+                }
+                let ca_st = a.ca_count
+                let ei: U32 = 0
+                while ei < ec {
+                    a.ca_expr[ca_st + ei] = arr_elems[asp * 16 + ei]
+                    ei += 1
+                }
+                a.ca_count = ca_st + ec
+                let ecv: U64 = ec
+                let alr = push_expr(a, EX_ARR_LIT, 0, ca_st, 0, 0, 0, 0, ecv, ec)
+                if is_err_u32(alr) {
+                    return alr
+                }
+                val_stk[vsp] = unwrap_u32(alr)
+                vsp += 1
+                expect_primary = false
+                continue
+            }
+            return Err(ERR_PARSE_SYNTAX)
         }
         if k == TK_LBRACE && m_in_scrut {
             while osp > 0 && op_stk[osp - 1] < OP_LPAREN {
@@ -1096,7 +1144,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             expect_primary = true
             continue
         }
-        if k == TK_COMMA && (csp > 0 || slsp > 0 || msp > 0 && !m_in_scrut) {
+        if k == TK_COMMA && (csp > 0 || slsp > 0 || asp > 0 || msp > 0 && !m_in_scrut) {
             while osp > 0 && op_stk[osp - 1] < OP_LPAREN {
                 let top = op_stk[osp - 1]
                 osp -= 1
@@ -1283,18 +1331,65 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 expect_primary = true
                 continue
             }
+            if op_stk[osp - 1] == OP_ARR_REP {
+                if asp == 0 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                let aidx = asp - 1
+                let acnt = arr_cnt[aidx]
+                if acnt >= 16 {
+                    return Err(ERR_PARSE_CAP)
+                }
+                arr_elems[aidx * 16 + acnt] = val_stk[vsp - 1]
+                vsp -= 1
+                acnt += 1
+                arr_cnt[aidx] = acnt
+                a.pos += 1
+                if peek(t, a) == TK_RBRACKET {
+                    a.pos += 1
+                    osp -= 1
+                    asp -= 1
+                    if a.ca_count + acnt > CALL_ARG_CAP {
+                        return Err(ERR_PARSE_CAP)
+                    }
+                    let ca_st = a.ca_count
+                    let ei: U32 = 0
+                    while ei < acnt {
+                        a.ca_expr[ca_st + ei] = arr_elems[aidx * 16 + ei]
+                        ei += 1
+                    }
+                    a.ca_count = ca_st + acnt
+                    let ecv: U64 = acnt
+                    let alr = push_expr(a, EX_ARR_LIT, 0, ca_st, 0, 0, 0, 0, ecv, acnt)
+                    if is_err_u32(alr) {
+                        return alr
+                    }
+                    if vsp >= 32 {
+                        return Err(ERR_PARSE_CAP)
+                    }
+                    val_stk[vsp] = unwrap_u32(alr)
+                    vsp += 1
+                    expect_primary = false
+                    continue
+                }
+                expect_primary = true
+                continue
+            }
+            if op_stk[osp - 1] != OP_CALL {
+                return Err(ERR_PARSE_SYNTAX)
+            }
             if csp == 0 {
                 return Err(ERR_PARSE_SYNTAX)
             }
             let cidx = csp - 1
             let av = val_stk[vsp - 1]
             vsp -= 1
-            if call_argc[cidx] == 0 {
-                call_arg0[cidx] = av
-                call_argc[cidx] = 1
-            } else {
+            let cslot = call_argc[cidx]
+            if cslot >= 8 {
                 return Err(ERR_PARSE_CAP)
             }
+            call_args[cidx * 8 + cslot] = av
+            call_argc[cidx] = cslot + 1
             a.pos += 1
             expect_primary = true
             continue
@@ -1399,16 +1494,30 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 let av = val_stk[vsp - 1]
                 vsp -= 1
                 let ac = call_argc[csp]
-                if ac == 0 {
-                    call_arg0[csp] = av
-                    ac = 1
-                } else {
-                    call_arg1[csp] = av
-                    ac = 2
+                if ac >= 8 {
+                    return Err(ERR_PARSE_CAP)
                 }
-                a.ex_lhs[cid] = call_arg0[csp]
-                a.ex_rhs[cid] = call_arg1[csp]
-                a.ex_argc[cid] = ac
+                call_args[csp * 8 + ac] = av
+                ac += 1
+                if a.ex_kind[cid] == EX_WRAP {
+                    a.ex_lhs[cid] = call_args[csp * 8]
+                    a.ex_rhs[cid] = 0
+                    a.ex_argc[cid] = ac
+                } else {
+                    if a.ca_count + ac > CALL_ARG_CAP {
+                        return Err(ERR_PARSE_CAP)
+                    }
+                    let ca_st = a.ca_count
+                    let ci: U32 = 0
+                    while ci < ac {
+                        a.ca_expr[ca_st + ci] = call_args[csp * 8 + ci]
+                        ci += 1
+                    }
+                    a.ca_count = ca_st + ac
+                    a.ex_lhs[cid] = ca_st
+                    a.ex_rhs[cid] = 0
+                    a.ex_argc[cid] = ac
+                }
                 val_stk[vsp] = cid
                 vsp += 1
             }
@@ -1461,6 +1570,32 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf) -> U32 {
             }
             if top == BK_IF_THEN && peek(t, a) == TK_KW_ELSE {
                 a.pos += 1
+                if peek(t, a) == TK_KW_IF {
+                    a.pos += 1
+                    let cr = parse_expr_iter(t, a)
+                    if is_err_u32(cr) {
+                        return err_of(cr)
+                    }
+                    let ee = push_stmt(a, ST_ELSE, 0, 0, 0, 0)
+                    if ee != 0 {
+                        return ee
+                    }
+                    let ie = push_stmt(a, ST_IF_START, 0, 0, 0, unwrap_u32(cr))
+                    if ie != 0 {
+                        return ie
+                    }
+                    if peek(t, a) != TK_LBRACE {
+                        return ERR_PARSE_SYNTAX
+                    }
+                    a.pos += 1
+                    if bsp + 2 > 16 {
+                        return ERR_PARSE_CAP
+                    }
+                    bstk[bsp] = BK_ELSE_WRAP
+                    bstk[bsp + 1] = BK_IF_THEN
+                    bsp += 2
+                    continue
+                }
                 if peek(t, a) != TK_LBRACE {
                     return ERR_PARSE_SYNTAX
                 }
@@ -1479,6 +1614,13 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf) -> U32 {
             let end_e = push_stmt(a, ST_BLOCK_END, 0, 0, 0, 0)
             if end_e != 0 {
                 return end_e
+            }
+            while bsp > 0 && bstk[bsp - 1] == BK_ELSE_WRAP {
+                bsp -= 1
+                let we = push_stmt(a, ST_BLOCK_END, 0, 0, 0, 0)
+                if we != 0 {
+                    return we
+                }
             }
             continue
         }
@@ -1855,6 +1997,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
     a.p_count = 0
     a.st_count = 0
     a.ex_count = 0
+    a.ca_count = 0
     a.uses_result = false
     a.uses_option = false
     a.pos = 0

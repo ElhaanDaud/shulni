@@ -3,7 +3,7 @@
 //! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
 //! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
-//! across all 30 samples (11 valid programs + 19 static errors), and compiles & executes the
+//! across all 35 samples (14 valid programs + 21 static errors), and compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`.
 
 use std::fs;
@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 12) {
+    if (argc == 15) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -222,8 +222,11 @@ int main(int argc, char **argv) {
         if (dump_sample(22u, argv[9]) != 0) return 19;
         if (dump_sample(26u, argv[10]) != 0) return 20;
         if (dump_sample(27u, argv[11]) != 0) return 21;
+        if (dump_sample(31u, argv[12]) != 0) return 22;
+        if (dump_sample(32u, argv[13]) != 0) return 23;
+        if (dump_sample(33u, argv[14]) != 0) return 24;
     }
-    for (uint32_t id = 1u; id <= 30u; id += 1u) {
+    for (uint32_t id = 1u; id <= 35u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -255,6 +258,9 @@ int main(int argc, char **argv) {
         let s22 = out_dir.join("emitted_eval_wrap.c");
         let s26 = out_dir.join("emitted_ring_total.c");
         let s27 = out_dir.join("emitted_mod_eval.c");
+        let s31 = out_dir.join("emitted_multi_arr_eval.c");
+        let s32 = out_dir.join("emitted_grade_opt.c");
+        let s33 = out_dir.join("emitted_reexport_eval.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -267,6 +273,9 @@ int main(int argc, char **argv) {
             .arg(&s22)
             .arg(&s26)
             .arg(&s27)
+            .arg(&s31)
+            .arg(&s32)
+            .arg(&s33)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -295,7 +304,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 30);
+        assert_eq!(c11_digests.len(), 35);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -312,6 +321,9 @@ int main(int argc, char **argv) {
         let emitted_s22 = fs::read_to_string(&s22).map_err(|e| e.to_string())?;
         let emitted_s26 = fs::read_to_string(&s26).map_err(|e| e.to_string())?;
         let emitted_s27 = fs::read_to_string(&s27).map_err(|e| e.to_string())?;
+        let emitted_s31 = fs::read_to_string(&s31).map_err(|e| e.to_string())?;
+        let emitted_s32 = fs::read_to_string(&s32).map_err(|e| e.to_string())?;
+        let emitted_s33 = fs::read_to_string(&s33).map_err(|e| e.to_string())?;
         assert!(
             emitted_s1.contains("sn_add2")
                 && emitted_s2.contains("sn_sum_to")
@@ -347,8 +359,18 @@ int main(int argc, char **argv) {
                 && emitted_s26.contains("sn_ring_total")
                 && emitted_s27.contains("#define SRX_math__K 3ULL")
                 && emitted_s27.contains("sn_math__scale")
-                && emitted_s27.contains("sn_mod_eval"),
-            "missing expected emitted C11 functions; s26:\n{emitted_s26}\ns27:\n{emitted_s27}"
+                && emitted_s27.contains("sn_mod_eval")
+                && emitted_s31.contains("uint64_t tbl[4] = { 16ULL, 10ULL, 100ULL, x };")
+                && emitted_s31.contains("void sn_patch_arr")
+                && emitted_s31.contains("sn_mix4")
+                && emitted_s31.contains("sn_multi_arr_eval")
+                && emitted_s32.contains("sn_pick")
+                && emitted_s32.contains("1000ULL")
+                && emitted_s32.contains("sn_grade_opt")
+                && emitted_s33.contains("#define SRX_inner__STEP 5ULL")
+                && emitted_s33.contains("sn_inner__bump")
+                && emitted_s33.contains("sn_reexport_eval"),
+            "missing expected emitted C11 functions; s31:\n{emitted_s31}\ns32:\n{emitted_s32}\ns33:\n{emitted_s33}"
         );
         fs::write(check_dir.join("s1.c"), &emitted_s1).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s2.c"), &emitted_s2).map_err(|e| e.to_string())?;
@@ -361,6 +383,9 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s22.c"), &emitted_s22).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s26.c"), &emitted_s26).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s27.c"), &emitted_s27).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s31.c"), &emitted_s31).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s32.c"), &emitted_s32).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s33.c"), &emitted_s33).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -376,6 +401,9 @@ uint64_t sn_bit_mix(uint64_t n);
 uint64_t sn_eval_wrap(uint64_t a, uint64_t b);
 uint64_t sn_ring_total(uint64_t x);
 uint64_t sn_mod_eval(uint64_t x);
+uint64_t sn_multi_arr_eval(uint64_t x);
+uint64_t sn_grade_opt(uint64_t x);
+uint64_t sn_reexport_eval(uint64_t x);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -398,6 +426,14 @@ int main(void) {
     if (sn_ring_total(7ULL) != 19ULL) return 19;
     if (sn_mod_eval(4ULL) != 18ULL) return 20;
     if (sn_mod_eval(9ULL) != 33ULL) return 21;
+    if (sn_multi_arr_eval(5ULL) != 125ULL) return 22;
+    if (sn_multi_arr_eval(30ULL) != 150ULL) return 23;
+    if (sn_grade_opt(0ULL) != 7ULL) return 24;
+    if (sn_grade_opt(3ULL) != 31ULL) return 25;
+    if (sn_grade_opt(7ULL) != 108ULL) return 26;
+    if (sn_grade_opt(12ULL) != 1001ULL) return 27;
+    if (sn_reexport_eval(10ULL) != 22ULL) return 28;
+    if (sn_reexport_eval(1ULL) != 13ULL) return 29;
     return 0;
 }
 "#,
@@ -421,6 +457,9 @@ int main(void) {
                 "s22.c",
                 "s26.c",
                 "s27.c",
+                "s31.c",
+                "s32.c",
+                "s33.c",
                 "harness.c",
             ],
             &check_bin,
@@ -456,7 +495,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=30;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=35;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])

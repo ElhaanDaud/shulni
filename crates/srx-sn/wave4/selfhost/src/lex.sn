@@ -191,6 +191,20 @@ fn is_digit(b: U8) -> Bool {
 }
 
 @no_trap
+fn hex_digit_val(b: U8) -> U32 {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 65 && b <= 70 {
+        return b - 55
+    }
+    if b >= 97 && b <= 102 {
+        return b - 87
+    }
+    255
+}
+
+@no_trap
 fn is_alpha(b: U8) -> Bool {
     b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95
 }
@@ -452,10 +466,57 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         if is_digit(b0) {
             let st = i
             let v: U64 = 0
-            while i < s.len && is_digit(s.bytes[i]) {
-                let d: U64 = s.bytes[i] - 48
-                v = v * 10 + d
-                i += 1
+            if b0 == 48 && i + 1 < s.len && (s.bytes[i + 1] == 120 || s.bytes[i + 1] == 88) {
+                i += 2
+                let ndig: U32 = 0
+                while i < s.len {
+                    if s.bytes[i] == 95 {
+                        i += 1
+                        continue
+                    }
+                    let hd = hex_digit_val(s.bytes[i])
+                    if hd == 255 {
+                        break
+                    }
+                    let hdv: U64 = hd
+                    v = v * 16 + hdv
+                    ndig += 1
+                    i += 1
+                }
+                if ndig == 0 {
+                    return ERR_LEX_CHAR
+                }
+            } else {
+                if b0 == 48 && i + 1 < s.len && (s.bytes[i + 1] == 98 || s.bytes[i + 1] == 66) {
+                    i += 2
+                    let ndig: U32 = 0
+                    while i < s.len {
+                        if s.bytes[i] == 95 {
+                            i += 1
+                            continue
+                        }
+                        if s.bytes[i] != 48 && s.bytes[i] != 49 {
+                            break
+                        }
+                        let bd: U64 = s.bytes[i] - 48
+                        v = v * 2 + bd
+                        ndig += 1
+                        i += 1
+                    }
+                    if ndig == 0 {
+                        return ERR_LEX_CHAR
+                    }
+                } else {
+                    while i < s.len && (is_digit(s.bytes[i]) || s.bytes[i] == 95) {
+                        if s.bytes[i] == 95 {
+                            i += 1
+                            continue
+                        }
+                        let d: U64 = s.bytes[i] - 48
+                        v = v * 10 + d
+                        i += 1
+                    }
+                }
             }
             let err = push_tok(t, TK_INT, st, i - st, v, v)
             if err != ERR_OK {
