@@ -158,6 +158,22 @@ pub const TK_KW_AS: U32 = 65
 
 pub const TK_KW_EXTERN: U32 = 66
 
+pub const TK_STAREQ: U32 = 67
+
+pub const TK_SLASHEQ: U32 = 68
+
+pub const TK_PERCENTEQ: U32 = 69
+
+pub const TK_AMPEQ: U32 = 70
+
+pub const TK_PIPEEQ: U32 = 71
+
+pub const TK_CARETEQ: U32 = 72
+
+pub const TK_SHLEQ: U32 = 73
+
+pub const TK_SHREQ: U32 = 74
+
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
@@ -404,6 +420,20 @@ pub fn is_unit_ident(len: U32, h: U64) -> Bool ! {} {
 }
 
 @no_trap
+pub fn scalar_ty_code(len: U32, h: U64) -> U32 ! {} {
+    if len == 2 && h == 11191 || len == 4 && h == 150293526 {
+        return 1
+    }
+    if len == 3 && h == 1465158 {
+        return 2
+    }
+    if len == 3 && h == 1465416 {
+        return 3
+    }
+    0
+}
+
+@no_trap
 pub fn effect_bit_for_ident(len: U32, h: U64) -> U32 ! {} {
     if len == 5 && h == 19387156721 {
         return 1
@@ -454,6 +484,10 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         let b1: U8 = 0
         if i + 1 < s.len {
             b1 = s.bytes[i + 1]
+        }
+        let b2: U8 = 0
+        if i + 2 < s.len {
+            b2 = s.bytes[i + 2]
         }
         if is_ws(b0) {
             i += 1
@@ -546,89 +580,129 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
         }
         let kind: U32 = 0
         let adv: U32 = 1
-        if b0 == 60 && b1 == 60 {
-            kind = TK_SHL
-            adv = 2
+        if b0 == 60 && b1 == 60 && b2 == 61 {
+            kind = TK_SHLEQ
+            adv = 3
         } else {
-            if b0 == 62 && b1 == 62 {
-                kind = TK_SHR
-                adv = 2
+            if b0 == 62 && b1 == 62 && b2 == 61 {
+                kind = TK_SHREQ
+                adv = 3
             } else {
-                if b0 == 45 && b1 == 62 {
-                    kind = TK_ARROW
+                if b0 == 60 && b1 == 60 {
+                    kind = TK_SHL
                     adv = 2
                 } else {
-                    if b0 == 61 && b1 == 61 {
-                        kind = TK_EQEQ
+                    if b0 == 62 && b1 == 62 {
+                        kind = TK_SHR
                         adv = 2
                     } else {
-                        if b0 == 33 && b1 == 61 {
-                            kind = TK_NE
+                        if b0 == 45 && b1 == 62 {
+                            kind = TK_ARROW
                             adv = 2
                         } else {
-                            if b0 == 60 && b1 == 61 {
-                                kind = TK_LE
+                            if b0 == 61 && b1 == 61 {
+                                kind = TK_EQEQ
                                 adv = 2
                             } else {
-                                if b0 == 62 && b1 == 61 {
-                                    kind = TK_GE
+                                if b0 == 33 && b1 == 61 {
+                                    kind = TK_NE
                                     adv = 2
                                 } else {
-                                    if b0 == 38 && b1 == 38 {
-                                        kind = TK_ANDAND
+                                    if b0 == 60 && b1 == 61 {
+                                        kind = TK_LE
                                         adv = 2
                                     } else {
-                                        if b0 == 124 && b1 == 124 {
-                                            kind = TK_OROR
+                                        if b0 == 62 && b1 == 61 {
+                                            kind = TK_GE
                                             adv = 2
                                         } else {
-                                            if b0 == 46 && b1 == 46 {
-                                                kind = TK_DOTDOT
+                                            if b0 == 38 && b1 == 38 {
+                                                kind = TK_ANDAND
                                                 adv = 2
                                             } else {
-                                                if b0 == 61 && b1 == 62 {
-                                                    kind = TK_FAT_ARROW
+                                                if b0 == 124 && b1 == 124 {
+                                                    kind = TK_OROR
                                                     adv = 2
                                                 } else {
-                                                    if b0 == 58 && b1 == 58 {
-                                                        kind = TK_COLONCOLON
+                                                    if b0 == 46 && b1 == 46 {
+                                                        kind = TK_DOTDOT
                                                         adv = 2
                                                     } else {
-                                                        if b0 == 43 && b1 == 61 {
-                                                            kind = TK_PLUSEQ
+                                                        if b0 == 61 && b1 == 62 {
+                                                            kind = TK_FAT_ARROW
                                                             adv = 2
                                                         } else {
-                                                            if b0 == 45 && b1 == 61 {
-                                                                kind = TK_MINUSEQ
+                                                            if b0 == 58 && b1 == 58 {
+                                                                kind = TK_COLONCOLON
                                                                 adv = 2
                                                             } else {
-                                                                kind = match b0 {
-                                                                    40 => TK_LPAREN,
-                                                                    41 => TK_RPAREN,
-                                                                    91 => TK_LBRACKET,
-                                                                    93 => TK_RBRACKET,
-                                                                    123 => TK_LBRACE,
-                                                                    125 => TK_RBRACE,
-                                                                    44 => TK_COMMA,
-                                                                    46 => TK_DOT,
-                                                                    58 => TK_COLON,
-                                                                    59 => TK_SEMI,
-                                                                    33 => TK_BANG,
-                                                                    38 => TK_AMP,
-                                                                    124 => TK_PIPE,
-                                                                    94 => TK_CARET,
-                                                                    63 => TK_QUESTION,
-                                                                    126 => TK_TILDE,
-                                                                    61 => TK_EQ,
-                                                                    60 => TK_LT,
-                                                                    62 => TK_GT,
-                                                                    43 => TK_PLUS,
-                                                                    45 => TK_MINUS,
-                                                                    42 => TK_STAR,
-                                                                    47 => TK_SLASH,
-                                                                    37 => TK_PERCENT,
-                                                                    64 => TK_AT,
-                                                                    _ => 0,
+                                                                if b0 == 43 && b1 == 61 {
+                                                                    kind = TK_PLUSEQ
+                                                                    adv = 2
+                                                                } else {
+                                                                    if b0 == 45 && b1 == 61 {
+                                                                        kind = TK_MINUSEQ
+                                                                        adv = 2
+                                                                    } else {
+                                                                        if b0 == 42 && b1 == 61 {
+                                                                            kind = TK_STAREQ
+                                                                            adv = 2
+                                                                        } else {
+                                                                            if b0 == 47 && b1 == 61 {
+                                                                                kind = TK_SLASHEQ
+                                                                                adv = 2
+                                                                            } else {
+                                                                                if b0 == 37 && b1 == 61 {
+                                                                                    kind = TK_PERCENTEQ
+                                                                                    adv = 2
+                                                                                } else {
+                                                                                    if b0 == 38 && b1 == 61 {
+                                                                                        kind = TK_AMPEQ
+                                                                                        adv = 2
+                                                                                    } else {
+                                                                                        if b0 == 124 && b1 == 61 {
+                                                                                            kind = TK_PIPEEQ
+                                                                                            adv = 2
+                                                                                        } else {
+                                                                                            if b0 == 94 && b1 == 61 {
+                                                                                                kind = TK_CARETEQ
+                                                                                                adv = 2
+                                                                                            } else {
+                                                                                                kind = match b0 {
+                                                                                                    40 => TK_LPAREN,
+                                                                                                    41 => TK_RPAREN,
+                                                                                                    91 => TK_LBRACKET,
+                                                                                                    93 => TK_RBRACKET,
+                                                                                                    123 => TK_LBRACE,
+                                                                                                    125 => TK_RBRACE,
+                                                                                                    44 => TK_COMMA,
+                                                                                                    46 => TK_DOT,
+                                                                                                    58 => TK_COLON,
+                                                                                                    59 => TK_SEMI,
+                                                                                                    33 => TK_BANG,
+                                                                                                    38 => TK_AMP,
+                                                                                                    124 => TK_PIPE,
+                                                                                                    94 => TK_CARET,
+                                                                                                    63 => TK_QUESTION,
+                                                                                                    126 => TK_TILDE,
+                                                                                                    61 => TK_EQ,
+                                                                                                    60 => TK_LT,
+                                                                                                    62 => TK_GT,
+                                                                                                    43 => TK_PLUS,
+                                                                                                    45 => TK_MINUS,
+                                                                                                    42 => TK_STAR,
+                                                                                                    47 => TK_SLASH,
+                                                                                                    37 => TK_PERCENT,
+                                                                                                    64 => TK_AT,
+                                                                                                    _ => 0,
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }

@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 17) {
+    if (argc == 20) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -227,8 +227,11 @@ int main(int argc, char **argv) {
         if (dump_sample(33u, argv[14]) != 0) return 24;
         if (dump_sample(36u, argv[15]) != 0) return 25;
         if (dump_sample(37u, argv[16]) != 0) return 26;
+        if (dump_sample(42u, argv[17]) != 0) return 27;
+        if (dump_sample(43u, argv[18]) != 0) return 28;
+        if (dump_sample(44u, argv[19]) != 0) return 29;
     }
-    for (uint32_t id = 1u; id <= 41u; id += 1u) {
+    for (uint32_t id = 1u; id <= 46u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -265,6 +268,9 @@ int main(int argc, char **argv) {
         let s33 = out_dir.join("emitted_reexport_eval.c");
         let s36 = out_dir.join("emitted_tail_calc.c");
         let s37 = out_dir.join("emitted_ext_step.c");
+        let s42 = out_dir.join("emitted_frame_score.c");
+        let s43 = out_dir.join("emitted_pkt_eval.c");
+        let s44 = out_dir.join("emitted_compound_eval.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -282,6 +288,9 @@ int main(int argc, char **argv) {
             .arg(&s33)
             .arg(&s36)
             .arg(&s37)
+            .arg(&s42)
+            .arg(&s43)
+            .arg(&s44)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -310,7 +319,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 41);
+        assert_eq!(c11_digests.len(), 46);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -332,6 +341,9 @@ int main(int argc, char **argv) {
         let emitted_s33 = fs::read_to_string(&s33).map_err(|e| e.to_string())?;
         let emitted_s36 = fs::read_to_string(&s36).map_err(|e| e.to_string())?;
         let emitted_s37 = fs::read_to_string(&s37).map_err(|e| e.to_string())?;
+        let emitted_s42 = fs::read_to_string(&s42).map_err(|e| e.to_string())?;
+        let emitted_s43 = fs::read_to_string(&s43).map_err(|e| e.to_string())?;
+        let emitted_s44 = fs::read_to_string(&s44).map_err(|e| e.to_string())?;
         assert!(
             emitted_s1.contains("sn_add2")
                 && emitted_s2.contains("sn_sum_to")
@@ -380,8 +392,20 @@ int main(int argc, char **argv) {
                 && emitted_s33.contains("sn_reexport_eval")
                 && emitted_s36.contains("sn_tail_calc")
                 && emitted_s37.contains("extern uint64_t host_bump(")
-                && emitted_s37.contains("sn_ext_step"),
-            "missing expected emitted C11 functions; s31:\n{emitted_s31}\ns32:\n{emitted_s32}\ns33:\n{emitted_s33}\ns36:\n{emitted_s36}\ns37:\n{emitted_s37}"
+                && emitted_s37.contains("sn_ext_step")
+                && emitted_s42.contains("uint8_t tag;")
+                && emitted_s42.contains("uint32_t len;")
+                && emitted_s42.contains("uint8_t buf[4];")
+                && emitted_s42.contains("uint8_t sn_is_dig(uint8_t b)")
+                && emitted_s42.contains("uint32_t sn_sum_u8(const uint8_t *a, uint32_t n)")
+                && emitted_s42.contains("uint32_t sn_frame_score(uint8_t b)")
+                && emitted_s43.contains("uint16_t ver;")
+                && emitted_s43.contains("srx_Hdr_t hdr;")
+                && emitted_s43.contains("srx_Op_t op;")
+                && emitted_s43.contains("sn_pkt_eval")
+                && emitted_s44.contains("sn_step_acc")
+                && emitted_s44.contains("sn_compound_eval"),
+            "missing expected emitted C11 functions; s42:\n{emitted_s42}\ns43:\n{emitted_s43}\ns44:\n{emitted_s44}"
         );
         fs::write(check_dir.join("s1.c"), &emitted_s1).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s2.c"), &emitted_s2).map_err(|e| e.to_string())?;
@@ -399,6 +423,9 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s33.c"), &emitted_s33).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s36.c"), &emitted_s36).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s37.c"), &emitted_s37).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s42.c"), &emitted_s42).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s43.c"), &emitted_s43).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s44.c"), &emitted_s44).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -420,6 +447,9 @@ uint64_t sn_grade_opt(uint64_t x);
 uint64_t sn_reexport_eval(uint64_t x);
 uint64_t sn_tail_calc(uint64_t a);
 uint64_t sn_ext_step(uint64_t x);
+uint32_t sn_frame_score(uint8_t b);
+uint64_t sn_pkt_eval(uint32_t op, uint64_t v);
+uint64_t sn_compound_eval(uint64_t x);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -453,6 +483,13 @@ int main(void) {
     if (sn_tail_calc(5ULL) != 30ULL) return 30;
     if (sn_tail_calc(15ULL) != 26ULL) return 31;
     if (sn_ext_step(31ULL) != 42ULL) return 32;
+    if (sn_frame_score(50u) != 156u) return 33;
+    if (sn_frame_score(0u) != 0u) return 34;
+    if (sn_frame_score(97u) != 6u) return 35;
+    if (sn_pkt_eval(0u, 10ULL) != 12ULL) return 36;
+    if (sn_pkt_eval(1u, 10ULL) != 22ULL) return 37;
+    if (sn_compound_eval(4ULL) != 1ULL) return 38;
+    if (sn_compound_eval(7ULL) != 6ULL) return 39;
     return 0;
 }
 "#,
@@ -481,6 +518,9 @@ int main(void) {
                 "s33.c",
                 "s36.c",
                 "s37.c",
+                "s42.c",
+                "s43.c",
+                "s44.c",
                 "harness.c",
             ],
             &check_bin,
@@ -516,7 +556,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=41;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=46;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])

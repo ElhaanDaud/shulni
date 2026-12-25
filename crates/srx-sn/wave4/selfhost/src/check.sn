@@ -356,20 +356,47 @@ fn var_struct_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], sty_arr: &[U32; 32], cnt
 }
 
 fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vcnt: U32) -> U32 {
-    let k = a.ex_kind[ex]
+    let fchain: [U32; 4] = [0; 4]
+    let fsp: U32 = 0
+    let cur = ex
+    while a.ex_kind[cur] == EX_FIELD && fsp < 4 {
+        fchain[fsp] = cur
+        fsp += 1
+        cur = a.ex_lhs[cur]
+    }
+    if a.ex_kind[cur] == EX_FIELD {
+        return 255
+    }
+    let k = a.ex_kind[cur]
+    let bsi: U32 = 255
     if k == EX_STRUCT_LIT {
-        return resolve_struct(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
-    }
-    if k == EX_VAR {
-        return var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
-    }
-    if k == EX_CALL {
-        let callee = resolve_fn(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
-        if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
-            return resolve_struct(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+        bsi = resolve_struct(a, m, a.ex_name_ln[cur], a.ex_name_h[cur])
+    } else {
+        if k == EX_VAR {
+            bsi = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[cur], a.ex_name_h[cur])
+        } else {
+            if k == EX_CALL {
+                let callee = resolve_fn(a, m, a.ex_name_ln[cur], a.ex_name_h[cur])
+                if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
+                    bsi = resolve_struct(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+                }
+            }
         }
     }
-    255
+    while fsp > 0 && bsi != 255 {
+        fsp -= 1
+        let fnid = fchain[fsp]
+        let sfi = find_struct_field(a, bsi, a.ex_name_ln[fnid], a.ex_name_h[fnid])
+        if sfi == 255 {
+            return 255
+        }
+        let gfi = a.sd_f_st[bsi] + sfi
+        if a.sf_arr_len[gfi] > 0 {
+            return 255
+        }
+        bsi = resolve_struct(a, a.sd_mod[bsi], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+    }
+    bsi
 }
 
 fn var_enum_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], ety_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
@@ -404,7 +431,7 @@ fn var_arr_len(ln_arr: &[U32; 32], h_arr: &[U64; 32], arr_arr: &[U32; 32], cnt: 
     0
 }
 
-fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
+fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
     let k = a.ex_kind[ex]
     if k == EX_ENUM_VAL {
         return resolve_enum(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
@@ -416,6 +443,18 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], ve
         let callee = resolve_fn(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
         if callee != 255 && a.fn_ret_ty_ln[callee] > 0 {
             return resolve_enum(a, a.fn_mod[callee], a.fn_ret_ty_ln[callee], a.fn_ret_ty_h[callee])
+        }
+    }
+    if k == EX_FIELD {
+        let bsi = expr_struct_ty(a, m, a.ex_lhs[ex], vln, vh, vsty, vcnt)
+        if bsi != 255 {
+            let sfi = find_struct_field(a, bsi, a.ex_name_ln[ex], a.ex_name_h[ex])
+            if sfi != 255 {
+                let gfi = a.sd_f_st[bsi] + sfi
+                if a.sf_arr_len[gfi] == 0 {
+                    return resolve_enum(a, a.sd_mod[bsi], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                }
+            }
         }
     }
     255
@@ -620,7 +659,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 sp += 1
             }
             let sw = expr_wrap_ty(a, cur_mod, scrut, vln, vh, vwrap, vcnt)
-            let sei = expr_enum_ty(a, cur_mod, scrut, vln, vh, vety, vcnt)
+            let sei = expr_enum_ty(a, cur_mod, scrut, vln, vh, vsty, vety, vcnt)
             let has_wild = false
             let cov_mask: U32 = 0
             let ai: U32 = 0
@@ -964,7 +1003,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
             if vcnt < 32 {
                 vln[vcnt] = a.p_name_ln[gp]
                 vh[vcnt] = a.p_name_h[gp]
-                if a.p_ty_ln[gp] > 0 && a.p_wrap[gp] == WRAP_NONE {
+                if a.p_arr_len[gp] == 0 && a.p_ty_ln[gp] > 0 && a.p_wrap[gp] == WRAP_NONE {
                     vsty[vcnt] = resolve_struct(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
                     vety[vcnt] = resolve_enum(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
                 } else {
@@ -1063,7 +1102,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                 if alen == 0 && (rhs_k == EX_ARR_REPEAT || rhs_k == EX_ARR_LIT) {
                     alen = a.ex_val[rhs_ex]
                 }
-                if a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
+                if alen == 0 && a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
                     sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
                     ety = resolve_enum(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
                 } else {
@@ -1071,7 +1110,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
                         wty = expr_wrap_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt)
                         if wty == WRAP_NONE {
                             sty = expr_struct_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vsty, vcnt)
-                            ety = expr_enum_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vety, vcnt)
+                            ety = expr_enum_ty(a, cur_mod, a.st_expr[gs], &vln, &vh, &vsty, &vety, vcnt)
                         }
                     }
                 }
