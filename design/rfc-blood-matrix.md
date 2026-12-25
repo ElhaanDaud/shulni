@@ -88,7 +88,7 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 
 * None. All Phases 0–3, pure-Rust `cargo xtask bench` and `cargo xtask g2` tools (zero `.py` scripts), and `t-v01-blood-eval` are complete.
 * **Hardware receipts ([RESULTS.md](../crates/srx-sn/bench/blood/RESULTS.md)):** `G0` ARM64 matches C11 `switch` at `189,000 ns` (`+0.00%`, `0x22940573bdb2c518`); `G1` `10k LOC` `p99 = 55.478 ms`; `RP2350` `G5` SRAM uses `36,904 / 262,144 B` with zero heap symbols; pinned Blood `-O3` runs at `152,607 ns` median (`0` allocs).
-* **Symmetric `G2` receipts ([G2_RESULTS.md](../crates/srx-sn/bench/blood/G2_RESULTS.md)):** `srx-sn check` beats pinned `blood check` on both `7B` and `14B` (`revision_trigger: null`). On `14B`, `shulni_with_guide_pull` reaches `100.00%` `pqc_opacity` `pass@repair`.
+* **Symmetric `G2` receipts ([G2_RESULTS.md](../crates/srx-sn/bench/blood/G2_RESULTS.md)):** `srx-sn check` beats pinned `blood check` on both `7B` and `14B` (`revision_trigger: null`). Under GBNF v5, `7B` Shulni leads overall at `53.33%` `pass@repair` (Run 9). On `14B`, Shulni reaches `58.89%` standalone (Run 6), `55.56%` linked with `70.51%` compiler parity (Run 8), and `52.22%` vs `51.11%` `constrained_rust` under stateful repair with `80.00%` `pqc_opacity` (Run 10).
 
 ---
 
@@ -385,7 +385,7 @@ Do not modify `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `c
   * Synchronize `sn-base` and `sn-sys` `pub use` items (`I8`, `I16`, `Str`, `Option<T>`, `Result<T, E>`, `trap_*_i64`, `SRX_ABI_VERSION`, `TrapKind`, `crypto`, `lease`, `slice`, `digest`, `sha3`, `reactor`, `entropy`).
   * Document why `Backend Tier 1` ISO C11 excludes `aead`, `vault` (`McuStaticVault`), and `x25519` (`ADR-0001`). Fix stale `"Stage 1 C11"` text at `guide.rs:24,38,55`.
   * Rename the `pure` effect group to `non_yielding`. Keep `break_stmt` and `continue_stmt` aligned with new `Stmt::Break`/`Stmt::Continue` AST nodes.
-  * Keep an over-estimating token heuristic inside pure-`std` `srx-sn` (`<= 2,000` index, `<= 260` crypto). Run exact `qwen2.5-coder` BPE counting in `crates/srx-sn/bench/blood/tokenize_bpe.py`.
+  * Keep an over-estimating token heuristic inside pure-`std` `srx-sn` (`<= 2,000` index, `<= 260` crypto). Run exact `qwen2.5-coder` BPE counting in `cargo xtask bench bpe` (`crates/sn-xtask/src/bench.rs`).
 
 #### 7. `crates/srx-sn/probes/blood/main.sn`, `baseline.c`, and `bench_driver.c` (Modify/Create — Phase 1)
 
@@ -395,23 +395,23 @@ Do not modify `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `c
   * Create `crates/srx-sn/probes/blood/bench_driver.c` implementing `io_emit`, `timer_tick`, and `timespec_get` warm timing (`>= 10,000` iterations, `p50`/`p95`/`p99`). Guard optional ARM64 cycle reads outside `-pedantic-errors`.
   * Add matching `#ifdef SRX_BLOOD_BENCH` timing to `baseline.c` without changing default checksum assertions.
 
-#### 8. `crates/srx-sn/probes/rp2350/main.sn`, `spsc_harness.c`, and `check_sram.py` (Modify/Create — Phase 1)
+#### 8. `crates/srx-sn/probes/rp2350/main.sn`, `spsc_harness.c`, and `cargo xtask bench sram` (Modify/Create — Phase 1)
 
 * **Type / Scope:** `G5` `RP2350` dual-core SRAM and `SPSC` probe.
 * **Proposed Changes:**
   * Loop `core1_drain` up to `limit` items, return drained count (`U32`), and stop early on empty pop.
-  * Create `crates/srx-sn/probes/rp2350/check_sram.py` summing `core0`, `core1`, `SpscRing`, `.data`/`.bss`, `4096 B` dual ISR reserve, and `24 KiB` `CryptoArena`. Verify `<= 256 KiB` and zero `malloc`, `free`, or `sbrk` symbols in `nm`. Exit `0` with `unmeasured` when `arm-none-eabi-gcc` is absent.
+  * Add `cargo xtask bench sram` (`crates/sn-xtask/src/bench.rs`) summing `core0`, `core1`, `SpscRing`, `.data`/`.bss`, `4096 B` dual ISR reserve, and `24 KiB` `CryptoArena`. Verify `<= 256 KiB` and zero `malloc`, `free`, or `sbrk` symbols in `nm`. Exit `0` with `unmeasured` when `arm-none-eabi-gcc` is absent.
 
-#### 9. `crates/srx-sn/bench/blood/` (`README.md`, `main.blood`, `eval.yaml`, `verify.py`, `tokenize_bpe.py`, `gen_fixtures.py`) (Create — Phase 1)
+#### 9. `crates/srx-sn/bench/blood/` (`README.md`, `main.blood`, `eval.yaml`) and `crates/sn-xtask/src/{bench.rs,g2.rs}` (Create — Phase 1)
 
 * **Type / Scope:** Supplemental `G0`/`G2` harness outside protected `tasks.yaml` and `.srx/gates.yaml` (gated on resolving Q4).
 * **Proposed Changes:**
   * `README.md`: Pin the `anomalyco/blood` commit SHA, `MIT` receipt (Q4), hardware metadata, `<= 12` GPU-hour cap per model (`24 GB` local GPU), and exit `0` (`unmeasured`) skip rule.
   * `main.blood`: Implement the `probes/blood/main.sn` workload at `-O3`. Log `--lto=thin` separately.
   * `eval.yaml`: Reference `tasks.yaml` IDs `T-01`–`T-30` read-only (keeping literal key `shulini_minimal`). Define delta tasks, novel-API recall controls, and Blood grammar bindings.
-  * `verify.py`: Implement executable verifiers for all `20` `tasks.yaml` labels (`abi_size_offset`, `unit_roundtrip`, `unit_boundary`, `unit_overflow`, `effect_row_check`, `state_transition`, `sn_ir_02_pass`, `sn_ir_03_pass`, `no_panic_check`, `contract_parse_check`, `negative_input_check`, `cas_stale_reject`, `c11_static_assert`, `abi_version_check`, `yaml_schema_check`, `sn_inv_01_reject`, `sn_inv_01_pass`, `dirty_rect_merge`, `oq2_format_select`, `spsc_lossless`).
-  * `tokenize_bpe.py`: Run `tokenizers` against cached `Qwen/Qwen2.5-Coder-7B-Instruct` tokenizer JSON and emit pass/fail budget receipts.
-  * `gen_fixtures.py`: Deterministically generate seeded `10k LOC` (`G1`) and `100k LOC` (cache cap) synthetic `.sn` corpora.
+  * `cargo xtask bench verify` (`crates/sn-xtask/src/bench.rs`) and `cargo xtask g2` (`crates/sn-xtask/src/g2.rs`): Implement pure-Rust executable verifiers for all `20` `tasks.yaml` labels (`abi_size_offset`, `unit_roundtrip`, `unit_boundary`, `unit_overflow`, `effect_row_check`, `state_transition`, `sn_ir_02_pass`, `sn_ir_03_pass`, `no_panic_check`, `contract_parse_check`, `negative_input_check`, `cas_stale_reject`, `c11_static_assert`, `abi_version_check`, `yaml_schema_check`, `sn_inv_01_reject`, `sn_inv_01_pass`, `dirty_rect_merge`, `oq2_format_select`, `spsc_lossless`).
+  * `cargo xtask bench bpe` (`crates/sn-xtask/src/bench.rs`): Count exact `qwen2.5-coder` BPE tokens via local Ollama and emit pass/fail budget receipts.
+  * `cargo xtask bench fixtures` (`crates/sn-xtask/src/bench.rs`): Deterministically generate seeded `10k LOC` (`G1`) and `100k LOC` (cache cap) synthetic `.sn` corpora.
 
 #### 10. `crates/srx-sn/tests/conformance.rs` (Modify — Phase 0)
 
@@ -447,7 +447,7 @@ Do not modify `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `c
 
 1. **Checkpoint 1 (`cas.rs` + `frontend.rs` `Span`):** `Sidecar` v2, `File::lock()`, byte-span splicing, recursive `enforce_cache_cap`, and `K-INV-12` scrub.
 2. **Checkpoint 2 (`lib.rs` + `main.rs` + `pkg.rs` + `ir.rs` + `c11.rs` + `inspect.rs`):** `CompileConfig` (rollback via `*_with_config` wrappers), Pass 3 Merkle hashes, `McuRp2350` checks, contracts, `LockGuard`, recursive `SN-INV-01`, freestanding `sn_memcpy`, and `advisory` SRAM budget.
-3. **Checkpoint 3 (`guide.rs` + `conformance.rs` + `probes/`):** Export parity, `nm` allowlist, probe loops, `bench_driver.c`, and `check_sram.py`.
+3. **Checkpoint 3 (`guide.rs` + `conformance.rs` + `probes/`):** Export parity, `nm` allowlist, probe loops, `bench_driver.c`, and `cargo xtask bench sram`.
 4. **Checkpoint 4 (`bench/blood/` + Phase 2/3 specs):** Q4-pinned `G0`/`G2` harness, Phase 2 const generics + `InlineStr`/`InlineBuf`, and Phase 3 `wasm32`/`TrapKind` (rollback `specs/wasm.md` preset flags independently).
 
 ### Verification Plan
@@ -456,10 +456,10 @@ Do not modify `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `c
 * **Unit & Conformance (Phase 0):** `cargo test --workspace` and `cargo test -p srx-sn --test conformance` under strict ISO C11 (`-std=c11 -pedantic-errors -Werror`, skipping MSan outside Linux Clang and MSan/TSan on MSVC per `OQ-1`).
 * **Repo & Site Checks:** `cargo xtask docs check --strict`, `cargo xtask plan check`, `cargo xtask agents check`, `cargo xtask gates check`, `cargo xtask site check`, and `cargo xtask hook pre-commit`.
 * **Phase 1 Benchmarks (`G0` / `G2`):**
-  * Run `srx-sn check --profile rp2350 crates/srx-sn/probes/rp2350/main.sn` and `check_sram.py` (`<= 256 KiB` SRAM, zero `malloc`/`free`/`sbrk` in `nm`).
+  * Run `srx-sn check --profile rp2350 crates/srx-sn/probes/rp2350/main.sn` and `cargo xtask bench sram` (`<= 256 KiB` SRAM, zero `malloc`/`free`/`sbrk` in `nm`).
   * Compare `probes/blood/baseline.c` to lowered `probes/blood/main.sn` via `bench_driver.c` (`-std=c11 -O2`, `>= 10,000` iterations, `<= 10%` median overhead). Log a pinned Blood `-O3` run.
   * Measure `10k LOC` warm `Check Tier 0` (`10` warmup, `100` measured iterations, `p99 <= 100 ms`, zero SMT) with cache hit and miss counters.
-  * Run `verify.py` and `tokenize_bpe.py` against `eval.yaml`. Report `T-21`–`T-25` separately with task-clustered 95% confidence intervals.
+  * Run `cargo xtask bench verify`, `cargo xtask bench bpe`, and `cargo xtask g2` against `eval.yaml`. Report `T-21`–`T-25` separately with task-clustered 95% confidence intervals.
 * **Phase 3 (`v0.3.0`):** Run `G10` differential fuzzing (`>= 10,000` programs across `Backend Tier 1` and `Backend Tier 2`) and `crates/srx-sn/tests/wasm_blood_wit.rs` under `sbc-tight` and `desktop-cli`.
 
 ---
