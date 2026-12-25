@@ -2211,7 +2211,7 @@ fn g15_stdlib_index_fits_2000_token_budget_and_ebnf_matches_frontend() -> Result
     for needle in [
         "ArenaSlice",
         "FrameArena",
-        "BufLease",
+        "SlabPool16",
         "SlabPool",
         "trap_add_u64",
         "Secret<T>",
@@ -6726,6 +6726,28 @@ fn cp5_guide_pull_cards_budget_and_fuzzy_errors() -> Result<(), String> {
                 assert!(card.contains(line), "crypto card missing line: {line}");
             }
         }
+        if topic == "slice" {
+            assert!(
+                card.contains("arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)"),
+                "slice card missing arena_write_byte signature"
+            );
+            assert!(
+                card.contains("SliceError("),
+                "slice card missing SliceError variants"
+            );
+        }
+        if topic == "reactor" {
+            assert!(
+                card.contains("reactor_submit_io(&mut CoreReactor16, U32)"),
+                "reactor card missing reactor_submit_io signature"
+            );
+        }
+        if topic == "spsc" {
+            assert!(
+                card.contains("spsc_new()->SpscRing16"),
+                "spsc card missing spsc_new signature"
+            );
+        }
     }
 
     assert_eq!(srx_sn::guide::suggest_guide_topic("cripto"), Some("crypto"));
@@ -9207,7 +9229,7 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("stmt-sep ::="));
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
-    assert!(gbnf.contains("type-path ::= (ident \"::\")* type-ident"));
+    assert!(gbnf.contains("type-path ::= type-ident"));
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let out = Command::new(bin)

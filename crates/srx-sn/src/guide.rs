@@ -45,7 +45,7 @@ rules:
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
   bindings_rule: \"Variables are mutable by default: write let x: U64 = 0, NEVER let mut x = 0\"
-  imports_rule: \"Import stdlib items one path per line (use sn_base::math::TrapKind); NEVER write grouped use a::{b, c}\"
+  imports_rule: \"Standalone .sn files need no use; import ONLY exact listed sn_base/sn_sys items one per line (NEVER invent modules like sn_sys::drm, NEVER import builtins like Secret, NEVER write use a::{b, c})\"
   types_rule: \"ArenaSlice, FrameArena, SlabPool are non-generic builtins; declare other custom struct/enum/const locally or import via use; NEVER write &[T], [T], (), tuples, or lowercase types (u8/u32/bool); @allow_secret is valid ONLY on extern fn\"
   methods_rule: \"Only Handle<T> has methods (.index(), .generation(), .is_valid()); use free functions or match, NEVER .len(), .is_ok(), .is_err(), .unwrap()\"
   no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"
@@ -55,17 +55,17 @@ rules:
 helpers:
   sn-base:
     - \"stdlib/sn-base (sn_base::{math,slice,lease,crypto}, zero-Alloc, sn.lock)\"
-    - \"slice: ArenaSlice, FrameArena<N>, SliceError, arr_get, slice_get\"
-    - \"lease: BufLease(u64), SlabPool<SLOTS>, LeaseError, LeaseState\"
-    - \"math: SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, trap_*_i64, wrap_*_u64\"
-    - \"crypto: Secret<T>, DomainTag, Aad, KeyHandle, PqcEngine, TargetProfile, validate_suite_for_profile, ct_eq_bytes\"
+    - \"slice: ArenaSlice, FrameArena256, SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow), arr_get, slice_get, arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_reset\"
+    - \"lease: SlabPool16, LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining), LeaseState(Free|Live|Draining), slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live\"
+    - \"math: SRX_ABI_VERSION, U64_MAX, U32_MAX, TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow), trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64\"
+    - \"crypto: CryptoSuite, TargetProfile, CryptoError, PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes (Secret<T> and ct_eq are builtins, never import)\"
   sn-sys:
     - \"stdlib/sn-sys (sn_sys::{spsc,entropy,reactor,vault}, zero-Alloc, sn.lock)\"
     - \"entropy: ConditionedEntropy, SiliconStepping, Sha256, sha256_digest\"
     - \"digest: Sha512, sha512_digest, hmac_sha256, hkdf_sha256_extract, hkdf_sha256_expand\"
     - \"sha3: Sha3_256, Sha3_512, Shake128, Shake256, xwing_combine\"
-    - \"reactor: CoreReactor<SLOTS>, BlockFfiPools, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
-    - \"spsc: SpscRing<T, CAP>, RingFull\"
+    - \"reactor: CoreReactor16, BlockFfiPools, IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait), BlockPoolKind(Net|Fs|Db), ReactorError, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false\"
+    - \"spsc: SpscRing16, RingError(RingFull), SPSC_RING_16_CAP, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full\"
     - \"tier1_excluded: aead, dtn, ed25519, mldsa65, mlkem768, slhdsa, vault (McuStaticVault), x25519 excluded from Backend Tier 1 ISO C11 (ADR-0001; external -fno-lto archive)\"
 ";
 
@@ -417,7 +417,7 @@ field-init ::= ident ws ":" ws expr
 
 bool ::= "true" | "false"
 type-ident ::= [A-Z] [A-Za-z0-9_]*
-type-path ::= (ident "::")* type-ident
+type-path ::= type-ident
 ident ::= [A-Za-z_] [A-Za-z0-9_]*
 int ::= "0" [xX] [0-9A-Fa-f_]+ | "0" [bB] [01_]+ | "0" [oO] [0-7_]+ | [0-9] [0-9_]*
 string ::= "\"" ([^"\\\n] | "\\" [^])* "\""
@@ -813,8 +813,9 @@ schema_version: 1
 topic: slice
 crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
-apis: [arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_remaining, arena_reset, arena_validate_slice]
-invariants: \"Bounds-checked against arena_id and offset+len; reset reclaims in O(1).\"
+apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
+variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
+invariants: \"Bounds-checked; import any type/enum you name (never invent SliceError variants).\"
 example: |
   use sn_base::slice::arena_new
   use sn_base::slice::arena_reset
@@ -828,8 +829,9 @@ schema_version: 1
 topic: lease
 crate: sn-base
 summary: \"Generational Stratum-3 slab pool (SlabPool16, Handle<U64>, LeaseState, LeaseError).\"
-apis: [slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live, slab_state_of]
-invariants: \"Stale or double-released generations return Err(LeaseError).\"
+apis: [\"slab_new(U32)->SlabPool16\", \"slab_acquire(&mut SlabPool16)->Result<Handle<U64>,LeaseError>\", \"slab_begin_drain(&mut SlabPool16, Handle<U64>)->Result<U32,LeaseError>\", \"slab_complete_drain(&mut SlabPool16, Handle<U64>)->Result<U32,LeaseError>\", \"slab_release_live(&mut SlabPool16, Handle<U64>)->Result<U32,LeaseError>\", \"slab_state_of(&SlabPool16, Handle<U64>)->Result<LeaseState,LeaseError>\"]
+variants: \"LeaseState(Free|Live|Draining); LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining)\"
+invariants: \"Use SlabPool16 (not SlabPool); stale generations return Err(LeaseError).\"
 example: |
   use sn_base::lease::LeaseError
   use sn_base::lease::slab_new
@@ -844,8 +846,8 @@ schema_version: 1
 topic: math
 crate: sn-base
 summary: \"Checked trapping and wrapping arithmetic plus TrapKind and SRX_ABI_VERSION.\"
-apis: [SRX_ABI_VERSION, TrapKind, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64]
-invariants: \"TrapKind covers AddOverflow, SubUnderflow, MulOverflow, DivByZero, DivOverflow, ShiftRange, Bounds.\"
+apis: [\"SRX_ABI_VERSION: U32\", \"U64_MAX: U64\", \"U32_MAX: U32\", \"trap_add_u64(U64,U64)->Result<U64,TrapKind>\", \"trap_sub_u64(U64,U64)\", \"trap_mul_u64(U64,U64)\", \"trap_div_u64(U64,U64)\", \"trap_rem_u64(U64,U64)\", \"wrap_add_u64(U64,U64)->U64\", \"wrap_sub_u64(U64,U64)\", \"wrap_mul_u64(U64,U64)\", \"saturating_add_u32(U32,U32)->U32\", \"saturating_sub_u32(U32,U32)\"]
+variants: \"TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow)\"
 example: |
   use sn_base::math::wrap_add_u64
   pub fn demo(x: U64) -> U64 ! {} { wrap_add_u64(x, 1) }
@@ -858,7 +860,7 @@ example: |
 schema_version: 1
 topic: crypto
 crate: sn-base
-summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails.\"
+summary: \"PQC suite metadata and SN-INV-01 affine Secret<T> guard rails (Secret<T> and ct_eq are builtins; never import them).\"
 ",
             );
             for line in CRYPTO_INDEX_LINES {
@@ -896,8 +898,8 @@ schema_version: 1
 topic: entropy
 crate: sn-sys
 summary: \"SP 800-90B-aligned RCT/APT monitor and RP2350 PCN 28 warm-up (EntropyHealth).\"
-apis: [entropy_new, entropy_with_cutoffs, entropy_feed_raw_sample, entropy_is_ready, entropy_consume_budget, entropy_notify_power_loss, entropy_reset_and_reseed]
-invariants: \"Faults latch until entropy_reset_and_reseed; power loss clears readiness.\"
+apis: [\"entropy_new(SiliconStepping)->EntropyHealth\", \"entropy_with_cutoffs(SiliconStepping, U32, U32)->Result<EntropyHealth,CryptoError>\", \"entropy_feed_raw_sample(&mut EntropyHealth, U8)->Result<U32,CryptoError>\", \"entropy_is_ready(&EntropyHealth)->Bool\", \"entropy_consume_budget(&mut EntropyHealth, U64)->Result<U32,CryptoError>\", \"entropy_notify_power_loss(&mut EntropyHealth)->Unit\", \"entropy_reset_and_reseed(&mut EntropyHealth)->Unit\"]
+variants: \"SiliconStepping(HostOs|Rp2350A2|Rp2350A4)\"
 example: |
   use sn_sys::entropy::SiliconStepping
   use sn_sys::entropy::entropy_new
@@ -912,8 +914,8 @@ schema_version: 1
 topic: reactor
 crate: sn-sys
 summary: \"Tickless CoreReactor16 and partitioned Net/Fs/Db BlockFfiPools (G12).\"
-apis: [PERIODIC_IDLE_TIMERS, SQPOLL_ENABLED, block_pools_new, block_pools_acquire, block_pools_release, reactor_new, reactor_submit_io, reactor_cancel_io, reactor_sweep_stuck_drains]
-invariants: \"PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false; hold zero LockGuard across yield.\"
+apis: [\"PERIODIC_IDLE_TIMERS: U32\", \"SQPOLL_ENABLED: Bool\", \"block_pools_new(U32,U32,U32)->BlockFfiPools\", \"block_pools_acquire(&mut BlockFfiPools, BlockPoolKind)->Result<U32,ReactorError>\", \"block_pools_release(&mut BlockFfiPools, BlockPoolKind)\", \"reactor_new(U32, IdleWaitMode)->CoreReactor16\", \"reactor_submit_io(&mut CoreReactor16, U32)->Result<Handle<U64>,ReactorError>\", \"reactor_cancel_io(&mut CoreReactor16, Handle<U64>, U64, U64)\", \"reactor_complete_io(&mut CoreReactor16, Handle<U64>)\", \"reactor_sweep_stuck_drains(&mut CoreReactor16, U64, &mut [U32;16])->U32\"]
+variants: \"IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait); BlockPoolKind(Net|Fs|Db)\"
 example: |
   use sn_sys::reactor::IdleWaitMode
   use sn_sys::reactor::reactor_new
@@ -927,8 +929,8 @@ schema_version: 1
 topic: spsc
 crate: sn-sys
 summary: \"Wait-free bounded FIFO SpscRing16 for RP2350 dual-core messaging (G11).\"
-apis: [SPSC_RING_16_CAP, SpscRing16, RingError, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full]
-invariants: \"Single producer, single consumer; full push returns Err(RingError).\"
+apis: [\"SPSC_RING_16_CAP: U32\", \"spsc_new()->SpscRing16\", \"spsc_push(&mut SpscRing16, U64)->Result<U32,RingError>\", \"spsc_pop(&mut SpscRing16)->Option<U64>\", \"spsc_len(&SpscRing16)->U32\", \"spsc_is_empty(&SpscRing16)->Bool\", \"spsc_is_full(&SpscRing16)->Bool\"]
+variants: \"RingError(RingFull) (non-generic SpscRing16; always import any enum/type you name)\"
 example: |
   use sn_sys::spsc::spsc_new
   use sn_sys::spsc::spsc_push

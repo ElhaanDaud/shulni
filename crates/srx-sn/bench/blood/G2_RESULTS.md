@@ -192,7 +192,23 @@ Run 7 fixes `7` grouped-import examples in `crates/srx-sn/src/guide.rs`. All `9`
 * **`14B` regression analysis:** `shulni_with_guide_pull` dropped from `58.89%` (Run 6 standalone) to `44.44%` (Run 7 `pkg-check`). Explicit import prompts caused `14B` to import missing modules or items (`14` `[MOD_UNRESOLVED]`, `12` `[MOD_NOT_FOUND]`). Guide cards list API names without signatures, causing `15` `[IR_CALL_ARITY]` errors.
 * **Run 7 top diagnostics:** `7B` pull: `33` `[IR_CALL_ARITY]`, `12` `[IR_BAD_METHOD]`, `8` `[SYN_EXPECTED]`, `6` `[SN_NO_TRAP_VIOLATION]`, `5` `[GEN_UNRESOLVED_TYPE]`, `2` `[IR_UNKNOWN_TYPE]`. `14B` pull: `15` `[IR_CALL_ARITY]`, `14` `[MOD_UNRESOLVED]`, `12` `[MOD_NOT_FOUND]`, `7` `[SYN_ITEM]`/`7` `[SYN_IDENT]` (from truncated trial `T-12`), `6` `[IR_UNKNOWN_TYPE]`, `4` `[SN_NO_TRAP_VIOLATION]`.
 
-## 12. Follow-Up Actions
+## 12. Run 8: Arity-Annotated Guide Cards, Standalone-First Imports, and GBNF v4
 
-* Add compact function arity signatures to `guide.rs` cards and keep standalone fallback guidance to cut `[IR_CALL_ARITY]` and `[MOD_UNRESOLVED]` under `pkg-check`.
+Run 8 adds compact function signatures and `Enum(...)` variant lists to pull-only guide cards in `crates/srx-sn/src/guide.rs`. It restores standalone-first `imports_rule` text, replaces placeholder generic names with real exported stdlib names, and tightens `LLAMA_GBNF` v4 to `type-path ::= type-ident`.
+
+* **Updated exact BPE budgets (`7B` and `14B`):** `stdlib-index = 1,346 / 2,000` (`67.3%`), `crypto-index-slice = 174 / 260`, `guide:base = 157`, `slice = 277`, `lease = 331`, `math = 282`, `crypto = 283`, `sys = 126`, `entropy = 269`, `reactor = 351`, `spsc = 261`, `blood-guide-card = 208` (all `<= 400`). Zero turns exceeded `4,000` prompt tokens.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `7B` `shulni_with_guide_pull` (`srx-sn`, GBNF v4) | `90` | `85.56%` | `39.74%` / `55.13%` | `41.11%` `[24.44%, 56.67%]` | `51.11%` `[34.44%, 66.67%]` | `53.33%` / `53.33%` | `525.4 s` |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v4) | `90` | `84.44%` | `37.18%` / `70.51%` | `37.78%` `[22.22%, 53.33%]` | `55.56%` `[40.00%, 71.11%]` | `66.67%` / `86.67%` | `1,434.8 s` |
+
+* **Complete `[IR_CALL_ARITY]` elimination:** `[IR_CALL_ARITY]` fell from `33` to `0` on `7B` (`-100.0%`) and from `15` to `0` on `14B` (`-100.0%`).
+* **Zero `14B` syntax errors:** `14B` GBNF v4 produced `0` `[SYN_*]` diagnostics across all `90` trials. `[MOD_UNRESOLVED]` fell `14` to `3` (`-78.6%`), and `[MOD_NOT_FOUND]` fell `12` to `3` (`-75.0%`).
+* **New `7B` best score:** `7B` `shulni_with_guide_pull` reached `51.11%` `pass@repair` (`+2.22 pp` vs Run 7, `+6.67 pp` vs Run 6 and `raw_rust` `44.44%`). It tied `constrained_rust` (`51.11%`).
+* **`14B` recovery and compiler parity:** `14B` `pass@repair` rose `+11.12 pp` vs Run 7 (`44.44%` to `55.56%`), beating `constrained_rust` (`54.44%`) and `blood_with_guide` (`14.44%`). `compiler_pass_repair` reached `70.51%`, matching `14B` `raw_rust` (`70.51%`). It trailed Run 6 standalone (`58.89%`) by `3.33 pp` because `pkg-check` still catches real stdlib import errors.
+* **Run 8 top diagnostics:** `7B`: `16` `[SYN_EXPECTED]`, `15` `[MOD_NOT_FOUND]`, `6` `[SN_NO_TRAP_VIOLATION]`, `6` `[IR_UNKNOWN_TYPE]`, `6` `[IR_BAD_METHOD]`, `5` `[MOD_UNRESOLVED]`. `14B`: `15` `[IR_BAD_METHOD]`, `9` `[IR_UNKNOWN_TYPE]`, `3` `[MOD_UNRESOLVED]`, `3` `[MOD_NOT_FOUND]`, `2` `[SN_NO_TRAP_VIOLATION]`, `1` `[IR_BAD_TRY]`.
+
+## 13. Follow-Up Actions
+
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
