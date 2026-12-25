@@ -1505,3 +1505,128 @@ pub fn outer_i32_after_for(a: I32) -> I32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v1_block_let_scope_field_wrap_and_monotone_while_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxU8 {
+    x: U8,
+}
+
+extern fn reset_u32(v: &mut U32) -> U32 ! {}
+
+pub fn if_shadow_escape(flag: Bool, a: U32) -> U32 ! {} {
+    let x: U32 = a
+    if flag {
+        let x: U32 = 1
+    } else {
+        return 0
+    }
+    10 / x
+}
+
+pub fn if_both_shadow_escape(flag: Bool, a: U32) -> U32 ! {} {
+    let x: U32 = a
+    if flag {
+        let x: U32 = 1
+    } else {
+        let x: U32 = 2
+    }
+    10 / x
+}
+
+pub fn if_shadow_width_escape(flag: Bool, a: I32) -> I32 ! {} {
+    let x: I32 = a
+    if flag {
+        let x: U64 = 1
+        return 0
+    }
+    x << 32
+}
+
+pub fn field_u8_assign_wrap_div(b: &mut BoxU8) -> U32 ! {} {
+    b.x = 255
+    b.x = b.x + 1
+    10 / b.x
+}
+
+pub fn field_u8_compound_wrap_div(b: &mut BoxU8) -> U32 ! {} {
+    b.x = 255
+    b.x += 1
+    10 / b.x
+}
+
+pub fn field_u8_local_wrap_div() -> U32 ! {} {
+    let b: BoxU8 = BoxU8 { x: 255 }
+    b.x += 1
+    10 / b.x
+}
+
+pub fn while_mut_borrow_breaks_monotone() -> U32 ! {} {
+    let i: U32 = 1
+    while i < 10 {
+        let _z = reset_u32(&mut i)
+        let _q: U32 = 10 / i
+        i += 1
+    }
+    0
+}
+
+pub fn while_double_step_u8_wraps() -> U64 ! {} {
+    let i: U8 = 16
+    while i < 200 {
+        i += 60
+        i += 60
+        let _q: U64 = 10 / i
+    }
+    0
+}
+
+pub fn while_nested_for_step_u8_wraps() -> U64 ! {} {
+    let i: U8 = 56
+    while i < 200 {
+        for k in 0..100 {
+            i += 1
+        }
+        let _q: U64 = 10 / i
+    }
+    0
+}
+";
+    let report = verify_source("scope_mono.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "if_shadow_escape",
+        "if_both_shadow_escape",
+        "field_u8_local_wrap_div",
+        "while_double_step_u8_wraps",
+        "while_nested_for_step_u8_wraps",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    for name in [
+        "if_shadow_width_escape",
+        "field_u8_assign_wrap_div",
+        "field_u8_compound_wrap_div",
+        "while_mut_borrow_breaks_monotone",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "must not prove '{name}', got {rep:#?}"
+        );
+    }
+    Ok(())
+}

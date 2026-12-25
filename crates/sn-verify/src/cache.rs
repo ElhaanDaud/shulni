@@ -6,8 +6,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const VERIFIER_VERSION: &str = "sn-verify-v1.6";
-pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.5";
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.7";
+pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.6";
 
 /// Multi-input provenance record stored per cached function verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]

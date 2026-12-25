@@ -844,3 +844,82 @@ pub fn match_shadow(r: Result<U32, U32>) -> U32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_if_block_let_shadow_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn if_shadow_escape(flag: Bool, a: U32) -> U32 ! {} {
+    let x: U32 = a
+    if flag {
+        let x: U32 = 1
+    } else {
+        return 0
+    }
+    10 / x
+}
+
+pub fn if_mutate_then_shadow(flag: Bool) -> U32 ! {} {
+    let x: U32 = 5
+    if flag {
+        x = 0
+        let x: U32 = 1
+    } else {
+        return 0
+    }
+    10 / x
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("if_shadow_v2.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["if_shadow_escape", "if_mutate_then_shadow"] {
+        let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            fn_rep.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {fn_rep:#?}"
+        );
+    }
+
+    let smt = sn_verify::emit_source_smt2(
+        "if_shadow_v2.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    for name in ["if_shadow_escape", "if_mutate_then_shadow"] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+    Ok(())
+}

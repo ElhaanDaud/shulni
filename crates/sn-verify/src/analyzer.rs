@@ -528,7 +528,7 @@ impl<'a> Analyzer<'a> {
         Some(cur)
     }
 
-    fn resolve_path_array_len(&self, root: &str, fields: &[String]) -> Option<usize> {
+    fn resolve_path_ty(&self, root: &str, fields: &[String]) -> Option<IrTy> {
         let mut cur = self.var_tys.get(root)?.clone();
         for field in fields {
             cur = unwrap_ref_ty(&cur).clone();
@@ -539,7 +539,11 @@ impl<'a> Analyzer<'a> {
             let sf = st.fields.iter().find(|f| f.name == *field)?;
             cur = sf.ty.clone();
         }
-        match unwrap_ref_ty(&cur) {
+        Some(cur)
+    }
+
+    fn resolve_path_array_len(&self, root: &str, fields: &[String]) -> Option<usize> {
+        match unwrap_ref_ty(&self.resolve_path_ty(root, fields)?) {
             IrTy::Array(_, len) => Some(*len),
             _ => None,
         }
@@ -739,6 +743,8 @@ impl<'a> Analyzer<'a> {
         mut env: RelEnv,
         check_tail_return: bool,
     ) -> (RelEnv, bool) {
+        let saved_var_tys = self.var_tys.clone();
+        let mut block_lets: BTreeSet<String> = BTreeSet::new();
         let mut always_exits = false;
         for (idx, stmt) in stmts.iter().enumerate() {
             if env.unreachable {
@@ -750,6 +756,7 @@ impl<'a> Analyzer<'a> {
                 Stmt::Let {
                     name, ty, value, ..
                 } => {
+                    block_lets.insert(name.clone());
                     let (mut iv, mut form) = self.eval_expr(&mut env, value);
                     let resolved_ty = if let Some(st) = ty {
                         Some(IrTy::from_surface(st))
@@ -862,17 +869,17 @@ impl<'a> Analyzer<'a> {
                             BinOp::Shr => cur.iv_shr(rhs_iv),
                             _ => Interval::top(),
                         };
-                        if let Some((conv_iv, _)) =
-                            self.var_tys.get(&path).and_then(|t| convert_to_ty(next, t))
+                        if let Some((conv_iv, _)) = self
+                            .resolve_path_ty(name, fields)
+                            .and_then(|t| convert_to_ty(next, &t))
                         {
                             next = conv_iv;
                         }
                         env.set_var(&path, next, None);
                     } else {
                         match self
-                            .var_tys
-                            .get(&path)
-                            .and_then(|t| convert_to_ty(rhs_iv, t))
+                            .resolve_path_ty(name, fields)
+                            .and_then(|t| convert_to_ty(rhs_iv, &t))
                         {
                             Some((conv_iv, true)) => env.set_var(&path, conv_iv, rhs_form),
                             Some((conv_iv, false)) => env.set_var(&path, conv_iv, None),
@@ -1070,6 +1077,13 @@ impl<'a> Analyzer<'a> {
                         }
                     }
                 }
+            }
+        }
+        self.var_tys = saved_var_tys;
+        if !always_exits && !env.unreachable {
+            for name in &block_lets {
+                env.clear_ty_bounds(name);
+                self.rebind_mutated_prefix(&mut env, name);
             }
         }
         (env, always_exits)
@@ -1493,27 +1507,53 @@ enum MonoDir {
     Dec(i128),
 }
 
-fn merge_mono_dir(cur: &mut Option<MonoDir>, next: MonoDir) -> bool {
-    match (*cur, next) {
-        (None, n) => {
-            *cur = Some(n);
-            true
+fn combine_seq_mono(cur: Option<MonoDir>, next: Option<MonoDir>) -> Option<Option<MonoDir>> {
+    match (cur, next) {
+        (None, n) | (n, None) => Some(n),
+        (Some(MonoDir::Inc(a)), Some(MonoDir::Inc(b))) => {
+            Some(Some(MonoDir::Inc(a.saturating_add(b))))
         }
-        (Some(MonoDir::Inc(a)), MonoDir::Inc(b)) => {
-            *cur = Some(MonoDir::Inc(a.max(b)));
-            true
+        (Some(MonoDir::Dec(a)), Some(MonoDir::Dec(b))) => {
+            Some(Some(MonoDir::Dec(a.saturating_add(b))))
         }
-        (Some(MonoDir::Dec(a)), MonoDir::Dec(b)) => {
-            *cur = Some(MonoDir::Dec(a.max(b)));
-            true
-        }
-        _ => false,
+        _ => None,
     }
 }
 
-fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -> bool {
+fn combine_branch_mono(a: Option<MonoDir>, b: Option<MonoDir>) -> Option<Option<MonoDir>> {
+    match (a, b) {
+        (None, x) | (x, None) => Some(x),
+        (Some(MonoDir::Inc(x)), Some(MonoDir::Inc(y))) => Some(Some(MonoDir::Inc(x.max(y)))),
+        (Some(MonoDir::Dec(x)), Some(MonoDir::Dec(y))) => Some(Some(MonoDir::Dec(x.max(y)))),
+        _ => None,
+    }
+}
+
+fn path_conflicts_with(path: &str, var: &str) -> bool {
+    path == var
+        || var
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('.'))
+        || path
+            .strip_prefix(var)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn expr_mutates_var(expr: &Expr, var: &str) -> bool {
+    let mut mutated = BTreeSet::new();
+    collect_expr_mutated(expr, &mut mutated);
+    path_is_mutated(var, &mutated)
+}
+
+fn scan_monotone_updates(stmts: &[Stmt], var: &str) -> Option<Option<MonoDir>> {
+    let mut acc: Option<MonoDir> = None;
     for stmt in stmts {
         match stmt {
+            Stmt::Let { name, value, .. } => {
+                if expr_mutates_var(value, var) || path_conflicts_with(name, var) {
+                    return None;
+                }
+            }
             Stmt::Assign {
                 name,
                 fields,
@@ -1521,12 +1561,18 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -
                 value,
                 ..
             } => {
+                if expr_mutates_var(value, var) {
+                    return None;
+                }
                 let path = if fields.is_empty() {
                     name.clone()
                 } else {
                     format!("{name}.{}", fields.join("."))
                 };
                 if path != var {
+                    if path_conflicts_with(&path, var) {
+                        return None;
+                    }
                     continue;
                 }
                 let step = match op.to_bin_op() {
@@ -1578,45 +1624,96 @@ fn scan_monotone_updates(stmts: &[Stmt], var: &str, out: &mut Option<MonoDir>) -
                     },
                     _ => None,
                 };
-                let Some(dir) = step else {
-                    return false;
+                let dir = step?;
+                acc = combine_seq_mono(acc, Some(dir))?;
+            }
+            Stmt::IndexAssign {
+                name,
+                fields,
+                index,
+                value,
+                ..
+            } => {
+                let path = if fields.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}.{}", fields.join("."))
                 };
-                if !merge_mono_dir(out, dir) {
-                    return false;
+                if path_conflicts_with(&path, var)
+                    || expr_mutates_var(index, var)
+                    || expr_mutates_var(value, var)
+                {
+                    return None;
                 }
             }
-            Stmt::ForRange { body, .. } | Stmt::While { body, .. } => {
-                if !scan_monotone_updates(body, var, out) {
-                    return false;
+            Stmt::Return { value, .. } => {
+                if value.as_ref().is_some_and(|v| expr_mutates_var(v, var)) {
+                    return None;
+                }
+            }
+            Stmt::ForRange {
+                var: loop_var,
+                start,
+                end,
+                body,
+                ..
+            } => {
+                if expr_mutates_var(start, var)
+                    || expr_mutates_var(end, var)
+                    || path_conflicts_with(loop_var, var)
+                {
+                    return None;
+                }
+                let mut inner_mut = BTreeSet::new();
+                collect_mutated(body, &mut inner_mut);
+                if path_is_mutated(var, &inner_mut) {
+                    return None;
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                if expr_mutates_var(cond, var) {
+                    return None;
+                }
+                let mut inner_mut = BTreeSet::new();
+                collect_mutated(body, &mut inner_mut);
+                if path_is_mutated(var, &inner_mut) {
+                    return None;
                 }
             }
             Stmt::Expr(Expr::If {
+                cond,
                 then_body,
                 else_body,
                 ..
             }) => {
-                if !scan_monotone_updates(then_body, var, out)
-                    || !scan_monotone_updates(else_body, var, out)
-                {
-                    return false;
+                if expr_mutates_var(cond, var) {
+                    return None;
+                }
+                let t = scan_monotone_updates(then_body, var)?;
+                let e = scan_monotone_updates(else_body, var)?;
+                let branch = combine_branch_mono(t, e)?;
+                acc = combine_seq_mono(acc, branch)?;
+            }
+            Stmt::Expr(Expr::Loop { body, .. }) => {
+                let mut inner_mut = BTreeSet::new();
+                collect_mutated(body, &mut inner_mut);
+                if path_is_mutated(var, &inner_mut) {
+                    return None;
                 }
             }
-            Stmt::Expr(Expr::Loop { body, .. }) if !scan_monotone_updates(body, var, out) => {
-                return false;
+            Stmt::Expr(other) => {
+                if expr_mutates_var(other, var) {
+                    return None;
+                }
             }
-            _ => {}
+            Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
-    true
+    Some(acc)
 }
 
 fn check_monotone_var_updates(stmts: &[Stmt], var: &str) -> Option<MonoDir> {
-    let mut out = None;
-    if scan_monotone_updates(stmts, var, &mut out) {
-        out
-    } else {
-        None
-    }
+    scan_monotone_updates(stmts, var).flatten()
 }
 
 fn detect_result_pred(func: &FnIr) -> Option<ResultPredKind> {

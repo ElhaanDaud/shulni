@@ -374,14 +374,76 @@ impl<'a> Interp<'a> {
 
     fn eval_block_val(&mut self, stmts: &[Stmt]) -> Result<Val, Flow> {
         let mut last = Val::Int(0);
+        let mut shadowed: BTreeMap<String, (Option<Val>, Option<IrTy>)> = BTreeMap::new();
+        let mut result: Result<Val, Flow> = Ok(Val::Int(0));
+        let mut failed = false;
         for stmt in stmts {
-            match self.exec_stmt(stmt) {
-                Ok(Some(v)) => last = v,
-                Ok(None) => {}
-                Err(f) => return Err(f),
+            match stmt {
+                Stmt::Let {
+                    name, ty, value, ..
+                } => {
+                    if !self.tick() {
+                        result = Err(Flow::Abort);
+                        failed = true;
+                        break;
+                    }
+                    let mut v = match self.eval_expr(value) {
+                        Ok(val) => val,
+                        Err(f) => {
+                            result = Err(f);
+                            failed = true;
+                            break;
+                        }
+                    };
+                    if !shadowed.contains_key(name) {
+                        shadowed.insert(
+                            name.clone(),
+                            (self.env.get(name).cloned(), self.var_tys.get(name).cloned()),
+                        );
+                    }
+                    if let Some(st) = ty {
+                        let ir_ty = IrTy::from_surface(st);
+                        if let Val::Int(raw) = v
+                            && let Some(casted) = interpret_model_int(raw, &ir_ty)
+                        {
+                            v = casted;
+                        }
+                        self.var_tys.insert(name.clone(), ir_ty);
+                    } else {
+                        self.var_tys.remove(name);
+                    }
+                    self.env.insert(name.clone(), v);
+                }
+                _ => match self.exec_stmt(stmt) {
+                    Ok(Some(v)) => last = v,
+                    Ok(None) => {}
+                    Err(f) => {
+                        result = Err(f);
+                        failed = true;
+                        break;
+                    }
+                },
             }
         }
-        Ok(last)
+        for (name, (prev_val, prev_ty)) in shadowed {
+            match prev_val {
+                Some(v) => {
+                    self.env.insert(name.clone(), v);
+                }
+                None => {
+                    self.env.remove(&name);
+                }
+            }
+            match prev_ty {
+                Some(t) => {
+                    self.var_tys.insert(name, t);
+                }
+                None => {
+                    self.var_tys.remove(&name);
+                }
+            }
+        }
+        if failed { result } else { Ok(last) }
     }
 
     fn exec_stmt(&mut self, stmt: &Stmt) -> Result<Option<Val>, Flow> {
@@ -401,6 +463,8 @@ impl<'a> Interp<'a> {
                         v = casted;
                     }
                     self.var_tys.insert(name.clone(), ir_ty);
+                } else {
+                    self.var_tys.remove(name);
                 }
                 self.env.insert(name.clone(), v);
                 Ok(None)

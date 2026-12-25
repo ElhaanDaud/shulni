@@ -1018,7 +1018,9 @@ impl<'a> SmtEmitter<'a> {
     }
 
     fn walk_stmts(&mut self, stmts: &[Stmt], ctx: &mut FnCtx, check_tail_return: bool) -> bool {
+        type SavedScope = (Vec<(String, (String, SmtSort))>, Vec<(String, IrTy)>);
         let mut always_exits = false;
+        let mut shadowed_outer: BTreeMap<String, SavedScope> = BTreeMap::new();
         for (idx, stmt) in stmts.iter().enumerate() {
             let is_last = idx + 1 == stmts.len();
             match stmt {
@@ -1027,6 +1029,22 @@ impl<'a> SmtEmitter<'a> {
                 } => {
                     self.walk_expr(ctx, value);
                     let enc = self.encode_expr(ctx, value);
+                    if !shadowed_outer.contains_key(name) {
+                        let dot_prefix = format!("{name}.");
+                        let ssa_saved = ctx
+                            .ssa
+                            .iter()
+                            .filter(|(k, _)| *k == name || k.starts_with(&dot_prefix))
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
+                        let ty_saved = ctx
+                            .var_tys
+                            .iter()
+                            .filter(|(k, _)| *k == name || k.starts_with(&dot_prefix))
+                            .map(|(k, t)| (k.clone(), t.clone()))
+                            .collect();
+                        shadowed_outer.insert(name.clone(), (ssa_saved, ty_saved));
+                    }
                     // Clear any shadowed binding before declaring the new local symbol.
                     ctx.remove_prefix(name);
                     let declared_ty = ty.as_ref().map(IrTy::from_surface);
@@ -1261,6 +1279,17 @@ impl<'a> SmtEmitter<'a> {
                             always_exits = true;
                         }
                     }
+                }
+            }
+        }
+        if !always_exits {
+            for (name, (ssa_saved, ty_saved)) in shadowed_outer {
+                ctx.remove_prefix(&name);
+                for (k, v) in ssa_saved {
+                    ctx.ssa.insert(k, v);
+                }
+                for (k, t) in ty_saved {
+                    ctx.var_tys.insert(k, t);
                 }
             }
         }

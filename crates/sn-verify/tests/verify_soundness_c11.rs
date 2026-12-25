@@ -108,6 +108,10 @@ enum CaseKind {
     BuggySignedForRangeDiv,
     BuggyForMutEndDiv,
     BuggyMatchShadowDiv,
+    BuggyIfShadowEscapeDiv,
+    BuggyFieldU8WrapDiv,
+    BuggyWhileMutBorrowMonotoneDiv,
+    BuggyWhileDoubleStepWrapDiv,
 }
 
 impl CaseKind {
@@ -129,6 +133,10 @@ impl CaseKind {
                 | Self::BuggySignedForRangeDiv
                 | Self::BuggyForMutEndDiv
                 | Self::BuggyMatchShadowDiv
+                | Self::BuggyIfShadowEscapeDiv
+                | Self::BuggyFieldU8WrapDiv
+                | Self::BuggyWhileMutBorrowMonotoneDiv
+                | Self::BuggyWhileDoubleStepWrapDiv
         )
     }
 }
@@ -230,7 +238,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 12 {
+        _ => match (idx / 16) % 16 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -297,11 +305,35 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyForMutEndDiv,
             ),
-            _ => (
+            11 => (
                 format!(
                     "pub fn {fn_name}(a: U32) -> U32 ! {{}} {{\n    let x: U32 = 1\n    let r: Result<U32, U32> = Ok(a)\n    match r {{\n        Ok(x) => 10 / x,\n        Err(_) => 0,\n    }}\n}}\n"
                 ),
                 CaseKind::BuggyMatchShadowDiv,
+            ),
+            12 => (
+                format!(
+                    "pub fn {fn_name}(flag: Bool, a: U32) -> U32 ! {{}} {{\n    let x: U32 = a\n    if flag {{\n        let x: U32 = 1\n    }} else {{\n        return 0\n    }}\n    10 / x\n}}\n"
+                ),
+                CaseKind::BuggyIfShadowEscapeDiv,
+            ),
+            13 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxU8) -> U32 ! {{}} {{\n    b.x = 255\n    b.x += 1\n    10 / b.x\n}}\n"
+                ),
+                CaseKind::BuggyFieldU8WrapDiv,
+            ),
+            14 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    while b.val < 10 {{\n        let _z = reset_box(&mut b)\n        let _q: U32 = 100 / b.val\n        b.val += 1\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileMutBorrowMonotoneDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let i: U8 = 16\n    while i < 200 {{\n        i += 60\n        i += 60\n        let _q: U64 = 10 / i\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileDoubleStepWrapDiv,
             ),
         },
     };
@@ -313,6 +345,10 @@ fn differential_soundness_500_programs_against_c11_ubsan() -> Result<(), String>
     let prelude = "\
 pub struct BoxVal {
     val: U32,
+}
+
+pub struct BoxU8 {
+    x: U8,
 }
 
 fn reset_box(b: &mut BoxVal) -> U32 ! {} {
@@ -524,7 +560,11 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyWhileBreakDiv
             | CaseKind::BuggySignedForRangeDiv
             | CaseKind::BuggyForMutEndDiv
-            | CaseKind::BuggyMatchShadowDiv => {}
+            | CaseKind::BuggyMatchShadowDiv
+            | CaseKind::BuggyIfShadowEscapeDiv
+            | CaseKind::BuggyFieldU8WrapDiv
+            | CaseKind::BuggyWhileMutBorrowMonotoneDiv
+            | CaseKind::BuggyWhileDoubleStepWrapDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");
