@@ -856,6 +856,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <button type=\"button\" class=\"btn\" data-act=\"2\" aria-label=\"Lane right\">Lane &rarr;</button>\n\
 <button type=\"button\" class=\"btn\" data-act=\"32\">Focus (Space)</button>\n\
 <button type=\"button\" id=\"arcade-cvd\" class=\"btn\" aria-pressed=\"false\">CVD-Safe</button>\n\
+<button type=\"button\" id=\"arcade-mute\" class=\"btn\" aria-pressed=\"false\">Mute (M)</button>\n\
 </div>\n\
 <div class=\"arcade-controls\">\n\
 <button type=\"button\" id=\"arcade-start\" class=\"btn btn-primary\">{start_btn}</button>\n\
