@@ -1333,7 +1333,7 @@ fn render_home(
 <div class=\"card\"><div class=\"section-head\"><div><div class=\"eyebrow\">{} INTERACTIVE LABS</div><h2>Test {drill_count} Core Shulni Rules</h2><p class=\"muted\">Play browser-isolated WebGL2 labs on <code>shulni.dev</code> or run pure-CSS self-checks with zero JavaScript.</p></div><a class=\"btn btn-primary\" href=\"{}\">Open {drill_count} Labs {}</a></div></div>\n\
 </section>\n\
 <section>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Three Repositories, Clear Boundaries</h2></div><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div>\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">SHARBH TRIKA</div><h2>Three Repositories, Clear Boundaries</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
 <div class=\"grid grid-3\">\
 <a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
 <a class=\"card-link\" href=\"https://prangri.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">UI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">prangri.dev {}</span></a>\
@@ -1383,6 +1383,7 @@ fn render_home(
         icon("sparkles"),
         resolver.href("/learn/"),
         icon("arrow-right"),
+        html_escape(&resolver.href("/brand/#lockups")),
         icon("arrow-right"),
         html_escape(&m.trinity_sharbh),
         icon("arrow-right"),
@@ -2406,11 +2407,11 @@ fn render_learn_hub(
     let count = drills.len();
     let lead = if arcade_enabled {
         format!(
-            "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. Open any title below for the scoped WebGL2 3D arcade on <code>shulni.dev</code>, with pure-HTML/CSS fallback on every route."
+            "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. Open any title below for the scoped WebGL2 3D arcade on <code>shulni.dev</code> featuring the M20 3D runway, lane portals, focus ring, clutch parry, shader dither, and instant <code>R</code> restart, with pure-HTML/CSS fallback on every route."
         )
     } else {
         format!(
-            "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. This build ships pure-HTML/CSS self-checks with 0 B JS and 0 B WASM."
+            "{count} interactive labs backed by real <code>srx-sn</code> diagnostics. M20 WebGL2 arcades add a 3D runway, lane portals, focus ring, clutch parry, shader dither, and instant <code>R</code> restart; this build ships pure-HTML/CSS self-checks with 0 B JS and 0 B WASM."
         )
     };
     let studio_card = if island_enabled {

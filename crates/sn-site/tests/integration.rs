@@ -157,6 +157,14 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html missing Sharbh Trika branding"
     );
     assert!(
+        home_html.contains("/brand/#lockups"),
+        "index.html missing /brand/#lockups link"
+    );
+    let learn_html = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
+    for kw in ["3D runway", "focus ring", "clutch parry", "shader dither"] {
+        assert!(learn_html.contains(kw), "learn/index.html missing '{kw}'");
+    }
+    assert!(
         !home_html.contains("Sharbh Trinity"),
         "index.html must not contain stale Sharbh Trinity label"
     );
