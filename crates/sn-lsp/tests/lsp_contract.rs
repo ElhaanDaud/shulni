@@ -42,6 +42,17 @@ fn lsp_lifecycle_initialize_diagnostics_hover_symbols_definition_formatting_and_
         .get("result")
         .and_then(|r| r.get("capabilities"))
         .ok_or("missing capabilities")?;
+    let sync = caps
+        .get("textDocumentSync")
+        .ok_or("missing textDocumentSync capability")?;
+    assert_eq!(sync.get("openClose").and_then(Json::as_bool), Some(true));
+    assert_eq!(sync.get("change").and_then(Json::as_i64), Some(2));
+    assert_eq!(
+        sync.get("save")
+            .and_then(|s| s.get("includeText"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
     assert_eq!(
         caps.get("hoverProvider").and_then(Json::as_bool),
         Some(true)
@@ -1759,5 +1770,485 @@ fn lsp_airgapped_depot_definition_symbols_references_sighelp_tamper_and_cli() ->
     );
 
     let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn lsp_incremental_utf16_did_change_and_content_hash_cache_skip() -> Result<(), String> {
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    // Explicitly omit positionEncodings so server negotiates default UTF-16.
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("capabilities", Json::obj([]))])),
+    ]));
+    let init_resp = json::parse_json(&server.handle_message(&init_req)[0])?;
+    let caps = init_resp
+        .get("result")
+        .and_then(|r| r.get("capabilities"))
+        .ok_or("missing capabilities")?;
+    assert_eq!(
+        caps.get("positionEncoding").and_then(Json::as_str),
+        Some("utf-16")
+    );
+    assert_eq!(
+        caps.get("textDocumentSync")
+            .and_then(|s| s.get("change"))
+            .and_then(Json::as_i64),
+        Some(2)
+    );
+
+    let uri = "file:///workspace/utf16_crlf.sn";
+    let initial = "// 😀 ok\r\npub fn add(x: U32) -> U32 ! {} {\r\n    x + 1\r\n}\r\n";
+    let open = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(initial)),
+                ]),
+            )]),
+        ),
+    ]));
+    let open_diag = json::parse_json(&server.handle_message(&open)[0])?;
+    assert!(
+        open_diag
+            .get("params")
+            .and_then(|p| p.get("diagnostics"))
+            .and_then(Json::as_array)
+            .is_some_and(|a| a.is_empty())
+    );
+    assert_eq!(server.analysis_runs(), 1);
+
+    // Multi-change incremental edit:
+    // 1) Replace "ok" after emoji "😀" (UTF-16 col 6..8 on line 0: "// " = 3, "😀" = 2, " " = 1).
+    // 2) Change `x + 1` to `x + 2` on line 2 (col 8..9).
+    let change_ok = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didChange")),
+        (
+            "params",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s(uri)), ("version", Json::Number(2))]),
+                ),
+                (
+                    "contentChanges",
+                    Json::Array(vec![
+                        Json::obj([
+                            (
+                                "range",
+                                Json::obj([
+                                    (
+                                        "start",
+                                        Json::obj([
+                                            ("line", Json::Number(0)),
+                                            ("character", Json::Number(6)),
+                                        ]),
+                                    ),
+                                    (
+                                        "end",
+                                        Json::obj([
+                                            ("line", Json::Number(0)),
+                                            ("character", Json::Number(8)),
+                                        ]),
+                                    ),
+                                ]),
+                            ),
+                            ("text", Json::s("v2")),
+                        ]),
+                        Json::obj([
+                            (
+                                "range",
+                                Json::obj([
+                                    (
+                                        "start",
+                                        Json::obj([
+                                            ("line", Json::Number(2)),
+                                            ("character", Json::Number(8)),
+                                        ]),
+                                    ),
+                                    (
+                                        "end",
+                                        Json::obj([
+                                            ("line", Json::Number(2)),
+                                            ("character", Json::Number(9)),
+                                        ]),
+                                    ),
+                                ]),
+                            ),
+                            ("text", Json::s("2")),
+                        ]),
+                    ]),
+                ),
+            ]),
+        ),
+    ]));
+    let ch_diag = json::parse_json(&server.handle_message(&change_ok)[0])?;
+    assert!(
+        ch_diag
+            .get("params")
+            .and_then(|p| p.get("diagnostics"))
+            .and_then(Json::as_array)
+            .is_some_and(|a| a.is_empty()),
+        "expected zero diagnostics after valid UTF-16/CRLF incremental edit, got {ch_diag:?}"
+    );
+    assert_eq!(server.analysis_runs(), 2);
+
+    // No-op didChange (replacing "2" with "2") must skip re-analysis.
+    let noop_change = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didChange")),
+        (
+            "params",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s(uri)), ("version", Json::Number(3))]),
+                ),
+                (
+                    "contentChanges",
+                    Json::Array(vec![Json::obj([
+                        (
+                            "range",
+                            Json::obj([
+                                (
+                                    "start",
+                                    Json::obj([
+                                        ("line", Json::Number(2)),
+                                        ("character", Json::Number(8)),
+                                    ]),
+                                ),
+                                (
+                                    "end",
+                                    Json::obj([
+                                        ("line", Json::Number(2)),
+                                        ("character", Json::Number(9)),
+                                    ]),
+                                ),
+                            ]),
+                        ),
+                        ("text", Json::s("2")),
+                    ])]),
+                ),
+            ]),
+        ),
+    ]));
+    let noop_resp = json::parse_json(&server.handle_message(&noop_change)[0])?;
+    assert_eq!(
+        noop_resp
+            .get("params")
+            .and_then(|p| p.get("version"))
+            .and_then(Json::as_i64),
+        Some(3)
+    );
+    assert_eq!(server.analysis_runs(), 2);
+
+    // No-op didSave with identical text must also skip re-analysis.
+    let updated = "// 😀 v2\r\npub fn add(x: U32) -> U32 ! {} {\r\n    x + 2\r\n}\r\n";
+    let noop_save = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didSave")),
+        (
+            "params",
+            Json::obj([
+                ("textDocument", Json::obj([("uri", Json::s(uri))])),
+                ("text", Json::s(updated)),
+            ]),
+        ),
+    ]));
+    let _ = server.handle_message(&noop_save);
+    assert_eq!(server.analysis_runs(), 2);
+
+    // Formatting returns canonical output confirming UTF-16 edits hit the exact bytes.
+    let fmt_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(2)),
+        ("method", Json::s("textDocument/formatting")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(uri))]))]),
+        ),
+    ]));
+    let fmt_resp = json::parse_json(&server.handle_message(&fmt_req)[0])?;
+    let formatted = fmt_resp
+        .get("result")
+        .and_then(Json::as_array)
+        .and_then(|a| a.first())
+        .and_then(|e| e.get("newText"))
+        .and_then(Json::as_str)
+        .ok_or("missing formatting output")?;
+    assert!(
+        formatted.contains("x + 2"),
+        "expected formatted buffer to contain 'x + 2', got: {formatted}"
+    );
+    Ok(())
+}
+
+#[test]
+fn lsp_dirty_package_overlay_and_cross_file_invalidation() -> Result<(), String> {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Part A: Dirty in-memory edit to stdlib/sharbh-core/src/srxd.sn resolves package imports.
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("failed locating repo root")?;
+    let srxd_path = repo_root.join("stdlib/sharbh-core/src/srxd.sn");
+    let srxd_src = fs::read_to_string(&srxd_path).map_err(|e| format!("read srxd.sn: {e}"))?;
+    let srxd_uri = sn_lsp::workspace::path_to_file_uri(&srxd_path);
+    let root_uri = sn_lsp::workspace::path_to_file_uri(repo_root);
+
+    let mut server = LspServer::new(TargetProfile::HostOsSlab);
+    let init_req = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        (
+            "params",
+            Json::obj([
+                ("rootUri", Json::s(&root_uri)),
+                ("capabilities", Json::obj([])),
+            ]),
+        ),
+    ]));
+    let _ = server.handle_message(&init_req);
+
+    // Dirty comment edit must NOT fall back to single-file checking or emit false import errors.
+    let dirty_comment = format!("{srxd_src}// unsaved edit\n");
+    let open_srxd = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didOpen")),
+        (
+            "params",
+            Json::obj([(
+                "textDocument",
+                Json::obj([
+                    ("uri", Json::s(&srxd_uri)),
+                    ("languageId", Json::s("shulni")),
+                    ("version", Json::Number(1)),
+                    ("text", Json::s(&dirty_comment)),
+                ]),
+            )]),
+        ),
+    ]));
+    let comment_diag = json::parse_json(&server.handle_message(&open_srxd)[0])?;
+    let comment_diags = comment_diag
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing srxd diagnostics")?;
+    assert!(
+        comment_diags.is_empty(),
+        "dirty srxd.sn overlay should have zero diagnostics, got: {comment_diags:?}"
+    );
+
+    // Dirty @no_trap violation inside srxd.sn must surface via package overlay checking.
+    let dirty_notrap =
+        srxd_src.replace("requires idx < 16 else Err(DaemonError::StaleSession) ", "");
+    assert_ne!(dirty_notrap, srxd_src, "expected guard clause in srxd.sn");
+    let change_bad = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didChange")),
+        (
+            "params",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s(&srxd_uri)), ("version", Json::Number(2))]),
+                ),
+                (
+                    "contentChanges",
+                    Json::Array(vec![Json::obj([("text", Json::s(&dirty_notrap))])]),
+                ),
+            ]),
+        ),
+    ]));
+    let bad_diag = json::parse_json(&server.handle_message(&change_bad)[0])?;
+    let bad_diags = bad_diag
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing srxd bad diagnostics")?;
+    assert!(
+        !bad_diags.is_empty(),
+        "expected @no_trap diagnostic on dirty srxd.sn overlay"
+    );
+
+    // Reverting dirty buffer clears diagnostics cleanly.
+    let change_clean = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didChange")),
+        (
+            "params",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s(&srxd_uri)), ("version", Json::Number(3))]),
+                ),
+                (
+                    "contentChanges",
+                    Json::Array(vec![Json::obj([("text", Json::s(&srxd_src))])]),
+                ),
+            ]),
+        ),
+    ]));
+    let clean_diag = json::parse_json(&server.handle_message(&change_clean)[0])?;
+    let clean_diags = clean_diag
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing srxd clean diagnostics")?;
+    assert!(
+        clean_diags.is_empty(),
+        "expected zero diagnostics after reverting srxd.sn, got: {clean_diags:?}"
+    );
+
+    // Part B: Temp 2-module package verifies cross-file invalidation and didClose revert.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pkg_dir =
+        std::env::temp_dir().join(format!("sn-lsp-overlay-{}-{nanos}", std::process::id()));
+    let src_dir = pkg_dir.join("src");
+    fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+    fs::write(
+        pkg_dir.join("sn.toml"),
+        "[package]\nname = \"overlay_demo\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let helper_src = "pub fn compute(x: U64) -> U64 ! {} {\n    x + 1\n}\n";
+    let lib_src = "use helper::compute\npub fn run(x: U64) -> U64 ! {} {\n    compute(x)\n}\n";
+    let helper_path = src_dir.join("helper.sn");
+    let lib_path = src_dir.join("lib.sn");
+    fs::write(&helper_path, helper_src).map_err(|e| e.to_string())?;
+    fs::write(&lib_path, lib_src).map_err(|e| e.to_string())?;
+
+    let helper_uri = sn_lsp::workspace::path_to_file_uri(&helper_path);
+    let lib_uri = sn_lsp::workspace::path_to_file_uri(&lib_path);
+    let pkg_root_uri = sn_lsp::workspace::path_to_file_uri(&pkg_dir);
+
+    let mut pkg_server = LspServer::new(TargetProfile::HostOsSlab);
+    let _ = pkg_server.handle_message(&json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("id", Json::Number(1)),
+        ("method", Json::s("initialize")),
+        ("params", Json::obj([("rootUri", Json::s(&pkg_root_uri))])),
+    ])));
+
+    for (uri, text) in [(&lib_uri, lib_src), (&helper_uri, helper_src)] {
+        let open = json::to_json_string(&Json::obj([
+            ("jsonrpc", Json::s("2.0")),
+            ("method", Json::s("textDocument/didOpen")),
+            (
+                "params",
+                Json::obj([(
+                    "textDocument",
+                    Json::obj([
+                        ("uri", Json::s(uri)),
+                        ("languageId", Json::s("shulni")),
+                        ("version", Json::Number(1)),
+                        ("text", Json::s(text)),
+                    ]),
+                )]),
+            ),
+        ]));
+        let notifs = pkg_server.handle_message(&open);
+        for raw in notifs {
+            let parsed = json::parse_json(&raw)?;
+            let arr = parsed
+                .get("params")
+                .and_then(|p| p.get("diagnostics"))
+                .and_then(Json::as_array)
+                .ok_or("missing diagnostics")?;
+            assert!(
+                arr.is_empty(),
+                "expected clean initial package open, got: {arr:?}"
+            );
+        }
+    }
+
+    // Dirty helper.sn signature change must invalidate open sibling lib.sn.
+    let broken_helper = "pub fn compute(x: U64, y: U64) -> U64 ! {} {\n    x + y\n}\n";
+    let change_helper = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didChange")),
+        (
+            "params",
+            Json::obj([
+                (
+                    "textDocument",
+                    Json::obj([("uri", Json::s(&helper_uri)), ("version", Json::Number(2))]),
+                ),
+                (
+                    "contentChanges",
+                    Json::Array(vec![Json::obj([("text", Json::s(broken_helper))])]),
+                ),
+            ]),
+        ),
+    ]));
+    let notifs = pkg_server.handle_message(&change_helper);
+    let lib_notif = notifs
+        .iter()
+        .filter_map(|raw| json::parse_json(raw).ok())
+        .find(|m| {
+            m.get("params")
+                .and_then(|p| p.get("uri"))
+                .and_then(Json::as_str)
+                == Some(lib_uri.as_str())
+        })
+        .ok_or("expected sibling publishDiagnostics for lib.sn")?;
+    let lib_diags = lib_notif
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing lib.sn diagnostics")?;
+    assert!(
+        !lib_diags.is_empty(),
+        "expected cross-file error on lib.sn after dirty helper.sn signature edit"
+    );
+
+    // Closing dirty helper.sn reverts overlay to disk and clears lib.sn diagnostics.
+    let close_helper = json::to_json_string(&Json::obj([
+        ("jsonrpc", Json::s("2.0")),
+        ("method", Json::s("textDocument/didClose")),
+        (
+            "params",
+            Json::obj([("textDocument", Json::obj([("uri", Json::s(&helper_uri))]))]),
+        ),
+    ]));
+    let close_notifs = pkg_server.handle_message(&close_helper);
+    let lib_reverted = close_notifs
+        .iter()
+        .filter_map(|raw| json::parse_json(raw).ok())
+        .find(|m| {
+            m.get("params")
+                .and_then(|p| p.get("uri"))
+                .and_then(Json::as_str)
+                == Some(lib_uri.as_str())
+        })
+        .ok_or("expected sibling publishDiagnostics for lib.sn on helper didClose")?;
+    let lib_reverted_diags = lib_reverted
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::as_array)
+        .ok_or("missing reverted lib.sn diagnostics")?;
+    assert!(
+        lib_reverted_diags.is_empty(),
+        "expected lib.sn diagnostics to clear after closing dirty helper.sn, got: {lib_reverted_diags:?}"
+    );
+
+    let _ = fs::remove_dir_all(&pkg_dir);
     Ok(())
 }

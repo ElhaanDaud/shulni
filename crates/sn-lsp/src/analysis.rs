@@ -167,6 +167,7 @@ pub struct DocumentState {
     pub path: String,
     pub version: i64,
     pub text: String,
+    pub content_hash: String,
     pub ast: Option<Module>,
     pub ir: Option<ModuleIr>,
     pub diagnostics: Vec<Diagnostic>,
@@ -222,9 +223,9 @@ fn hex_val(b: u8) -> Option<u8> {
 
 /// Parses and validates `text` using `srx-sn` under `profile`.
 ///
-/// When `text` uses imports, lives inside a `sn.toml` package, and matches the file on disk,
-/// analysis runs through `srx_sn::pkg::check_package_with_config` so multi-file dependencies
-/// resolve with zero false single-file unresolved-import errors.
+/// When `text` belongs to a `sn.toml` package, analysis runs through
+/// `srx_sn::pkg::check_package_with_overlays` so multi-file dependencies resolve with
+/// zero false single-file unresolved-import errors.
 pub fn analyze_document(
     uri: &str,
     version: i64,
@@ -242,33 +243,68 @@ pub fn analyze_document_with_depot(
     profile: TargetProfile,
     depot_dir: Option<&Path>,
 ) -> DocumentState {
+    analyze_document_with_overlays(uri, version, text, profile, depot_dir, &BTreeMap::new())
+}
+
+/// Parses and validates `text` using `srx-sn` with in-memory package source overlays.
+pub fn analyze_document_with_overlays(
+    uri: &str,
+    version: i64,
+    text: String,
+    profile: TargetProfile,
+    depot_dir: Option<&Path>,
+    open_overlays: &BTreeMap<PathBuf, String>,
+) -> DocumentState {
     let path = uri_to_path(uri);
     let doc_path = Path::new(&path);
+    let norm_doc = workspace::normalize_path(doc_path);
+    let content_hash = srx_sn::sha256::sha256_hex(text.as_bytes());
     let config = CompileConfig {
         target_profile: profile,
         depot_dir: depot_dir.map(Path::to_path_buf),
         ..CompileConfig::default()
     };
     let ast = frontend::parse_module(&path, &text).ok();
-    let use_pkg = ast.as_ref().is_some_and(|m| !m.uses.is_empty())
-        && read_regular_text_capped(doc_path, MAX_ANALYSIS_FILE_BYTES).as_deref()
-            == Some(text.as_str());
-    let pkg_manifest = if use_pkg {
-        workspace::find_package_manifest(doc_path)
-    } else {
-        None
-    };
+    let has_uses = ast.as_ref().is_some_and(|m| !m.uses.is_empty());
+    let candidate_manifest = workspace::find_package_manifest(doc_path);
+    let use_pkg = candidate_manifest.as_ref().is_some_and(|manifest| {
+        has_uses
+            || workspace::collect_package_files_with_depot(manifest, depot_dir)
+                .iter()
+                .any(|p| workspace::normalize_path(p) == norm_doc)
+    });
+    let pkg_manifest = if use_pkg { candidate_manifest } else { None };
 
     let (ir, diagnostics) = if let Some(manifest) = pkg_manifest {
-        match pkg::check_package_with_config(&manifest, &config) {
-            Ok((_, module_ir)) => (Some(module_ir), Vec::new()),
+        let mut overlays = open_overlays.clone();
+        overlays.insert(norm_doc.clone(), text.clone());
+        match pkg::check_package_with_overlays(&manifest, &config, &overlays) {
+            Ok((loaded, module_ir)) => {
+                let in_loaded = loaded
+                    .modules
+                    .iter()
+                    .any(|m| workspace::normalize_path(&m.file_path) == norm_doc);
+                if in_loaded {
+                    (Some(module_ir), Vec::new())
+                } else {
+                    match check_source_with_config(&path, &text, &config) {
+                        Ok(single_ir) => (Some(single_ir), Vec::new()),
+                        Err(errs) => (None, errs),
+                    }
+                }
+            }
             Err(errs) => {
-                let norm_doc = workspace::normalize_path(doc_path);
+                let merged_file_name = read_regular_text_capped(&manifest, MAX_ANALYSIS_FILE_BYTES)
+                    .and_then(|raw| pkg::parse_manifest(&raw).ok())
+                    .map(|m| format!("{}.sn", m.name));
                 let doc_name = doc_path.file_name().and_then(|n| n.to_str());
                 let filtered: Vec<Diagnostic> = errs
                     .into_iter()
                     .filter(|d| {
                         if d.code.starts_with("DEPOT_") {
+                            return true;
+                        }
+                        if merged_file_name.as_deref() == Some(d.file.as_str()) {
                             return true;
                         }
                         let d_path = Path::new(&d.file);
@@ -296,6 +332,7 @@ pub fn analyze_document_with_depot(
         path,
         version,
         text,
+        content_hash,
         ast,
         ir,
         diagnostics,

@@ -745,6 +745,23 @@ pub fn load_package_with_depot(
     depot_dir: Option<&Path>,
     require_mcu_ready: bool,
 ) -> Result<LoadedPackage, Vec<Diagnostic>> {
+    load_package_with_overlays(
+        manifest_path,
+        depot_dir,
+        require_mcu_ready,
+        &BTreeMap::new(),
+    )
+}
+
+/// Loads a package using in-memory source `overlays` before falling back to disk reads.
+///
+/// Keys in `overlays` match canonicalized file paths first, then raw resolved file paths.
+pub fn load_package_with_overlays(
+    manifest_path: &Path,
+    depot_dir: Option<&Path>,
+    require_mcu_ready: bool,
+    overlays: &BTreeMap<PathBuf, String>,
+) -> Result<LoadedPackage, Vec<Diagnostic>> {
     let depot_ctx = match depot_dir {
         Some(dir) => {
             let index = crate::depot::load_depot_index(dir).map_err(|e| {
@@ -815,18 +832,26 @@ pub fn load_package_with_depot(
             continue;
         }
         let file_str = file_path.display().to_string();
-        let raw_source = match fs::read_to_string(&file_path) {
-            Ok(s) => s,
-            Err(e) => {
-                errs.push(pkg_diag(
-                    "MOD_NOT_FOUND",
-                    &file_str,
-                    Span::single(1, 1),
-                    format!("Failed reading module '{}': {e}", file_path.display()),
-                    FixKind::Mechanical,
-                ));
-                continue;
-            }
+        let canonical_file = fs::canonicalize(&file_path).ok();
+        let overlay_source = canonical_file
+            .as_ref()
+            .and_then(|p| overlays.get(p))
+            .or_else(|| overlays.get(&file_path));
+        let raw_source = match overlay_source {
+            Some(s) => s.clone(),
+            None => match fs::read_to_string(&file_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    errs.push(pkg_diag(
+                        "MOD_NOT_FOUND",
+                        &file_str,
+                        Span::single(1, 1),
+                        format!("Failed reading module '{}': {e}", file_path.display()),
+                        FixKind::Mechanical,
+                    ));
+                    continue;
+                }
+            },
         };
         let source_hash = sha256_hex(raw_source.as_bytes());
         let ast = match frontend::parse_module(&file_str, &raw_source) {
@@ -1668,8 +1693,22 @@ pub fn check_package_with_config(
     manifest_path: &Path,
     config: &crate::CompileConfig,
 ) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
+    check_package_with_overlays(manifest_path, config, &BTreeMap::new())
+}
+
+/// Loads, checks visibility/cycles, merges modules with in-memory `overlays`, and validates IR.
+pub fn check_package_with_overlays(
+    manifest_path: &Path,
+    config: &crate::CompileConfig,
+    overlays: &BTreeMap<PathBuf, String>,
+) -> Result<(LoadedPackage, ModuleIr), Vec<Diagnostic>> {
     let require_mcu = matches!(config.target_profile, ir::TargetProfile::McuStaticVault);
-    let loaded = load_package_with_depot(manifest_path, config.depot_dir.as_deref(), require_mcu)?;
+    let loaded = load_package_with_overlays(
+        manifest_path,
+        config.depot_dir.as_deref(),
+        require_mcu,
+        overlays,
+    )?;
     let ir = ir::lower_and_check_with_config(&loaded.merged_module, &loaded.merged_source, config)?;
     Ok((loaded, ir))
 }

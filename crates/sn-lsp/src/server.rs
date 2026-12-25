@@ -4,9 +4,9 @@ use crate::analysis::{self, DocumentState};
 use crate::json::{self, Json};
 use crate::text_pos::PositionEncoding;
 use crate::transport;
-use crate::workspace::WorkspaceScope;
+use crate::workspace::{self, WorkspaceScope};
 use srx_sn::ir::TargetProfile;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,7 @@ pub struct LspServer {
     depot_dir: Option<PathBuf>,
     profile: TargetProfile,
     position_encoding: PositionEncoding,
+    analysis_runs: u64,
     initialized: bool,
     shutdown_requested: bool,
     exit_code: Option<u8>,
@@ -43,10 +44,16 @@ impl LspServer {
             depot_dir,
             profile,
             position_encoding: PositionEncoding::default(),
+            analysis_runs: 0,
             initialized: false,
             shutdown_requested: false,
             exit_code: None,
         }
+    }
+
+    /// Returns the number of full document analysis executions performed in this session.
+    pub const fn analysis_runs(&self) -> u64 {
+        self.analysis_runs
     }
 
     /// Returns the active offline depot directory, if configured.
@@ -63,16 +70,84 @@ impl LspServer {
         }
     }
 
-    fn analyze(&self, uri: &str, version: i64, text: String) -> DocumentState {
-        let mut state = analysis::analyze_document_with_depot(
+    fn open_overlays(&self) -> BTreeMap<PathBuf, String> {
+        self.docs
+            .values()
+            .map(|d| {
+                (
+                    workspace::normalize_path(Path::new(&d.path)),
+                    d.text.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn analyze_with_overlays(
+        &mut self,
+        uri: &str,
+        version: i64,
+        text: String,
+        overlays: &BTreeMap<PathBuf, String>,
+    ) -> DocumentState {
+        self.analysis_runs = self.analysis_runs.saturating_add(1);
+        let mut state = analysis::analyze_document_with_overlays(
             uri,
             version,
             text,
             self.profile,
             self.depot_dir.as_deref(),
+            overlays,
         );
         state.position_encoding = self.position_encoding;
         state
+    }
+
+    fn refresh_sibling_package_docs(
+        &mut self,
+        changed_uri: &str,
+        changed_path: &Path,
+        manifest: &Path,
+    ) -> Vec<String> {
+        let changed_norm = workspace::normalize_path(changed_path);
+        let pkg_files: BTreeSet<PathBuf> =
+            workspace::collect_package_files_with_depot(manifest, self.depot_dir.as_deref())
+                .into_iter()
+                .map(|p| workspace::normalize_path(&p))
+                .collect();
+        let mut siblings: Vec<(String, i64, String)> = Vec::new();
+        for (sib_uri, doc) in &self.docs {
+            if sib_uri == changed_uri {
+                continue;
+            }
+            let sib_path = Path::new(&doc.path);
+            let sib_norm = workspace::normalize_path(sib_path);
+            let sib_manifest = workspace::find_package_manifest(sib_path);
+            let related = pkg_files.contains(&sib_norm)
+                || sib_manifest.as_deref() == Some(manifest)
+                || sib_manifest.as_ref().is_some_and(|sm| {
+                    workspace::collect_package_files_with_depot(sm, self.depot_dir.as_deref())
+                        .into_iter()
+                        .any(|p| workspace::normalize_path(&p) == changed_norm)
+                });
+            if related {
+                siblings.push((sib_uri.clone(), doc.version, doc.text.clone()));
+            }
+        }
+        if siblings.is_empty() {
+            return Vec::new();
+        }
+        let overlays = self.open_overlays();
+        let mut out = Vec::with_capacity(siblings.len());
+        for (sib_uri, sib_version, sib_text) in siblings {
+            let state = self.analyze_with_overlays(&sib_uri, sib_version, sib_text, &overlays);
+            out.push(publish_diagnostics(
+                &sib_uri,
+                Some(sib_version),
+                analysis::diagnostics_json(&state),
+            ));
+            self.docs.insert(sib_uri, state);
+        }
+        out
     }
 
     /// Returns the active [`TargetProfile`].
@@ -172,7 +247,14 @@ impl LspServer {
                         "capabilities",
                         Json::obj([
                             ("positionEncoding", Json::s(self.position_encoding.as_str())),
-                            ("textDocumentSync", Json::Number(1)),
+                            (
+                                "textDocumentSync",
+                                Json::obj([
+                                    ("openClose", Json::Bool(true)),
+                                    ("change", Json::Number(2)),
+                                    ("save", Json::obj([("includeText", Json::Bool(true))])),
+                                ]),
+                            ),
                             ("hoverProvider", Json::Bool(true)),
                             ("documentHighlightProvider", Json::Bool(true)),
                             ("foldingRangeProvider", Json::Bool(true)),
@@ -262,11 +344,19 @@ impl LspServer {
                     return Vec::new();
                 };
                 let version = td.get("version").and_then(Json::as_i64).unwrap_or(1);
-                let state = self.analyze(uri, version, text.to_owned());
-                let notif =
-                    publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
+                let overlays = self.open_overlays();
+                let state = self.analyze_with_overlays(uri, version, text.to_owned(), &overlays);
+                let changed_path = PathBuf::from(&state.path);
+                let mut out = vec![publish_diagnostics(
+                    uri,
+                    Some(version),
+                    analysis::diagnostics_json(&state),
+                )];
                 self.docs.insert(uri.to_owned(), state);
-                vec![notif]
+                if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
+                    out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
+                }
+                out
             }
             "textDocument/didChange" => {
                 let Some(uri) = params
@@ -304,11 +394,30 @@ impl LspServer {
                         self.position_encoding,
                     );
                 }
-                let state = self.analyze(uri, version, current_text);
-                let notif =
-                    publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
+                let new_hash = srx_sn::sha256::sha256_hex(current_text.as_bytes());
+                if let Some(existing) = self.docs.get_mut(uri)
+                    && existing.content_hash == new_hash
+                {
+                    existing.version = version;
+                    return vec![publish_diagnostics(
+                        uri,
+                        Some(version),
+                        analysis::diagnostics_json(existing),
+                    )];
+                }
+                let overlays = self.open_overlays();
+                let state = self.analyze_with_overlays(uri, version, current_text, &overlays);
+                let changed_path = PathBuf::from(&state.path);
+                let mut out = vec![publish_diagnostics(
+                    uri,
+                    Some(version),
+                    analysis::diagnostics_json(&state),
+                )];
                 self.docs.insert(uri.to_owned(), state);
-                vec![notif]
+                if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
+                    out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
+                }
+                out
             }
             "textDocument/didSave" => {
                 let Some(uri) = params
@@ -326,12 +435,30 @@ impl LspServer {
                 let Some(text) = saved_text else {
                     return Vec::new();
                 };
+                let new_hash = srx_sn::sha256::sha256_hex(text.as_bytes());
+                if let Some(existing) = self.docs.get(uri)
+                    && existing.content_hash == new_hash
+                {
+                    return vec![publish_diagnostics(
+                        uri,
+                        Some(existing.version),
+                        analysis::diagnostics_json(existing),
+                    )];
+                }
                 let version = self.docs.get(uri).map(|d| d.version).unwrap_or(1);
-                let state = self.analyze(uri, version, text);
-                let notif =
-                    publish_diagnostics(uri, Some(version), analysis::diagnostics_json(&state));
+                let overlays = self.open_overlays();
+                let state = self.analyze_with_overlays(uri, version, text, &overlays);
+                let changed_path = PathBuf::from(&state.path);
+                let mut out = vec![publish_diagnostics(
+                    uri,
+                    Some(version),
+                    analysis::diagnostics_json(&state),
+                )];
                 self.docs.insert(uri.to_owned(), state);
-                vec![notif]
+                if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
+                    out.extend(self.refresh_sibling_package_docs(uri, &changed_path, &manifest));
+                }
+                out
             }
             "textDocument/didClose" => {
                 let Some(uri) = params
@@ -341,8 +468,19 @@ impl LspServer {
                 else {
                     return Vec::new();
                 };
-                self.docs.remove(uri);
-                vec![publish_diagnostics(uri, None, Json::Array(Vec::new()))]
+                let removed = self.docs.remove(uri);
+                let mut out = vec![publish_diagnostics(uri, None, Json::Array(Vec::new()))];
+                if let Some(doc) = removed {
+                    let changed_path = PathBuf::from(&doc.path);
+                    if let Some(manifest) = workspace::find_package_manifest(&changed_path) {
+                        out.extend(self.refresh_sibling_package_docs(
+                            uri,
+                            &changed_path,
+                            &manifest,
+                        ));
+                    }
+                }
+                out
             }
             "textDocument/documentSymbol" => {
                 let uri = extract_uri(params);
