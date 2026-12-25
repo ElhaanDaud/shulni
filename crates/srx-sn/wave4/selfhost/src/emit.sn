@@ -196,10 +196,15 @@ fn put_wrap_typedefs(o: &mut OutBuf, a: &AstBuf) -> Unit {
 }
 
 fn emit_var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return w_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return w_arr[i & 31]
         }
         i += 1
     }
@@ -467,10 +472,15 @@ fn fn_param_ref_kind(a: &AstBuf, fi: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn emit_var_struct_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], sty_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return sty_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return sty_arr[i & 31]
         }
         i += 1
     }
@@ -816,10 +826,15 @@ fn put_bin_op(o: &mut OutBuf, op: U32) -> Unit {
 }
 
 fn find_hoist_tmp(exs: &[U32; 16], tmps: &[U32; 16], cnt: U32, node: U32) -> U32 {
+    let lim: U32 = if cnt > 16 {
+        16
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if exs[i] == node {
-            return tmps[i]
+    while i < lim {
+        if exs[i & 15] == node {
+            return tmps[i & 15]
         }
         i += 1
     }

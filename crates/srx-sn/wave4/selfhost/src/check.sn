@@ -89,10 +89,15 @@ pub const ERR_EXTERN_NO_TRAP_UNTRUSTED: U32 = 40
 pub const ERR_CRYPTO_LEAF_C11: U32 = 41
 
 fn var_ref_kind(ln_arr: &[U32; 32], h_arr: &[U64; 32], ref_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return ref_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return ref_arr[i & 31]
         }
         i += 1
     }
@@ -319,9 +324,14 @@ fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
 }
 
 fn var_defined(ln_arr: &[U32; 32], h_arr: &[U64; 32], cnt: U32, ln: U32, h: U64) -> Bool {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
             return true
         }
         i += 1
@@ -330,10 +340,15 @@ fn var_defined(ln_arr: &[U32; 32], h_arr: &[U64; 32], cnt: U32, ln: U32, h: U64)
 }
 
 fn var_struct_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], sty_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return sty_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return sty_arr[i & 31]
         }
         i += 1
     }
@@ -358,10 +373,15 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], 
 }
 
 fn var_enum_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], ety_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return ety_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return ety_arr[i & 31]
         }
         i += 1
     }
@@ -369,10 +389,15 @@ fn var_enum_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], ety_arr: &[U32; 32], cnt: 
 }
 
 fn var_arr_len(ln_arr: &[U32; 32], h_arr: &[U64; 32], arr_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return arr_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return arr_arr[i & 31]
         }
         i += 1
     }
@@ -397,10 +422,15 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], ve
 }
 
 fn var_wrap_ty(ln_arr: &[U32; 32], h_arr: &[U64; 32], w_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
+    let lim: U32 = if cnt > 32 {
+        32
+    } else {
+        cnt
+    }
     let i: U32 = 0
-    while i < cnt {
-        if ln_arr[i] == ln && h_arr[i] == h {
-            return w_arr[i]
+    while i < lim {
+        if ln_arr[i & 31] == ln && h_arr[i & 31] == h {
+            return w_arr[i & 31]
         }
         i += 1
     }
