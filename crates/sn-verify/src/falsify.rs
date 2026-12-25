@@ -136,8 +136,10 @@ impl<'a> Interp<'a> {
                 self.var_tys.get(n).is_some_and(is_signed_ir_ty)
                     || self.consts.get(n).is_some_and(|&v| v < 0)
             }
-            Expr::Field { .. } => resolve_expr_ty(&self.var_tys, self.module, expr)
-                .is_some_and(|t| is_signed_ir_ty(&t)),
+            Expr::Field { .. } | Expr::Index { .. } | Expr::If { .. } => {
+                resolve_expr_ty(&self.var_tys, self.module, expr)
+                    .is_some_and(|t| is_signed_ir_ty(&t))
+            }
             Expr::Unary { op: UnOp::Neg, .. } => true,
             Expr::Unary {
                 op: UnOp::BitNot, ..
@@ -715,6 +717,8 @@ fn resolve_expr_ty(
     expr: &Expr,
 ) -> Option<IrTy> {
     match expr {
+        Expr::Int(_, _) => Some(IrTy::U64),
+        Expr::Bool(_, _) => Some(IrTy::Bool),
         Expr::Ident(n, _) => var_tys.get(n).cloned(),
         Expr::Field { .. } => {
             let path = crate::domain::expr_to_path(expr)?;
@@ -750,6 +754,8 @@ fn resolve_expr_ty(
             if lt.as_ref().is_some_and(is_signed_ir_ty) || rt.as_ref().is_some_and(is_signed_ir_ty)
             {
                 Some(IrTy::I64)
+            } else if lt.is_none() || rt.is_none() {
+                None
             } else if matches!(op, BinOp::Div | BinOp::Rem)
                 && matches!(rhs.as_ref(), Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
                 && lt
@@ -774,6 +780,22 @@ fn resolve_expr_ty(
                 | BinOp::Or,
             ..
         } => Some(IrTy::Bool),
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => then_body
+            .last()
+            .and_then(|s| match s {
+                Stmt::Expr(e) => resolve_expr_ty(var_tys, module, e),
+                _ => None,
+            })
+            .or_else(|| {
+                else_body.last().and_then(|s| match s {
+                    Stmt::Expr(e) => resolve_expr_ty(var_tys, module, e),
+                    _ => None,
+                })
+            }),
         _ => None,
     }
 }

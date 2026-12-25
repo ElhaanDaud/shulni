@@ -83,37 +83,46 @@ impl Interval {
         if self.is_empty() || other.is_empty() {
             return Self::bottom();
         }
-        Self::new(
-            self.lo.saturating_add(other.lo),
-            self.hi.saturating_add(other.hi),
-        )
+        let (Some(lo), Some(hi)) = (self.lo.checked_add(other.lo), self.hi.checked_add(other.hi))
+        else {
+            return Self::top();
+        };
+        Self::new(lo, hi)
     }
 
     pub fn iv_sub(self, other: Self) -> Self {
         if self.is_empty() || other.is_empty() {
             return Self::bottom();
         }
-        Self::new(
-            self.lo.saturating_sub(other.hi),
-            self.hi.saturating_sub(other.lo),
-        )
+        let (Some(lo), Some(hi)) = (self.lo.checked_sub(other.hi), self.hi.checked_sub(other.lo))
+        else {
+            return Self::top();
+        };
+        Self::new(lo, hi)
     }
 
     pub fn iv_neg(self) -> Self {
         if self.is_empty() {
             return Self::bottom();
         }
-        Self::new(self.hi.saturating_neg(), self.lo.saturating_neg())
+        let (Some(lo), Some(hi)) = (self.hi.checked_neg(), self.lo.checked_neg()) else {
+            return Self::top();
+        };
+        Self::new(lo, hi)
     }
 
     pub fn iv_mul(self, other: Self) -> Self {
         if self.is_empty() || other.is_empty() {
             return Self::bottom();
         }
-        let p1 = self.lo.saturating_mul(other.lo);
-        let p2 = self.lo.saturating_mul(other.hi);
-        let p3 = self.hi.saturating_mul(other.lo);
-        let p4 = self.hi.saturating_mul(other.hi);
+        let (Some(p1), Some(p2), Some(p3), Some(p4)) = (
+            self.lo.checked_mul(other.lo),
+            self.lo.checked_mul(other.hi),
+            self.hi.checked_mul(other.lo),
+            self.hi.checked_mul(other.hi),
+        ) else {
+            return Self::top();
+        };
         let lo = p1.min(p2).min(p3).min(p4);
         let hi = p1.max(p2).max(p3).max(p4);
         Self::new(lo, hi)
@@ -123,22 +132,17 @@ impl Interval {
         if self.is_empty() || other.is_empty() || other.contains(0) {
             return Self::top();
         }
-        let qs = [
+        let (Some(q1), Some(q2), Some(q3), Some(q4)) = (
             self.lo.checked_div(other.lo),
             self.lo.checked_div(other.hi),
             self.hi.checked_div(other.lo),
             self.hi.checked_div(other.hi),
-        ];
-        let mut lo: Option<i128> = None;
-        let mut hi: Option<i128> = None;
-        for q in qs.into_iter().flatten() {
-            lo = Some(lo.map_or(q, |v| v.min(q)));
-            hi = Some(hi.map_or(q, |v| v.max(q)));
-        }
-        match (lo, hi) {
-            (Some(l), Some(h)) => Self::new(l, h),
-            _ => Self::top(),
-        }
+        ) else {
+            return Self::top();
+        };
+        let lo = q1.min(q2).min(q3).min(q4);
+        let hi = q1.max(q2).max(q3).max(q4);
+        Self::new(lo, hi)
     }
 
     pub fn iv_rem(self, other: Self) -> Self {
@@ -173,33 +177,41 @@ impl Interval {
     }
 
     pub fn iv_shl(self, rhs: Self) -> Self {
-        if self.is_empty() || rhs.is_empty() || rhs.lo < 0 || rhs.hi > 63 {
+        if self.is_empty()
+            || rhs.is_empty()
+            || rhs.lo < 0
+            || rhs.hi > 63
+            || self.lo < 0
+            || self.hi > i128::from(u64::MAX)
+        {
             return Self::top();
         }
-        if self.lo >= 0 {
-            let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
-            let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
-            let lo = self.lo.checked_shl(s_lo).unwrap_or(0);
-            let hi = self.hi.checked_shl(s_hi).unwrap_or(i128::MAX / 4);
-            if lo <= hi {
-                return Self::new(lo, hi);
-            }
+        let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
+        let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
+        let lo = self.lo.checked_shl(s_lo).unwrap_or(0);
+        let hi = self.hi.checked_shl(s_hi).unwrap_or(i128::MAX / 4);
+        if lo <= hi {
+            return Self::new(lo, hi);
         }
         Self::top()
     }
 
     pub fn iv_shr(self, rhs: Self) -> Self {
-        if self.is_empty() || rhs.is_empty() || rhs.lo < 0 || rhs.hi > 63 {
+        if self.is_empty()
+            || rhs.is_empty()
+            || rhs.lo < 0
+            || rhs.hi > 63
+            || self.lo < 0
+            || self.hi > i128::from(u64::MAX)
+        {
             return Self::top();
         }
-        if self.lo >= 0 {
-            let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
-            let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
-            let lo = self.lo.checked_shr(s_hi).unwrap_or(0);
-            let hi = self.hi.checked_shr(s_lo).unwrap_or(self.hi);
-            if lo <= hi {
-                return Self::new(lo, hi);
-            }
+        let s_lo = u32::try_from(rhs.lo).unwrap_or(63);
+        let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
+        let lo = self.lo.checked_shr(s_hi).unwrap_or(0);
+        let hi = self.hi.checked_shr(s_lo).unwrap_or(self.hi);
+        if lo <= hi {
+            return Self::new(lo, hi);
         }
         Self::top()
     }
@@ -613,11 +625,58 @@ impl RelEnv {
                     BinOp::Add => li.iv_add(ri),
                     BinOp::Sub => li.iv_sub(ri),
                     BinOp::Mul => li.iv_mul(ri),
-                    BinOp::Div => li.iv_div(ri),
-                    BinOp::Rem => li.iv_rem(ri),
-                    BinOp::BitAnd => li.iv_bitand(ri),
-                    BinOp::Shl => li.iv_shl(ri),
-                    BinOp::Shr => li.iv_shr(ri),
+                    BinOp::Div | BinOp::Rem => {
+                        match combine_signedness(
+                            self.expr_signedness(lhs, consts),
+                            self.expr_signedness(rhs, consts),
+                        ) {
+                            Some(signed) => {
+                                let (li_c, _) = wrap_interval_64(li, signed);
+                                let (ri_c, _) = wrap_interval_64(ri, signed);
+                                if matches!(op, BinOp::Div) {
+                                    let q = li_c.iv_div(ri_c);
+                                    if signed
+                                        && li_c.contains(i128::from(i64::MIN))
+                                        && ri_c.contains(-1)
+                                    {
+                                        Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
+                                    } else {
+                                        q
+                                    }
+                                } else {
+                                    li_c.iv_rem(ri_c)
+                                }
+                            }
+                            None => {
+                                if li.lo >= 0
+                                    && li.hi <= i128::from(i64::MAX)
+                                    && ri.lo >= 0
+                                    && ri.hi <= i128::from(i64::MAX)
+                                {
+                                    if matches!(op, BinOp::Div) {
+                                        li.iv_div(ri)
+                                    } else {
+                                        li.iv_rem(ri)
+                                    }
+                                } else {
+                                    Interval::new(i128::from(i64::MIN), i128::from(u64::MAX))
+                                }
+                            }
+                        }
+                    }
+                    BinOp::BitAnd => {
+                        let (li_u, _) = wrap_interval_64(li, false);
+                        let (ri_u, _) = wrap_interval_64(ri, false);
+                        li_u.iv_bitand(ri_u)
+                    }
+                    BinOp::Shl => {
+                        let (li_u, _) = wrap_interval_64(li, false);
+                        wrap_interval_64(li_u.iv_shl(ri), false).0
+                    }
+                    BinOp::Shr => {
+                        let (li_u, _) = wrap_interval_64(li, false);
+                        li_u.iv_shr(ri)
+                    }
                     BinOp::Eq
                     | BinOp::Ne
                     | BinOp::Lt
@@ -648,21 +707,25 @@ impl RelEnv {
                         }
                     }
                 }
-                match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                        let signed =
-                            self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts);
-                        let (wrapped, no_wrap) = wrap_interval_64(iv, signed);
-                        iv = wrapped;
-                        if !no_wrap {
-                            form = None;
+                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                    match combine_signedness(
+                        self.expr_signedness(lhs, consts),
+                        self.expr_signedness(rhs, consts),
+                    ) {
+                        Some(signed) => {
+                            let (wrapped, no_wrap) = wrap_interval_64(iv, signed);
+                            iv = wrapped;
+                            if !no_wrap {
+                                form = None;
+                            }
+                        }
+                        None => {
+                            if !iv.is_empty() && !(iv.lo >= 0 && iv.hi <= i128::from(i64::MAX)) {
+                                iv = Interval::new(i128::from(i64::MIN), i128::from(u64::MAX));
+                                form = None;
+                            }
                         }
                     }
-                    BinOp::Shl => {
-                        let (wrapped, _) = wrap_interval_64(iv, false);
-                        iv = wrapped;
-                    }
-                    _ => {}
                 }
                 (iv, form)
             }
@@ -734,27 +797,51 @@ impl RelEnv {
         }
     }
 
-    fn expr_is_signed(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> bool {
+    fn expr_signedness(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> Option<bool> {
         match expr {
+            Expr::Int(_, _) | Expr::Bool(_, _) => Some(false),
             Expr::Ident(n, _) => {
-                self.ty_bounds.get(n).is_some_and(|b| b.lo < 0)
-                    || consts.get(n).is_some_and(|&v| v < 0)
+                if let Some(b) = self.ty_bounds.get(n) {
+                    Some(b.lo < 0)
+                } else {
+                    consts.get(n).map(|&v| v < 0)
+                }
             }
             Expr::Field { .. } => expr_to_path(expr)
                 .and_then(|p| self.ty_bounds.get(&p))
-                .is_some_and(|b| b.lo < 0),
-            Expr::Unary { op: UnOp::Neg, .. } => true,
+                .map(|b| b.lo < 0),
+            Expr::Unary { op: UnOp::Neg, .. } => Some(true),
             Expr::Unary {
-                op: UnOp::BitNot, ..
-            } => false,
-            Expr::Unary { expr: inner, .. } => self.expr_is_signed(inner, consts),
+                op: UnOp::BitNot | UnOp::Not,
+                ..
+            } => Some(false),
+            Expr::Bin {
+                op:
+                    BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+                    | BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            } => Some(false),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
                 rhs,
                 ..
-            } => self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts),
-            _ => false,
+            } => combine_signedness(
+                self.expr_signedness(lhs, consts),
+                self.expr_signedness(rhs, consts),
+            ),
+            _ => None,
         }
     }
 
@@ -769,13 +856,21 @@ impl RelEnv {
         if xi.is_empty() {
             return false;
         }
-        if self.expr_is_signed(sub_r, consts) || c < 0 {
-            c.checked_sub(xi.hi)
-                .is_some_and(|v| v >= i128::from(i64::MIN))
-                && c.checked_sub(xi.lo)
-                    .is_some_and(|v| v <= i128::from(i64::MAX))
-        } else {
-            c <= i128::from(u64::MAX) && xi.lo >= 0 && xi.hi <= c
+        match self.expr_signedness(sub_r, consts) {
+            Some(true) => {
+                c.checked_sub(xi.hi)
+                    .is_some_and(|v| v >= i128::from(i64::MIN))
+                    && c.checked_sub(xi.lo)
+                        .is_some_and(|v| v <= i128::from(i64::MAX))
+            }
+            Some(false) if c < 0 => {
+                c.checked_sub(xi.hi)
+                    .is_some_and(|v| v >= i128::from(i64::MIN))
+                    && c.checked_sub(xi.lo)
+                        .is_some_and(|v| v <= i128::from(i64::MAX))
+            }
+            Some(false) => c <= i128::from(u64::MAX) && xi.lo >= 0 && xi.hi <= c,
+            None => c >= 0 && c <= i128::from(i64::MAX) && xi.lo >= 0 && xi.hi <= c,
         }
     }
 
@@ -784,8 +879,13 @@ impl RelEnv {
         // `(int64_t)`. Unsigned values above `i64::MAX` wrap negative, so skip refinement there.
         let (li, _) = self.eval_interval(lhs, consts);
         let (ri, _) = self.eval_interval(rhs, consts);
-        let cmp_signed = self.expr_is_signed(lhs, consts) || self.expr_is_signed(rhs, consts);
-        if cmp_signed && (li.hi > i128::from(i64::MAX) || ri.hi > i128::from(i64::MAX)) {
+        let cmp_signed = combine_signedness(
+            self.expr_signedness(lhs, consts),
+            self.expr_signedness(rhs, consts),
+        );
+        if cmp_signed != Some(false)
+            && (li.hi > i128::from(i64::MAX) || ri.hi > i128::from(i64::MAX))
+        {
             return;
         }
 
@@ -1050,7 +1150,15 @@ impl RelEnv {
     }
 }
 
-fn wrap_interval_64(iv: Interval, signed: bool) -> (Interval, bool) {
+fn combine_signedness(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+pub(crate) fn wrap_interval_64(iv: Interval, signed: bool) -> (Interval, bool) {
     let ty_iv = if signed {
         Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
     } else {

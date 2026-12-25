@@ -1,6 +1,6 @@
 //! Path-sensitive abstract interpreter and obligation checker for `Verify Lane V1`.
 
-use crate::domain::{Interval, LinearForm, RelEnv, expr_to_path};
+use crate::domain::{Interval, LinearForm, RelEnv, expr_to_path, wrap_interval_64};
 use crate::falsify;
 use srx_sn::frontend::{BinOp, Expr, MatchArm, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
@@ -677,28 +677,45 @@ impl<'a> Analyzer<'a> {
     fn record_div(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
         let rhs_path = expr_to_path(rhs);
         let (ri, _) = env.eval_interval(rhs, &self.consts);
+        let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
+        let rhs_ty = self.resolve_ty(rhs).or_else(|| self.infer_expr_ty(rhs));
+        let is_known_unsigned = |t: &IrTy| {
+            matches!(
+                unwrap_ref_ty(t),
+                IrTy::Bool | IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64
+            )
+        };
+        let op_may_be_signed = !(lhs_ty.as_ref().is_some_and(is_known_unsigned)
+            && rhs_ty.as_ref().is_some_and(is_known_unsigned));
+        let (wrapped_rhs, rhs_no_wrap) = wrap_interval_64(ri, op_may_be_signed);
         let nz = match rhs_path {
-            Some(p) if !self.consts.contains_key(&p) => env.is_non_zero(&p),
-            _ => !ri.contains(0),
+            Some(p) if !self.consts.contains_key(&p) && rhs_no_wrap => env.is_non_zero(&p),
+            _ => !wrapped_rhs.contains(0),
         };
         let status = if nz {
-            // Also check signed MIN / -1 overflow across every signed integer width.
+            // Also check signed MIN / -1 overflow across every signed integer width,
+            // including mixed signed/unsigned 64-bit casts (`(int64_t)u`).
             let (li, _) = env.eval_interval(lhs, &self.consts);
-            let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
-            let signed_min_risk = if ri.contains(-1) {
-                match lhs_ty.as_ref().map(unwrap_ref_ty) {
-                    Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
-                    Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
-                    Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
-                    Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
-                    Some(t) if Interval::from_ir_ty(t).is_some() => false,
-                    _ => {
-                        self.is_signed_expr(lhs)
-                            && (li.contains(i128::from(i8::MIN))
-                                || li.contains(i128::from(i16::MIN))
-                                || li.contains(i128::from(i32::MIN))
-                                || li.contains(i128::from(i64::MIN)))
-                    }
+            let signed_min_risk = if op_may_be_signed {
+                let (li_s, _) = wrap_interval_64(li, true);
+                let (ri_s, _) = wrap_interval_64(ri, true);
+                if ri_s.contains(-1) {
+                    li_s.contains(i128::from(i64::MIN))
+                        || match lhs_ty.as_ref().map(unwrap_ref_ty) {
+                            Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
+                            Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
+                            Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
+                            Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
+                            None => {
+                                li.contains(i128::from(i8::MIN))
+                                    || li.contains(i128::from(i16::MIN))
+                                    || li.contains(i128::from(i32::MIN))
+                                    || li.contains(i128::from(i64::MIN))
+                            }
+                            _ => false,
+                        }
+                } else {
+                    false
                 }
             } else {
                 false
@@ -1057,13 +1074,7 @@ impl<'a> Analyzer<'a> {
                         pre_ivs.insert(m.clone(), env.interval_of(m));
                     }
                     for m in &mutated {
-                        env.invalidate_var(m);
-                        if let Some(ty) = self.var_tys.get(m).cloned()
-                            && let Some(t_iv) = Interval::from_ir_ty(&ty)
-                        {
-                            env.set_ty_bound(m, t_iv);
-                            env.set_var(m, t_iv, None);
-                        }
+                        self.rebind_mutated_prefix(&mut env, m);
                     }
                     // Sound monotone induction: preserve lower bound for wrap-free incrementing
                     // counters and upper bound for wrap-free decrementing counters.
@@ -1192,6 +1203,7 @@ impl<'a> Analyzer<'a> {
                 let _ = self.eval_expr(env, index);
                 let len = self
                     .resolve_ty(target)
+                    .or_else(|| self.infer_expr_ty(target))
                     .and_then(|t| match unwrap_ref_ty(&t) {
                         IrTy::Array(_, n) => Some(*n),
                         _ => None,
@@ -1457,7 +1469,14 @@ impl<'a> Analyzer<'a> {
         match expr {
             Expr::Int(_, _) => Some(IrTy::U64),
             Expr::Bool(_, _) => Some(IrTy::Bool),
-            Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(expr),
+            Expr::Ident(n, _) => self.resolve_ty(expr).or_else(|| {
+                self.module
+                    .consts
+                    .iter()
+                    .find(|c| c.name == *n)
+                    .map(|c| c.ty.clone())
+            }),
+            Expr::Field { .. } => self.resolve_ty(expr),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::Unary {
                 op: UnOp::Neg,
@@ -1495,6 +1514,8 @@ impl<'a> Analyzer<'a> {
                 );
                 if any_signed {
                     Some(IrTy::I64)
+                } else if lt.is_none() || rt.is_none() {
+                    None
                 } else if matches!(op, BinOp::Div | BinOp::Rem)
                     && matches!(rhs.as_ref(), Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
                     && matches!(

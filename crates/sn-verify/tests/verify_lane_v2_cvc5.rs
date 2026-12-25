@@ -1147,3 +1147,120 @@ pub fn local_result_shadow_ensures(x: U32) -> U32 ! {} ensures result >= 5 {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_signedness_mul_mixed_div_and_2d_matrix() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn signed_array_elem_add_div(a: [I64; 4]) -> I64 ! {} {
+    100 / (((a[0] + 1) / 2) + 1)
+}
+
+pub fn u64_max_mul_wrap_div() -> U64 ! {} {
+    let m: U64 = 18446744073709551615 * 18446744073709551615
+    100 / (m - 1)
+}
+
+pub fn mixed_u64_i64_div_zero(u: U64, s: I64) -> I64 ! {} {
+    if u >= 10 && s == 2 {
+        return 100 / (u / s)
+    }
+    0
+}
+
+pub fn mixed_u64_div_neg_one_min(u: U64, s: I64) -> I64 ! {} {
+    if s == -1 {
+        return u / s
+    }
+    0
+}
+
+pub fn mixed_i64_min_div_u64_max(s: I64, u: U64) -> I64 ! {} {
+    if u > 0 {
+        return s / u
+    }
+    0
+}
+
+pub fn matrix_2d_guarded(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {} requires i < 8 && j < 4 {
+    m[i][j]
+}
+
+pub fn matrix_2d_unguarded_inner(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {} requires i < 8 {
+    m[i][j]
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_9_soundness.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert_eq!(
+        smt.skipped_unsupported_obligations, 0,
+        "expected 0 skipped obligations, got {}",
+        smt.skipped_unsupported_obligations
+    );
+
+    let mat_ok: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "matrix_2d_guarded")
+        .collect();
+    assert_eq!(
+        mat_ok.len(),
+        2,
+        "expected 2 bounds queries for matrix_2d_guarded"
+    );
+    for o in &mat_ok {
+        let ans = sn_verify::cvc5::run_smt2_query(
+            &solver,
+            &o.script,
+            sn_verify::DEFAULT_RLIMIT,
+            sn_verify::DEFAULT_TIMEOUT_MS,
+        );
+        assert_eq!(
+            ans,
+            sn_verify::SolverAnswer::Unsat,
+            "expected Unsat for matrix_2d_guarded query, got {ans:?}\n{}",
+            o.script
+        );
+    }
+
+    for name in [
+        "signed_array_elem_add_div",
+        "u64_max_mul_wrap_div",
+        "mixed_u64_i64_div_zero",
+        "mixed_u64_div_neg_one_min",
+        "mixed_i64_min_div_u64_max",
+        "matrix_2d_unguarded_inner",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+    Ok(())
+}

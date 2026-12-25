@@ -1914,3 +1914,89 @@ pub fn bitnot_u8_shift_safe(x: U8) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v1_signedness_interval_mul_mixed_div_and_2d_array_bounds() -> Result<(), String> {
+    let src = "\
+pub fn signed_array_elem_add_div(a: [I64; 4]) -> I64 ! {} {
+    100 / (((a[0] + 1) / 2) + 1)
+}
+
+pub fn u64_max_mul_wrap_div() -> U64 ! {} {
+    let m: U64 = 18446744073709551615 * 18446744073709551615
+    100 / (m - 1)
+}
+
+pub fn mixed_u64_i64_div_zero(u: U64, s: I64) -> I64 ! {} {
+    if u >= 10 && s == 2 {
+        return 100 / (u / s)
+    }
+    0
+}
+
+pub fn mixed_u64_div_neg_one_min(u: U64, s: I64) -> I64 ! {} {
+    if s == -1 {
+        return u / s
+    }
+    0
+}
+
+pub fn mixed_i64_min_div_u64_max(s: I64, u: U64) -> I64 ! {} {
+    if u > 0 {
+        return s / u
+    }
+    0
+}
+
+pub fn matrix_2d_guarded(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {} requires i < 8 && j < 4 {
+    m[i][j]
+}
+
+pub fn matrix_2d_unguarded_inner(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {} requires i < 8 {
+    m[i][j]
+}
+";
+    let report = verify_source("v1_12_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "signed_array_elem_add_div",
+        "mixed_u64_i64_div_zero",
+        "mixed_u64_div_neg_one_min",
+        "mixed_i64_min_div_u64_max",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved '{name}': {rep:#?}"
+        );
+    }
+
+    for name in ["u64_max_mul_wrap_div", "matrix_2d_unguarded_inner"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    let mat_ok = report
+        .find_fn("matrix_2d_guarded")
+        .ok_or("missing matrix_2d_guarded")?;
+    assert_eq!(
+        mat_ok.verdict,
+        VerifyVerdict::Proved,
+        "expected matrix_2d_guarded proved, got {mat_ok:#?}"
+    );
+    assert_eq!(
+        mat_ok.proved, 2,
+        "expected 2 proved bounds obligations for matrix_2d_guarded, got {mat_ok:#?}"
+    );
+    Ok(())
+}

@@ -90,6 +90,7 @@ enum CaseKind {
     DivI32Guarded,
     DivI64Guarded,
     ArrIdxU32Guarded,
+    Matrix2dIdxGuarded,
     WhileSumGuarded,
     ForSumGuarded,
     EnsuresAddGuarded,
@@ -123,6 +124,11 @@ enum CaseKind {
     BuggyI8LetShl128Div,
     BuggyArrU8ElemShiftDiv,
     BuggyDivConstShiftDiv,
+    BuggySignedArrElemAddDiv,
+    BuggyU64MaxMulWrapDiv,
+    BuggyMixedU64I64DivZero,
+    BuggyMixedU64DivNegOneMin,
+    BuggyMixedI64MinDivU64Max,
 }
 
 impl CaseKind {
@@ -159,6 +165,11 @@ impl CaseKind {
                 | Self::BuggyI8LetShl128Div
                 | Self::BuggyArrU8ElemShiftDiv
                 | Self::BuggyDivConstShiftDiv
+                | Self::BuggySignedArrElemAddDiv
+                | Self::BuggyU64MaxMulWrapDiv
+                | Self::BuggyMixedU64I64DivZero
+                | Self::BuggyMixedU64DivNegOneMin
+                | Self::BuggyMixedI64MinDivU64Max
         )
     }
 }
@@ -216,12 +227,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::DivI64Guarded,
         ),
-        8 => (
-            format!(
-                "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i < {arr_len} {{\n    let a: [U64; {arr_len}] = [1; {arr_len}]\n    a[i]\n}}\n"
-            ),
-            CaseKind::ArrIdxU32Guarded,
-        ),
+        8 => {
+            if (idx / 16).is_multiple_of(2) {
+                (
+                    format!(
+                        "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i < {arr_len} {{\n    let a: [U64; {arr_len}] = [1; {arr_len}]\n    a[i]\n}}\n"
+                    ),
+                    CaseKind::ArrIdxU32Guarded,
+                )
+            } else {
+                (
+                    format!(
+                        "pub fn {fn_name}(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {{}} requires i < 8 && j < 4 {{\n    m[i][j]\n}}\n"
+                    ),
+                    CaseKind::Matrix2dIdxGuarded,
+                )
+            }
+        }
         9 => (
             format!(
                 "pub fn {fn_name}(lim: U32) -> U64 ! {{}} requires lim <= {arr_len} {{\n    let a: [U64; {arr_len}] = [2; {arr_len}]\n    let i: U32 = 0\n    let acc: U64 = 0\n    while i < lim {{\n        acc = acc + a[i]\n        i += 1\n    }}\n    acc\n}}\n"
@@ -244,22 +266,61 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => (
-            format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
-            CaseKind::BuggyDiv,
-        ),
-        13 => (
-            format!(
-                "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
+        12 => match (idx / 16) % 3 {
+            0 => (
+                format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
+                CaseKind::BuggyDiv,
             ),
-            CaseKind::BuggyShiftU32,
-        ),
-        14 => (
-            format!(
-                "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
+            1 => (
+                format!(
+                    "pub fn {fn_name}(a: [I64; 4]) -> I64 ! {{}} {{\n    100 / (((a[0] + 1) / 2) + 1)\n}}\n"
+                ),
+                CaseKind::BuggySignedArrElemAddDiv,
             ),
-            CaseKind::BuggyShiftU16,
-        ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let m: U64 = 18446744073709551615 * 18446744073709551615\n    100 / (m - 1)\n}}\n"
+                ),
+                CaseKind::BuggyU64MaxMulWrapDiv,
+            ),
+        },
+        13 => match (idx / 16) % 3 {
+            0 => (
+                format!(
+                    "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
+                ),
+                CaseKind::BuggyShiftU32,
+            ),
+            1 => (
+                format!(
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        return 100 / (u / s)\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyMixedU64I64DivZero,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if s == -1 {{\n        return u / s\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyMixedU64DivNegOneMin,
+            ),
+        },
+        14 => {
+            if (idx / 16).is_multiple_of(2) {
+                (
+                    format!(
+                        "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
+                    ),
+                    CaseKind::BuggyShiftU16,
+                )
+            } else {
+                (
+                    format!(
+                        "pub fn {fn_name}(s: I64, u: U64) -> I64 ! {{}} {{\n    if u > 0 {{\n        return s / u\n    }}\n    0\n}}\n"
+                    ),
+                    CaseKind::BuggyMixedI64MinDivU64Max,
+                )
+            }
+        }
         _ => match (idx / 16) % 27 {
             0 => (
                 format!(
@@ -632,6 +693,11 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
                     "    sink ^= sn_{name}(0u);\n    sink ^= sn_{name}({last}u);\n"
                 ));
             }
+            CaseKind::Matrix2dIdxGuarded => {
+                drv.push_str(&format!(
+                    "    {{\n        srx_arr_arr_u64_4_8_t mat_{idx} = {{{{0}}}};\n        mat_{idx}.data[0].data[0] = 11u;\n        mat_{idx}.data[7].data[3] = 99u;\n        sink ^= sn_{name}(mat_{idx}, 0u, 0u);\n        sink ^= sn_{name}(mat_{idx}, 7u, 3u);\n    }}\n"
+                ));
+            }
             CaseKind::WhileSumGuarded | CaseKind::ForSumGuarded => {
                 drv.push_str(&format!(
                     "    sink ^= sn_{name}(0u);\n    sink ^= sn_{name}({arr_len}u);\n"
@@ -671,7 +737,12 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
             | CaseKind::BuggyI8LetBitAndGt127Div
             | CaseKind::BuggyI8LetShl128Div
             | CaseKind::BuggyArrU8ElemShiftDiv
-            | CaseKind::BuggyDivConstShiftDiv => {}
+            | CaseKind::BuggyDivConstShiftDiv
+            | CaseKind::BuggySignedArrElemAddDiv
+            | CaseKind::BuggyU64MaxMulWrapDiv
+            | CaseKind::BuggyMixedU64I64DivZero
+            | CaseKind::BuggyMixedU64DivNegOneMin
+            | CaseKind::BuggyMixedI64MinDivU64Max => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

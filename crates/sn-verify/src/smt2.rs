@@ -516,6 +516,8 @@ impl<'a> SmtEmitter<'a> {
                         bits: 64,
                         signed: true,
                     })
+                } else if ls.is_none() || rs.is_none() {
+                    None
                 } else {
                     Some(SmtSort::Bv {
                         bits: 64,
@@ -615,7 +617,7 @@ impl<'a> SmtEmitter<'a> {
                 })
             }
             Expr::Index { target, .. } => {
-                let tgt = self.resolve_ty(ctx, target)?;
+                let tgt = self.resolve_expr_ty(ctx, target)?;
                 let IrTy::Array(elem, _) = unwrap_ref_ty(&tgt) else {
                     return None;
                 };
@@ -932,7 +934,7 @@ impl<'a> SmtEmitter<'a> {
                 self.walk_expr(ctx, target);
                 self.walk_expr(ctx, index);
                 let len = self
-                    .resolve_ty(ctx, target)
+                    .resolve_expr_ty(ctx, target)
                     .and_then(|t| match unwrap_ref_ty(&t) {
                         IrTy::Array(_, n) => Some(*n),
                         _ => None,
