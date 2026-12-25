@@ -963,6 +963,41 @@ fn parse_llama_chat_response(body: &str) -> Result<(String, u64, u64), String> {
     Ok((reply, p_tok, e_tok))
 }
 
+fn repair_fence_lang(arm: Arm, verifier: &str) -> &'static str {
+    match verifier {
+        "abi_size_offset" | "c11_static_assert" => "c",
+        "yaml_schema_check" => "yaml",
+        _ => arm.fence_lang(),
+    }
+}
+
+fn build_repair_prompt(
+    arm: Arm,
+    task: &TaskSpec,
+    prev_code: &str,
+    v_ok: bool,
+    v_msg: &str,
+    c_opt: Option<bool>,
+    c_msg: &str,
+) -> String {
+    let prev_snippet: String = prev_code.chars().take(1200).collect();
+    let mut diag = String::new();
+    if !v_ok {
+        let _ = write!(diag, "Verifier '{}' failed: {v_msg}. ", task.verifier);
+    }
+    if let Some(false) = c_opt {
+        let truncated: String = c_msg.chars().take(600).collect();
+        let _ = write!(diag, "Compiler diagnostics:\n{truncated}\n");
+    }
+    let fence = repair_fence_lang(arm, &task.verifier);
+    format!(
+        "Previous {} attempt for task {} ({}) failed.\n```{fence}\n{prev_snippet}\n```\n{diag}Fix ONLY the reported errors while preserving all task requirements. Emit only one ```{fence} fenced code block.",
+        arm.as_str(),
+        task.id,
+        task.title,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_single_trial(
     repo_root: &Path,
@@ -1095,21 +1130,7 @@ fn run_single_trial(
         if combined || turn == max_repair_turns {
             break;
         }
-        let mut diag = String::new();
-        if !v_ok {
-            let _ = write!(diag, "Verifier '{}' failed: {v_msg}. ", task.verifier);
-        }
-        if let Some(false) = c_opt {
-            let truncated: String = c_msg.chars().take(600).collect();
-            let _ = write!(diag, "Compiler diagnostics:\n{truncated}\n");
-        }
-        user = format!(
-            "Previous {} attempt failed.\n{diag}Fix the code and emit only one ```{} fenced code block for task {}: {}",
-            arm.as_str(),
-            arm.fence_lang(),
-            task.id,
-            task.title
-        );
+        user = build_repair_prompt(arm, task, &code, v_ok, v_msg, c_opt, &c_msg);
     }
 
     Ok(TrialRecord {
@@ -2159,6 +2180,41 @@ mod tests {
             escape_toml_path(Path::new("/tmp/a\"b\\c")),
             "/tmp/a\\\"b\\\\c"
         );
+        assert_eq!(
+            repair_fence_lang(Arm::ShulniWithGuidePull, "abi_size_offset"),
+            "c"
+        );
+        assert_eq!(
+            repair_fence_lang(Arm::ShulniWithGuidePull, "yaml_schema_check"),
+            "yaml"
+        );
+        assert_eq!(
+            repair_fence_lang(Arm::ShulniWithGuidePull, "unit_roundtrip"),
+            "sn"
+        );
+        let long_code = "a".repeat(1500);
+        let c_task = TaskSpec {
+            id: "T-01".to_owned(),
+            category: "data_layout".to_owned(),
+            title: "layout".to_owned(),
+            target_loc: 10,
+            prompt_budget_tokens: 100,
+            verifier: "abi_size_offset".to_owned(),
+        };
+        let rp = build_repair_prompt(
+            Arm::ShulniWithGuidePull,
+            &c_task,
+            &long_code,
+            false,
+            "missing sizeof",
+            Some(false),
+            "boom",
+        );
+        assert!(rp.contains("```c\n"));
+        assert!(rp.contains("missing sizeof"));
+        assert!(rp.contains("boom"));
+        assert!(rp.contains(&"a".repeat(1200)));
+        assert!(!rp.contains(&"a".repeat(1201)));
         Ok(())
     }
 }

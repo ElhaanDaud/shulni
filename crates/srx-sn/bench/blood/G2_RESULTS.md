@@ -226,6 +226,23 @@ Run 9 restricts `method-suffix` in `LLAMA_GBNF` v5 to `.index()`, `.generation()
 * **`14B` comparison:** `pass@1` rose `+3.33 pp` vs Run 8 (`37.78%` to `41.11%`), beating `raw_rust` (`38.89%`). `pqc_opacity` `pass@1` reached `80.00%` (`+13.33 pp` vs Run 8). `pass@repair` settled at `53.33%` (`-2.23 pp` vs Run 8 `55.56%`, within `3`-seed noise; beats `blood_with_guide` `14.44%` by `+38.89 pp`).
 * **Run 9 top diagnostics:** `7B`: `11` `[SYN_EXPECTED]`, `9` `[SN_NO_TRAP_VIOLATION]`, `8` `[IR_UNKNOWN_TYPE]`, `5` `[SN_MEM_02]`, `5` `[IR_CALL_ARITY]`, `4` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`. `14B`: `12` `[IR_CALL_ARITY]`, `11` `[IR_UNKNOWN_TYPE]`, `9` `[MOD_NOT_FOUND]`, `3` `[SN_NO_TRAP_VIOLATION]`, `1` `[SYN_EXPR]`, `1` `[SYN_EXPECTED]`, `1` `[MOD_UNRESOLVED]`.
 
-## 14. Follow-Up Actions
+## 14. Run 10: Stateful Repair Context (Symmetric `constrained_rust` vs GBNF v5 Shulni)
+
+Run 10 fixes two Turn-2 harness bugs in `crates/sn-xtask/src/g2.rs` (`build_repair_prompt` and `repair_fence_lang`). Turn 2 now embeds up to `1,200` chars of the previous attempt and uses the task fence language (`c`, `yaml`, or arm default). All `4` arms ran with `over_budget_turns = 0` (`<= 4,000` prompt tokens).
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Max Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `7B` `constrained_rust` (`rustc`, Ollama) | `90` | `61.11%` / `61.11%` | `64.10%` / `75.64%` | `43.33%` `[26.67%, 60.00%]` | `50.00%` `[33.33%, 65.56%]` | `20.00%` / `20.00%` | `628` | `307.1 s` |
+| `7B` `shulni_with_guide_pull` (`srx-sn`, GBNF v5) | `90` | `84.44%` / `84.44%` | `44.87%` / `46.15%` | `44.44%` `[27.78%, 60.00%]` | `45.56%` `[28.89%, 61.11%]` | `53.33%` / `60.00%` | `2,277` | `370.6 s` |
+| `14B` `constrained_rust` (`rustc`, Ollama) | `90` | `62.22%` / `62.22%` | `67.95%` / `82.05%` | `44.44%` `[27.78%, 63.33%]` | `51.11%` `[33.33%, 68.89%]` | `20.00%` / `20.00%` | `812` | `997.8 s` |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v5) | `90` | `84.44%` / `84.44%` | `41.03%` / `58.97%` | `41.11%` `[24.44%, 57.78%]` | `52.22%` `[35.56%, 67.78%]` | `80.00%` / `80.00%` | `2,412` | `1,182.6 s` |
+
+* **Zero verifier regression on Turn 2:** All `4` arms kept `0.00 pp` drop from `verifier_pass_1` to `verifier_pass_repair`. Shulni `verifier_pass_repair` rose from `74.44%` (`7B`) and `76.67%` (`14B`) in Run 9 to `84.44%` on both tiers.
+* **Symmetric `14B` result:** `shulni_with_guide_pull` (`52.22%`) beats `constrained_rust` (`51.11%`) by `+1.11 pp` on `pass@repair` and `4x` on `pqc_opacity` (`80.00%` vs `20.00%`).
+* **Diagnostic cleanliness:** Shulni produced `0` `[IR_CALL_ARITY]` on both tiers, `0` `[MOD_UNRESOLVED]` and `0` `[MOD_NOT_FOUND]` on `7B`, and `0` `[IR_BAD_METHOD]` on `14B`.
+* **Turn-1 anchoring tradeoff (`7B`):** Echoing Turn-1 code kept `7B` `verifier_pass_repair` at `84.44%` and lifted `pqc_opacity` to `60.00%` (`3x` `constrained_rust`), while anchoring `7B` `pass@repair` at `45.56%` vs `53.33%` with fresh rewrites in Run 9.
+* **Run 10 top diagnostics:** `7B` Shulni: `38` `[IR_UNKNOWN_TYPE]`, `16` `[IR_BAD_TRY]`, `13` `[SN_MEM_02]`, `1` `[SYN_EXPECTED]`. `14B` Shulni: `16` `[MOD_NOT_FOUND]`, `13` `[IR_UNKNOWN_TYPE]`, `11` `[MOD_UNRESOLVED]`, `4` `[SYN_EXPECTED]`. `7B` Rust: `6` `[E0599]`, `6` `[E0425]`, `3` `[E0384]`. `14B` Rust: `7` `[E0433]`, `6` `[E0425]`, `3` `[E0594]`, `3` `[E0277]`.
+
+## 15. Follow-Up Actions
 
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
