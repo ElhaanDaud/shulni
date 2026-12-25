@@ -209,6 +209,23 @@ Run 8 adds compact function signatures and `Enum(...)` variant lists to pull-onl
 * **`14B` recovery and compiler parity:** `14B` `pass@repair` rose `+11.12 pp` vs Run 7 (`44.44%` to `55.56%`), beating `constrained_rust` (`54.44%`) and `blood_with_guide` (`14.44%`). `compiler_pass_repair` reached `70.51%`, matching `14B` `raw_rust` (`70.51%`). It trailed Run 6 standalone (`58.89%`) by `3.33 pp` because `pkg-check` still catches real stdlib import errors.
 * **Run 8 top diagnostics:** `7B`: `16` `[SYN_EXPECTED]`, `15` `[MOD_NOT_FOUND]`, `6` `[SN_NO_TRAP_VIOLATION]`, `6` `[IR_UNKNOWN_TYPE]`, `6` `[IR_BAD_METHOD]`, `5` `[MOD_UNRESOLVED]`. `14B`: `15` `[IR_BAD_METHOD]`, `9` `[IR_UNKNOWN_TYPE]`, `3` `[MOD_UNRESOLVED]`, `3` `[MOD_NOT_FOUND]`, `2` `[SN_NO_TRAP_VIOLATION]`, `1` `[IR_BAD_TRY]`.
 
-## 13. Follow-Up Actions
+## 13. Run 9: GBNF v5 Method Whitelist and Builtin Import Hygiene
+
+Run 9 restricts `method-suffix` in `LLAMA_GBNF` v5 to `.index()`, `.generation()`, `.is_valid()`, and `.clone()` (for the `SN-INV-01` rejection fixture). It also adds explicit warnings against `sn_sys::drm`, `ArenaSlice::new`, `Bytes::new`, and importing builtins (`Secret`, `Handle`, `Bytes`). `crates/sn-xtask/src/g2.rs` stayed unchanged for an apples-to-apples comparison.
+
+* **Updated exact BPE budgets (`7B` and `14B`):** `stdlib-index = 1,357 / 2,000` (`67.9%`), `guide:slice = 285 / 400`, all other guide cards `126` to `351 / 400`, `crypto-index-slice = 174 / 260`, `blood-guide-card = 208 / 400`. Zero turns exceeded `4,000` prompt tokens.
+
+| Model / Arm (Compiler, Backend) | Trials | Verifier `pass@1` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `7B` `shulni_with_guide_pull` (`srx-sn`, GBNF v5) | `90` | `84.44%` | `44.87%` / `56.41%` | `44.44%` `[27.78%, 60.00%]` | `53.33%` `[37.78%, 68.89%]` | `53.33%` / `53.33%` | `498.9 s` |
+| `14B` `shulni_with_guide_pull` (`srx-sn`, GBNF v5) | `90` | `84.44%` | `41.03%` / `65.38%` | `41.11%` `[24.44%, 57.78%]` | `53.33%` `[36.67%, 68.89%]` | `80.00%` / `80.00%` | `1,330.0 s` |
+
+* **Complete `[IR_BAD_METHOD]` elimination:** `[IR_BAD_METHOD]` fell from `6` to `0` on `7B` (`-100.0%`) and from `15` to `0` on `14B` (`-100.0%`).
+* **Builtin import and constructor cleanup:** On `7B`, `[MOD_NOT_FOUND]` fell `15` to `1` (`-93.3%`). On `14B`, `[MOD_UNRESOLVED]` fell `3` to `1` (`-66.7%`).
+* **`7B` reaches #1 overall:** `7B` `shulni_with_guide_pull` reached **`44.44%` `pass@1` and `53.33%` `pass@repair`**, beating `constrained_rust` (`43.33% / 51.11%`), `raw_rust` (`40.00% / 44.44%`), and `blood_with_guide` (`13.33% / 13.33%`). It doubled `constrained_rust` on `pqc_opacity` (`53.33%` vs `26.67%`).
+* **`14B` comparison:** `pass@1` rose `+3.33 pp` vs Run 8 (`37.78%` to `41.11%`), beating `raw_rust` (`38.89%`). `pqc_opacity` `pass@1` reached `80.00%` (`+13.33 pp` vs Run 8). `pass@repair` settled at `53.33%` (`-2.23 pp` vs Run 8 `55.56%`, within `3`-seed noise; beats `blood_with_guide` `14.44%` by `+38.89 pp`).
+* **Run 9 top diagnostics:** `7B`: `11` `[SYN_EXPECTED]`, `9` `[SN_NO_TRAP_VIOLATION]`, `8` `[IR_UNKNOWN_TYPE]`, `5` `[SN_MEM_02]`, `5` `[IR_CALL_ARITY]`, `4` `[MOD_UNRESOLVED]`, `1` `[MOD_NOT_FOUND]`. `14B`: `12` `[IR_CALL_ARITY]`, `11` `[IR_UNKNOWN_TYPE]`, `9` `[MOD_NOT_FOUND]`, `3` `[SN_NO_TRAP_VIOLATION]`, `1` `[SYN_EXPR]`, `1` `[SYN_EXPECTED]`, `1` `[MOD_UNRESOLVED]`.
+
+## 14. Follow-Up Actions
 
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.

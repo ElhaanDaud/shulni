@@ -45,7 +45,7 @@ rules:
   effect_fn: \"@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }\"
   effect_rule: \"Use ! {} for pure fns; inside ! {...} ONLY list from [Alloc, BlockFfi, Entropy, Io, PqcKem, PqcSign, Task, Timer], then write { body }\"
   bindings_rule: \"Variables are mutable by default: write let x: U64 = 0, NEVER let mut x = 0\"
-  imports_rule: \"Standalone .sn files need no use; import ONLY exact listed sn_base/sn_sys items one per line (NEVER invent modules like sn_sys::drm, NEVER import builtins like Secret, NEVER write use a::{b, c})\"
+  imports_rule: \"Standalone .sn files need no use; import ONLY exact listed sn_base/sn_sys items one per line (NEVER invent sn_sys::drm, ArenaSlice::new, or Bytes::new; NEVER import builtins Secret/Handle/Bytes; NEVER write use a::{b, c})\"
   types_rule: \"ArenaSlice, FrameArena, SlabPool are non-generic builtins; declare other custom struct/enum/const locally or import via use; NEVER write &[T], [T], (), tuples, or lowercase types (u8/u32/bool); @allow_secret is valid ONLY on extern fn\"
   methods_rule: \"Only Handle<T> has methods (.index(), .generation(), .is_valid()); use free functions or match, NEVER .len(), .is_ok(), .is_err(), .unwrap()\"
   no_trap_rule: \"Mark a fn @no_trap ONLY when every callee is also @no_trap (omit @no_trap when calling extern or helper fns)\"
@@ -395,7 +395,7 @@ unary ::= ("-" | "!" | "~" | "&" ws ("mut" ws1)?) ws unary | postfix
 
 postfix ::= primary (ws (try-suffix | method-suffix | field-suffix | index-suffix))*
 try-suffix ::= "?"
-method-suffix ::= "." ident ws "(" ws arg-list? ws ")"
+method-suffix ::= "." ("index" | "generation" | "is_valid" | "clone") ws "(" ws ")"
 field-suffix ::= "." ident
 index-suffix ::= "[" ws expr ws "]"
 
@@ -815,7 +815,7 @@ crate: sn-base
 summary: \"Bounded bump-arena slices (FrameArena256, ArenaSlice 16 B, SliceError).\"
 apis: [\"arena_new(U32)->FrameArena256\", \"arena_alloc_zeroed(&mut FrameArena256, U32)->Result<ArenaSlice,SliceError>\", \"arena_validate_slice(&FrameArena256, ArenaSlice)->Result<U32,SliceError>\", \"arena_write_byte(&mut FrameArena256, ArenaSlice, U32, U8)->Result<U32,SliceError>\", \"arena_read_byte(&FrameArena256, ArenaSlice, U32)->Result<U8,SliceError>\", \"arena_remaining(&FrameArena256)->U32\", \"arena_reset(&mut FrameArena256)->Unit\"]
 variants: \"SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow)\"
-invariants: \"Bounds-checked; import any type/enum you name (never invent SliceError variants).\"
+invariants: \"Bounds-checked; create ArenaSlice via arena_alloc_zeroed (never ArenaSlice::new) and import any enum/type you name.\"
 example: |
   use sn_base::slice::arena_new
   use sn_base::slice::arena_reset

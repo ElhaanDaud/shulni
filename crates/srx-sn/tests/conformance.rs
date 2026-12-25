@@ -9230,6 +9230,7 @@ fn g2_llama_gbnf_export_validates_and_matches_cli() -> Result<(), String> {
     assert!(gbnf.contains("fn-attrs ::="));
     assert!(gbnf.contains("type-ident ::= [A-Z] [A-Za-z0-9_]*"));
     assert!(gbnf.contains("type-path ::= type-ident"));
+    assert!(gbnf.contains("method-suffix ::= \".\" (\"index\" | \"generation\" | \"is_valid\" | \"clone\") ws \"(\" ws \")\""));
 
     let bin = env!("CARGO_BIN_EXE_srx-sn");
     let out = Command::new(bin)
