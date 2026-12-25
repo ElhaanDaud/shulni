@@ -1400,3 +1400,126 @@ pub fn return_local_result_bad() -> U32 ! {} ensures result >= 5 {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_short_circuit_lhs_mut_for_end_mut_and_match_call() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 10
+    10
+}
+
+extern fn ext_res_u8(x: U8) -> Result<U8, U32> ! {}
+
+pub fn and_lhs_mut_div_trap(b: &mut BoxVal) -> Bool ! {} requires b.val == 1 {
+    (b.val != 0 && reset_box(&mut b) == 0) && (100 / b.val > 0)
+}
+
+pub fn or_lhs_mut_div_trap(b: &mut BoxVal) -> Bool ! {} requires b.val == 1 {
+    (b.val == 0 || reset_box(&mut b) != 0) || (100 / b.val > 0)
+}
+
+pub fn for_end_mutates_start_trap(b: &mut BoxVal) -> U32 ! {} requires b.val == 1 {
+    for i in b.val..set_box_10(&mut b) {
+        if b.val >= 10 {
+            return 10 / 0
+        }
+    }
+    0
+}
+
+pub fn match_call_u8_shift_trap(x: U8) -> U64 ! {} {
+    match ext_res_u8(x) {
+        Ok(v) => v << 8,
+        Err(_) => 0,
+    }
+}
+
+pub fn match_call_u8_shift_safe(x: U8) -> U64 ! {} {
+    match ext_res_u8(x) {
+        Ok(v) => v << 7,
+        Err(_) => 0,
+    }
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_11_soundness.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert_eq!(
+        smt.skipped_unsupported_obligations, 0,
+        "expected 0 skipped obligations, got {}",
+        smt.skipped_unsupported_obligations
+    );
+
+    let safe_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "match_call_u8_shift_safe")
+        .collect();
+    assert_eq!(
+        safe_obls.len(),
+        1,
+        "expected 1 query for match_call_u8_shift_safe, got {}",
+        safe_obls.len()
+    );
+    let safe_ans = sn_verify::cvc5::run_smt2_query(
+        &solver,
+        &safe_obls[0].script,
+        sn_verify::DEFAULT_RLIMIT,
+        sn_verify::DEFAULT_TIMEOUT_MS,
+    );
+    assert_eq!(
+        safe_ans,
+        sn_verify::SolverAnswer::Unsat,
+        "expected Unsat for match_call_u8_shift_safe, got {safe_ans:?}\n{}",
+        safe_obls[0].script
+    );
+
+    for name in [
+        "and_lhs_mut_div_trap",
+        "or_lhs_mut_div_trap",
+        "for_end_mutates_start_trap",
+        "match_call_u8_shift_trap",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+    Ok(())
+}

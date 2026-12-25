@@ -2118,3 +2118,83 @@ pub fn return_local_result_bad() -> U32 ! {} ensures result >= 5 {
     );
     Ok(())
 }
+
+#[test]
+fn v1_short_circuit_lhs_mut_for_end_mut_and_match_call_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 10
+    10
+}
+
+extern fn ext_res_u8(x: U8) -> Result<U8, U32> ! {}
+
+pub fn and_lhs_mut_div_trap(b: &mut BoxVal) -> Bool ! {} requires b.val == 1 {
+    (b.val != 0 && reset_box(&mut b) == 0) && (100 / b.val > 0)
+}
+
+pub fn or_lhs_mut_div_trap(b: &mut BoxVal) -> Bool ! {} requires b.val == 1 {
+    (b.val == 0 || reset_box(&mut b) != 0) || (100 / b.val > 0)
+}
+
+pub fn for_end_mutates_start_trap(b: &mut BoxVal) -> U32 ! {} requires b.val == 1 {
+    for i in b.val..set_box_10(&mut b) {
+        if b.val >= 10 {
+            return 10 / 0
+        }
+    }
+    0
+}
+
+pub fn match_call_u8_shift_trap(x: U8) -> U64 ! {} {
+    match ext_res_u8(x) {
+        Ok(v) => v << 8,
+        Err(_) => 0,
+    }
+}
+
+pub fn match_call_u8_shift_safe(x: U8) -> U64 ! {} {
+    match ext_res_u8(x) {
+        Ok(v) => v << 7,
+        Err(_) => 0,
+    }
+}
+";
+    let report = verify_source("v1_14_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "and_lhs_mut_div_trap",
+        "or_lhs_mut_div_trap",
+        "for_end_mutates_start_trap",
+        "match_call_u8_shift_trap",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved '{name}': {rep:#?}"
+        );
+    }
+
+    let safe = report
+        .find_fn("match_call_u8_shift_safe")
+        .ok_or("missing match_call_u8_shift_safe")?;
+    assert_eq!(
+        safe.verdict,
+        VerifyVerdict::Proved,
+        "expected match_call_u8_shift_safe proved, got {safe:#?}"
+    );
+    Ok(())
+}

@@ -186,14 +186,22 @@ impl<'a> Analyzer<'a> {
                 break;
             }
             let _ = self.eval_expr(&mut env, &ct.expr);
+            let mut cond_muts = BTreeSet::new();
+            collect_expr_mutated(&ct.expr, &mut cond_muts);
             let mut fail_env = env.clone();
             fail_env.refine_cond(&ct.expr, false, &self.consts);
+            for m in &cond_muts {
+                self.rebind_mutated_prefix(&mut fail_env, m);
+            }
             if !fail_env.unreachable {
                 let _ = self.eval_expr(&mut fail_env, fb);
                 // Per rfc-seam-contracts.md: `ensures` skips on guard failure.
                 self.record_return_val(&fail_env, fb);
             }
             env.refine_cond(&ct.expr, true, &self.consts);
+            for m in &cond_muts {
+                self.rebind_mutated_prefix(&mut env, m);
+            }
         }
         env
     }
@@ -1057,9 +1065,12 @@ impl<'a> Analyzer<'a> {
                             body_env.set_ty_bound(var, t_iv);
                         }
                         body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
+                        let mut end_muts = BTreeSet::new();
+                        collect_expr_mutated(end, &mut end_muts);
                         if lo_kept
                             && let Some(LinearForm::Alias(ls)) = lo_form
                             && !path_is_mutated(&ls, &mutated)
+                            && !path_is_mutated(&ls, &end_muts)
                         {
                             body_env.add_diff(&ls, var, 0);
                         }
@@ -1229,8 +1240,13 @@ impl<'a> Analyzer<'a> {
                 let _ = self.eval_expr(env, lhs);
                 match op {
                     BinOp::And => {
+                        let mut lhs_muts = BTreeSet::new();
+                        collect_expr_mutated(lhs, &mut lhs_muts);
                         let mut refined = env.clone();
                         refined.refine_cond(lhs, true, &self.consts);
+                        for m in &lhs_muts {
+                            self.rebind_mutated_prefix(&mut refined, m);
+                        }
                         let _ = self.eval_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
                         collect_expr_mutated(rhs, &mut rhs_muts);
@@ -1239,8 +1255,13 @@ impl<'a> Analyzer<'a> {
                         }
                     }
                     BinOp::Or => {
+                        let mut lhs_muts = BTreeSet::new();
+                        collect_expr_mutated(lhs, &mut lhs_muts);
                         let mut refined = env.clone();
                         refined.refine_cond(lhs, false, &self.consts);
+                        for m in &lhs_muts {
+                            self.rebind_mutated_prefix(&mut refined, m);
+                        }
                         let _ = self.eval_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
                         collect_expr_mutated(rhs, &mut rhs_muts);
@@ -1444,11 +1465,13 @@ impl<'a> Analyzer<'a> {
                 collect_expr_mutated(cond, &mut cond_muts);
                 let mut t_env = env.clone();
                 t_env.refine_cond(cond, true, &self.consts);
+                self.refine_result_pred(&mut t_env, cond, true);
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut t_env, m);
                 }
                 let mut e_env = env.clone();
                 e_env.refine_cond(cond, false, &self.consts);
+                self.refine_result_pred(&mut e_env, cond, false);
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut e_env, m);
                 }

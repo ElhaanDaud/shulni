@@ -135,6 +135,10 @@ enum CaseKind {
     BuggyIndexAssignShiftU8,
     BuggyIndexAssignI64MinDiv,
     BuggyMixedDivAssignZero,
+    BuggyAndLhsMutDiv,
+    BuggyOrLhsMutDiv,
+    BuggyForEndMutStartDiv,
+    BuggyMatchCallU8Shift,
 }
 
 impl CaseKind {
@@ -181,6 +185,10 @@ impl CaseKind {
                 | Self::BuggyIndexAssignShiftU8
                 | Self::BuggyIndexAssignI64MinDiv
                 | Self::BuggyMixedDivAssignZero
+                | Self::BuggyAndLhsMutDiv
+                | Self::BuggyOrLhsMutDiv
+                | Self::BuggyForEndMutStartDiv
+                | Self::BuggyMatchCallU8Shift
         )
     }
 }
@@ -288,7 +296,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::EnsuresAddGuarded,
             )
         }
-        12 => match (idx / 16) % 4 {
+        12 => match (idx / 16) % 5 {
             0 => (
                 format!("pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} {{\n    a / b\n}}\n"),
                 CaseKind::BuggyDiv,
@@ -305,14 +313,20 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyU64MaxMulWrapDiv,
             ),
-            _ => (
+            3 => (
                 format!(
                     "pub fn {fn_name}(a: &mut [U8; 4], s: U32) -> Unit ! {{}} requires s < 16 {{\n    a[0] <<= s\n}}\n"
                 ),
                 CaseKind::BuggyIndexAssignShiftU8,
             ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> Bool ! {{}} requires b.val == 1 {{\n    (b.val != 0 && reset_box(&mut b) == 0) && (100 / b.val > 0)\n}}\n"
+                ),
+                CaseKind::BuggyAndLhsMutDiv,
+            ),
         },
-        13 => match (idx / 16) % 5 {
+        13 => match (idx / 16) % 6 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U32, s: U32) -> U64 ! {{}} requires s < 40 {{\n    x << s\n}}\n"
@@ -337,14 +351,20 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyIndexAssignI64MinDiv,
             ),
-            _ => (
+            4 => (
                 format!(
                     "pub fn {fn_name}(u: U64, s: I64) -> U64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        u /= s\n        return 100 / u\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyMixedDivAssignZero,
             ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> Bool ! {{}} requires b.val == 1 {{\n    (b.val == 0 || reset_box(&mut b) != 0) || (100 / b.val > 0)\n}}\n"
+                ),
+                CaseKind::BuggyOrLhsMutDiv,
+            ),
         },
-        14 => match (idx / 16) % 4 {
+        14 => match (idx / 16) % 6 {
             0 => (
                 format!(
                     "pub fn {fn_name}(x: U16, s: U32) -> U64 ! {{}} requires s < 20 {{\n    x << s\n}}\n"
@@ -363,11 +383,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggySelfAssignIncDiv,
             ),
-            _ => (
+            3 => (
                 format!(
                     "pub fn {fn_name}(a: &mut [U64; 4], d: U64) -> Unit ! {{}} {{\n    a[0] /= d\n}}\n"
                 ),
                 CaseKind::BuggyIndexAssignDivZero,
+            ),
+            4 => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    for i in b.val..set_box_10(&mut b) {{\n        if b.val >= 10 {{\n            return 10 / 0\n        }}\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyForEndMutStartDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    match mk_res_u8(x) {{\n        Ok(v) => v << 8,\n        Err(_) => 0,\n    }}\n}}\n"
+                ),
+                CaseKind::BuggyMatchCallU8Shift,
             ),
         },
         _ => match (idx / 16) % 27 {
@@ -554,6 +586,15 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
     0
 }
 
+fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 10
+    10
+}
+
+fn mk_res_u8(x: U8) -> Result<U8, U32> ! {} {
+    Ok(x)
+}
+
 fn guarded_nz(x: U32) -> U32 ! {} requires x > 0 else 0 ensures result >= 1 {
     x
 }
@@ -572,11 +613,11 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
         cases.push((idx, name, src, kind));
     }
 
-    // Verify `V1` and `emit_source_smt2` over all 500 generated functions + 3 helpers.
+    // Verify `V1` and `emit_source_smt2` over all 500 generated functions + 5 helpers.
     let v1_report =
         sn_verify::verify_source("soundness500.sn", &combined_sn, &VerifyConfig::default())
             .map_err(|d| format!("check failed: {d:?}"))?;
-    assert_eq!(v1_report.functions.len(), 503);
+    assert_eq!(v1_report.functions.len(), 505);
 
     let smt_report = emit_source_smt2(
         "soundness500.sn",
@@ -801,7 +842,11 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
             | CaseKind::BuggyIndexAssignDivZero
             | CaseKind::BuggyIndexAssignShiftU8
             | CaseKind::BuggyIndexAssignI64MinDiv
-            | CaseKind::BuggyMixedDivAssignZero => {}
+            | CaseKind::BuggyMixedDivAssignZero
+            | CaseKind::BuggyAndLhsMutDiv
+            | CaseKind::BuggyOrLhsMutDiv
+            | CaseKind::BuggyForEndMutStartDiv
+            | CaseKind::BuggyMatchCallU8Shift => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

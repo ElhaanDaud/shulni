@@ -418,6 +418,23 @@ impl<'a> SmtEmitter<'a> {
                     _ => None,
                 }
             }
+            Expr::Call { callee, .. } => self
+                .module
+                .functions
+                .iter()
+                .find(|f| f.name == *callee)
+                .map(|f| f.ret_ty.clone())
+                .or_else(|| {
+                    self.module
+                        .externs
+                        .iter()
+                        .find(|e| e.name == *callee)
+                        .map(|e| e.ret_ty.clone())
+                }),
+            Expr::Try(inner, _) => match self.resolve_expr_ty(ctx, inner)? {
+                IrTy::Result(ok, _) => Some(*ok),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -950,8 +967,11 @@ impl<'a> SmtEmitter<'a> {
                 self.walk_expr(ctx, lhs);
                 match op {
                     BinOp::And => {
+                        let mut lhs_muts = BTreeSet::new();
+                        collect_expr_mutated(lhs, &mut lhs_muts);
                         let mut refined = ctx.clone();
-                        if let Some(lt) = self.encode_expr(&mut refined, lhs)
+                        if lhs_muts.is_empty()
+                            && let Some(lt) = self.encode_expr(&mut refined, lhs)
                             && lt.sort == SmtSort::Bool
                         {
                             refined.asserts.push(lt.expr);
@@ -964,8 +984,11 @@ impl<'a> SmtEmitter<'a> {
                         }
                     }
                     BinOp::Or => {
+                        let mut lhs_muts = BTreeSet::new();
+                        collect_expr_mutated(lhs, &mut lhs_muts);
                         let mut refined = ctx.clone();
-                        if let Some(lt) = self.encode_expr(&mut refined, lhs)
+                        if lhs_muts.is_empty()
+                            && let Some(lt) = self.encode_expr(&mut refined, lhs)
                             && lt.sort == SmtSort::Bool
                         {
                             refined.asserts.push(format!("(not {})", lt.expr));
@@ -1066,7 +1089,7 @@ impl<'a> SmtEmitter<'a> {
                 scrutinee, arms, ..
             } => {
                 self.walk_expr(ctx, scrutinee);
-                let scrut_ty = self.resolve_ty(ctx, scrutinee);
+                let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
                 let mut mutated = BTreeSet::new();
                 for arm in arms {
                     let mut arm_ctx = ctx.clone();
@@ -1287,8 +1310,8 @@ impl<'a> SmtEmitter<'a> {
                     ..
                 } => {
                     self.walk_expr(ctx, start);
-                    self.walk_expr(ctx, end);
                     let s_enc = self.encode_expr(ctx, start);
+                    self.walk_expr(ctx, end);
                     let e_enc = self.encode_expr(ctx, end);
                     let is_signed = matches!(
                         s_enc.as_ref().map(|t| t.sort),
@@ -1452,10 +1475,15 @@ impl<'a> SmtEmitter<'a> {
             }
             if let Some(ref fb) = ct.fallback {
                 self.walk_expr(&mut ctx, &ct.expr);
-                let g_smt = self
-                    .encode_expr(&mut ctx, &ct.expr)
-                    .filter(|t| t.sort == SmtSort::Bool)
-                    .map(|t| t.expr);
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(&ct.expr, &mut cond_muts);
+                let g_smt = if cond_muts.is_empty() {
+                    self.encode_expr(&mut ctx, &ct.expr)
+                        .filter(|t| t.sort == SmtSort::Bool)
+                        .map(|t| t.expr)
+                } else {
+                    None
+                };
                 let mut fail_ctx = ctx.clone();
                 if let Some(ref g) = g_smt {
                     fail_ctx.asserts.push(format!("(not {g})"));
