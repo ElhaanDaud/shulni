@@ -1423,3 +1423,85 @@ pub fn while_nested_inner_break_preserves_outer_exit() -> U32 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v1_signed_for_range_mut_bound_match_and_let_shadow_soundness() -> Result<(), String> {
+    let src = "\
+extern fn ext_i64() -> I64 ! {}
+
+pub fn signed_for_trap() -> I64 ! {} {
+    for i in -5..5 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn for_mut_end_trap() -> U64 ! {} {
+    let n: U64 = 10
+    for i in 0..n {
+        let q: U64 = 10 / (n - i)
+        n = 1
+    }
+    0
+}
+
+pub fn match_shadow(r: Result<U32, U32>) -> U32 ! {} {
+    let x: U32 = 1
+    match r {
+        Ok(x) => 10 / x,
+        Err(_) => 0,
+    }
+}
+
+pub fn let_shadow_signed() -> I64 ! {} {
+    let x: U32 = 1
+    let x = ext_i64()
+    if x < 0 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn outer_i32_after_for(a: I32) -> I32 ! {} {
+    let i: I32 = a
+    for i in 0..5 {
+        let _u: U64 = i
+    }
+    i << 32
+}
+";
+    let report = verify_source("for_match_shadow.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in ["signed_for_trap", "for_mut_end_trap"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    let ms = report
+        .find_fn("match_shadow")
+        .ok_or("missing match_shadow")?;
+    assert_eq!(
+        ms.verdict,
+        VerifyVerdict::Unknown,
+        "expected 'match_shadow' unknown, got {ms:#?}"
+    );
+
+    for name in ["let_shadow_signed", "outer_i32_after_for"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "must not prove '{name}', got {rep:#?}"
+        );
+    }
+    Ok(())
+}

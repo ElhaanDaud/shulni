@@ -6,7 +6,7 @@
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, borrow_mut_root,
     build_module_summaries, collect_expr_mutated, collect_mutated, eval_const_i128,
-    is_opaque_secret_fn, stmts_contain_break, unwrap_ref_ty,
+    is_opaque_secret_fn, match_arm_binding_ty, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -335,6 +335,42 @@ impl<'a> SmtEmitter<'a> {
         }
     }
 
+    fn declare_fresh_ty(&self, ctx: &mut FnCtx, path: &str, ty: &IrTy, depth: usize) {
+        if depth > MAX_STRUCT_DEPTH {
+            return;
+        }
+        ctx.var_tys.insert(path.to_owned(), ty.clone());
+        let inner = unwrap_ref_ty(ty);
+        if let Some(sort) = SmtSort::from_ir_ty(inner) {
+            let sym = ctx.fresh_sym(path, sort);
+            ctx.ssa.insert(path.to_owned(), (sym, sort));
+            return;
+        }
+        match inner {
+            IrTy::Handle(_) => {
+                let u32_sort = SmtSort::Bv {
+                    bits: 32,
+                    signed: false,
+                };
+                let idx_path = format!("{path}.__idx");
+                let idx_sym = ctx.fresh_sym(&idx_path, u32_sort);
+                ctx.ssa.insert(idx_path, (idx_sym, u32_sort));
+                let gen_path = format!("{path}.__gen");
+                let gen_sym = ctx.fresh_sym(&gen_path, u32_sort);
+                ctx.ssa.insert(gen_path, (gen_sym, u32_sort));
+            }
+            IrTy::Named(sname) => {
+                if let Some(st) = self.module.structs.iter().find(|s| &s.name == sname) {
+                    for f in &st.fields {
+                        let fpath = format!("{path}.{}", f.name);
+                        self.declare_fresh_ty(ctx, &fpath, &f.ty, depth + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn resolve_ty(&self, ctx: &FnCtx, expr: &Expr) -> Option<IrTy> {
         let path = expr_to_path(expr)?;
         if let Some(ty) = ctx.var_tys.get(&path) {
@@ -407,6 +443,10 @@ impl<'a> SmtEmitter<'a> {
                     signed: false,
                 })
             }
+            Expr::Unary { op: UnOp::Neg, .. } => Some(SmtSort::Bv {
+                bits: 64,
+                signed: true,
+            }),
             Expr::Index { target, .. } => {
                 let tgt = self.resolve_ty(ctx, target)?;
                 match unwrap_ref_ty(&tgt) {
@@ -916,9 +956,19 @@ impl<'a> SmtEmitter<'a> {
                 scrutinee, arms, ..
             } => {
                 self.walk_expr(ctx, scrutinee);
+                let scrut_ty = self.resolve_ty(ctx, scrutinee);
                 let mut mutated = BTreeSet::new();
                 for arm in arms {
                     let mut arm_ctx = ctx.clone();
+                    if let Some(b) = &arm.binding {
+                        arm_ctx.remove_prefix(b);
+                        if let Some(b_ty) = scrut_ty
+                            .as_ref()
+                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
+                        {
+                            self.declare_fresh_ty(&mut arm_ctx, b, &b_ty, 0);
+                        }
+                    }
                     self.walk_expr(&mut arm_ctx, &arm.expr);
                     collect_expr_mutated(&arm.expr, &mut mutated);
                 }
@@ -1088,28 +1138,47 @@ impl<'a> SmtEmitter<'a> {
                     self.walk_expr(ctx, end);
                     let s_enc = self.encode_expr(ctx, start);
                     let e_enc = self.encode_expr(ctx, end);
+                    let is_signed = matches!(
+                        s_enc.as_ref().map(|t| t.sort),
+                        Some(SmtSort::Bv { signed: true, .. })
+                    ) || matches!(
+                        e_enc.as_ref().map(|t| t.sort),
+                        Some(SmtSort::Bv { signed: true, .. })
+                    ) || self
+                        .infer_expr_sort(ctx, start)
+                        .is_some_and(|s| matches!(s, SmtSort::Bv { signed: true, .. }))
+                        || self
+                            .infer_expr_sort(ctx, end)
+                            .is_some_and(|s| matches!(s, SmtSort::Bv { signed: true, .. }));
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &mut mutated);
                     for m in &mutated {
                         ctx.havoc_prefix(m);
                     }
                     let mut b_ctx = ctx.clone();
-                    let u64_sort = SmtSort::Bv {
+                    b_ctx.remove_prefix(var);
+                    let loop_sort = SmtSort::Bv {
                         bits: 64,
-                        signed: false,
+                        signed: is_signed,
                     };
-                    let iv_sym = b_ctx.fresh_sym(var, u64_sort);
-                    b_ctx.var_tys.insert(var.clone(), IrTy::U64);
-                    b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), u64_sort));
+                    let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                    let (ge_op, lt_op) = if is_signed {
+                        ("bvsge", "bvslt")
+                    } else {
+                        ("bvuge", "bvult")
+                    };
+                    let iv_sym = b_ctx.fresh_sym(var, loop_sort);
+                    b_ctx.var_tys.insert(var.clone(), loop_ty);
+                    b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), loop_sort));
                     if let Some(ref st) = s_enc
-                        && let Some(sc) = coerce_term_to_sort(st, u64_sort)
+                        && let Some(sc) = coerce_term_to_sort(st, loop_sort)
                     {
-                        b_ctx.asserts.push(format!("(bvuge {iv_sym} {sc})"));
+                        b_ctx.asserts.push(format!("({ge_op} {iv_sym} {sc})"));
                     }
                     if let Some(ref et) = e_enc
-                        && let Some(ec) = coerce_term_to_sort(et, u64_sort)
+                        && let Some(ec) = coerce_term_to_sort(et, loop_sort)
                     {
-                        b_ctx.asserts.push(format!("(bvult {iv_sym} {ec})"));
+                        b_ctx.asserts.push(format!("({lt_op} {iv_sym} {ec})"));
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);
                 }

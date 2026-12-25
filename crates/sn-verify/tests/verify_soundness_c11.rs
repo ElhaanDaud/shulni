@@ -105,6 +105,9 @@ enum CaseKind {
     BuggyU8AddGt255,
     BuggyU8Ne256,
     BuggyWhileBreakDiv,
+    BuggySignedForRangeDiv,
+    BuggyForMutEndDiv,
+    BuggyMatchShadowDiv,
 }
 
 impl CaseKind {
@@ -123,6 +126,9 @@ impl CaseKind {
                 | Self::BuggyU8AddGt255
                 | Self::BuggyU8Ne256
                 | Self::BuggyWhileBreakDiv
+                | Self::BuggySignedForRangeDiv
+                | Self::BuggyForMutEndDiv
+                | Self::BuggyMatchShadowDiv
         )
     }
 }
@@ -224,7 +230,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 9 {
+        _ => match (idx / 16) % 12 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -273,11 +279,29 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyU8Ne256,
             ),
-            _ => (
+            8 => (
                 format!(
                     "pub fn {fn_name}() -> U32 ! {{}} {{\n    let i: U32 = 0\n    while i < 10 {{\n        break\n    }}\n    if i < 10 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyWhileBreakDiv,
+            ),
+            9 => (
+                format!(
+                    "pub fn {fn_name}() -> I64 ! {{}} {{\n    for i in -3..3 {{\n        let _q: I64 = 10 / i\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggySignedForRangeDiv,
+            ),
+            10 => (
+                format!(
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let n: U64 = 4\n    for i in 0..n {{\n        let q: U64 = 10 / (n - i)\n        n = 1\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyForMutEndDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(a: U32) -> U32 ! {{}} {{\n    let x: U32 = 1\n    let r: Result<U32, U32> = Ok(a)\n    match r {{\n        Ok(x) => 10 / x,\n        Err(_) => 0,\n    }}\n}}\n"
+                ),
+                CaseKind::BuggyMatchShadowDiv,
             ),
         },
     };
@@ -497,7 +521,10 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyUnguardedSubSum
             | CaseKind::BuggyU8AddGt255
             | CaseKind::BuggyU8Ne256
-            | CaseKind::BuggyWhileBreakDiv => {}
+            | CaseKind::BuggyWhileBreakDiv
+            | CaseKind::BuggySignedForRangeDiv
+            | CaseKind::BuggyForMutEndDiv
+            | CaseKind::BuggyMatchShadowDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

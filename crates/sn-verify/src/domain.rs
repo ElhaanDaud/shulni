@@ -474,6 +474,12 @@ impl RelEnv {
         self.result_ok_facts = next_ok;
     }
 
+    pub fn clear_ty_bounds(&mut self, prefix: &str) {
+        let dot_prefix = format!("{prefix}.");
+        self.ty_bounds
+            .retain(|k, _| k != prefix && !k.starts_with(&dot_prefix));
+    }
+
     pub fn join(&self, other: &Self) -> Self {
         if self.unreachable {
             return other.clone();

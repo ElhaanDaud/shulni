@@ -497,22 +497,53 @@ impl<'a> Interp<'a> {
                 body,
                 ..
             } => {
-                let lo = self.eval_expr(start)?.as_i128().ok_or(Flow::Abort)?;
-                let hi = self.eval_expr(end)?.as_i128().ok_or(Flow::Abort)?;
+                let is_signed = self.expr_is_signed(start) || self.expr_is_signed(end);
+                let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                let lo_raw = self.eval_expr(start)?.as_i128().ok_or(Flow::Abort)?;
+                let hi_raw = self.eval_expr(end)?.as_i128().ok_or(Flow::Abort)?;
+                let lo = interpret_model_int(lo_raw, &loop_ty)
+                    .and_then(|v| v.as_i128())
+                    .ok_or(Flow::Abort)?;
+                let hi = interpret_model_int(hi_raw, &loop_ty)
+                    .and_then(|v| v.as_i128())
+                    .ok_or(Flow::Abort)?;
+                let prev_val = self.env.get(var).cloned();
+                let prev_ty = self.var_tys.insert(var.clone(), loop_ty);
+                let mut result: Result<Option<Val>, Flow> = Ok(None);
                 let mut cur = lo;
                 while cur < hi {
                     if !self.tick() {
-                        return Err(Flow::Abort);
+                        result = Err(Flow::Abort);
+                        break;
                     }
                     self.env.insert(var.clone(), Val::Int(cur));
                     match self.eval_block_val(body) {
                         Ok(_) | Err(Flow::Continue) => {}
                         Err(Flow::Break) => break,
-                        Err(other) => return Err(other),
+                        Err(other) => {
+                            result = Err(other);
+                            break;
+                        }
                     }
                     cur = cur.saturating_add(1);
                 }
-                Ok(None)
+                match prev_val {
+                    Some(v) => {
+                        self.env.insert(var.clone(), v);
+                    }
+                    None => {
+                        self.env.remove(var);
+                    }
+                }
+                match prev_ty {
+                    Some(t) => {
+                        self.var_tys.insert(var.clone(), t);
+                    }
+                    None => {
+                        self.var_tys.remove(var);
+                    }
+                }
+                result
             }
             Stmt::While { cond, body, .. } => {
                 loop {

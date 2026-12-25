@@ -2,7 +2,7 @@
 
 use crate::domain::{Interval, LinearForm, RelEnv, expr_to_path};
 use crate::falsify;
-use srx_sn::frontend::{BinOp, Expr, Stmt};
+use srx_sn::frontend::{BinOp, Expr, MatchArm, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -669,12 +669,14 @@ impl<'a> Analyzer<'a> {
     }
 
     fn is_signed_expr(&self, expr: &Expr) -> bool {
-        self.resolve_ty(expr).is_some_and(|t| {
-            matches!(
-                unwrap_ref_ty(&t),
-                IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
-            )
-        })
+        self.resolve_ty(expr)
+            .or_else(|| self.infer_expr_ty(expr))
+            .is_some_and(|t| {
+                matches!(
+                    unwrap_ref_ty(&t),
+                    IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+                )
+            })
     }
 
     fn record_shift(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
@@ -754,6 +756,10 @@ impl<'a> Analyzer<'a> {
                     } else {
                         self.infer_expr_ty(value)
                     };
+                    let dot_prefix = format!("{name}.");
+                    self.var_tys
+                        .retain(|k, _| k != name && !k.starts_with(&dot_prefix));
+                    env.clear_ty_bounds(name);
                     if let Some(ir_ty) = resolved_ty {
                         self.var_tys.insert(name.clone(), ir_ty.clone());
                         if let Some(t_iv) = Interval::from_ir_ty(&ir_ty) {
@@ -907,8 +913,14 @@ impl<'a> Analyzer<'a> {
                     body,
                     ..
                 } => {
-                    let (lo_iv, lo_form) = self.eval_expr(&mut env, start);
-                    let (hi_iv, hi_form) = self.eval_expr(&mut env, end);
+                    let is_signed = self.is_signed_expr(start) || self.is_signed_expr(end);
+                    let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                    let (raw_lo_iv, lo_form) = self.eval_expr(&mut env, start);
+                    let (raw_hi_iv, hi_form) = self.eval_expr(&mut env, end);
+                    let (lo_iv, lo_kept) =
+                        convert_to_ty(raw_lo_iv, &loop_ty).unwrap_or((raw_lo_iv, true));
+                    let (hi_iv, hi_kept) =
+                        convert_to_ty(raw_hi_iv, &loop_ty).unwrap_or((raw_hi_iv, true));
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &mut mutated);
                     for m in &mutated {
@@ -920,15 +932,39 @@ impl<'a> Analyzer<'a> {
                     if iter_lo > iter_hi {
                         body_env.unreachable = true;
                     } else {
-                        self.var_tys.insert(var.clone(), IrTy::U64);
+                        let dot_prefix = format!("{var}.");
+                        let saved_tys: Vec<(String, IrTy)> = self
+                            .var_tys
+                            .iter()
+                            .filter(|(k, _)| *k == var || k.starts_with(&dot_prefix))
+                            .map(|(k, t)| (k.clone(), t.clone()))
+                            .collect();
+                        self.var_tys
+                            .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
+                        self.var_tys.insert(var.clone(), loop_ty.clone());
+                        body_env.clear_ty_bounds(var);
+                        if let Some(t_iv) = Interval::from_ir_ty(&loop_ty) {
+                            body_env.set_ty_bound(var, t_iv);
+                        }
                         body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
-                        if let Some(LinearForm::Alias(ls)) = lo_form {
+                        if lo_kept
+                            && let Some(LinearForm::Alias(ls)) = lo_form
+                            && !path_is_mutated(&ls, &mutated)
+                        {
                             body_env.add_diff(&ls, var, 0);
                         }
-                        if let Some(LinearForm::Alias(hs)) = hi_form {
+                        if hi_kept
+                            && let Some(LinearForm::Alias(hs)) = hi_form
+                            && !path_is_mutated(&hs, &mutated)
+                        {
                             body_env.add_diff(var, &hs, -1);
                         }
                         let _ = self.eval_stmts(body, body_env, false);
+                        self.var_tys
+                            .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
+                        for (k, ty) in saved_tys {
+                            self.var_tys.insert(k, ty);
+                        }
                     }
                 }
                 Stmt::While { cond, body, .. } => {
@@ -1224,10 +1260,40 @@ impl<'a> Analyzer<'a> {
                 scrutinee, arms, ..
             } => {
                 let _ = self.eval_expr(env, scrutinee);
+                let scrut_ty = self
+                    .resolve_ty(scrutinee)
+                    .or_else(|| self.infer_expr_ty(scrutinee));
                 let mut mutated = BTreeSet::new();
                 for arm in arms {
                     let mut arm_env = env.clone();
-                    let _ = self.eval_expr(&mut arm_env, &arm.expr);
+                    if let Some(b) = &arm.binding {
+                        let dot_prefix = format!("{b}.");
+                        let saved_tys: Vec<(String, IrTy)> = self
+                            .var_tys
+                            .iter()
+                            .filter(|(k, _)| *k == b || k.starts_with(&dot_prefix))
+                            .map(|(k, t)| (k.clone(), t.clone()))
+                            .collect();
+                        self.var_tys
+                            .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
+                        arm_env.clear_ty_bounds(b);
+                        arm_env.invalidate_var(b);
+                        if let Some(b_ty) = scrut_ty
+                            .as_ref()
+                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
+                        {
+                            self.var_tys.insert(b.clone(), b_ty.clone());
+                            self.restore_ty_bounds(&mut arm_env, b, &b_ty, 0);
+                        }
+                        let _ = self.eval_expr(&mut arm_env, &arm.expr);
+                        self.var_tys
+                            .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
+                        for (k, ty) in saved_tys {
+                            self.var_tys.insert(k, ty);
+                        }
+                    } else {
+                        let _ = self.eval_expr(&mut arm_env, &arm.expr);
+                    }
                     collect_expr_mutated(&arm.expr, &mut mutated);
                 }
                 for m in &mutated {
@@ -1280,13 +1346,34 @@ impl<'a> Analyzer<'a> {
             Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(expr),
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::Unary {
-                op: srx_sn::frontend::UnOp::Neg | srx_sn::frontend::UnOp::BitNot,
+                op: UnOp::Neg,
+                expr: inner,
+                ..
+            } => {
+                let inner_ty = self.infer_expr_ty(inner);
+                if matches!(inner_ty, Some(IrTy::F32 | IrTy::F64)) {
+                    inner_ty
+                } else {
+                    Some(IrTy::I64)
+                }
+            }
+            Expr::Unary {
+                op: UnOp::BitNot,
                 expr: inner,
                 ..
             } => self.infer_expr_ty(inner),
             Expr::Bin {
                 op:
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
+                    BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr,
                 lhs,
                 rhs,
                 ..
@@ -1298,10 +1385,23 @@ impl<'a> Analyzer<'a> {
                     rt.as_ref().map(unwrap_ref_ty),
                 ) {
                     (Some(a), Some(b))
-                        if a == b && matches!(a, IrTy::U8 | IrTy::U16 | IrTy::U32) =>
+                        if a == b
+                            && matches!(
+                                a,
+                                IrTy::U8
+                                    | IrTy::U16
+                                    | IrTy::U32
+                                    | IrTy::U64
+                                    | IrTy::I8
+                                    | IrTy::I16
+                                    | IrTy::I32
+                                    | IrTy::I64
+                            ) =>
                     {
                         Some(a.clone())
                     }
+                    (Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64), _)
+                    | (_, Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)) => Some(IrTy::I64),
                     _ => Some(IrTy::U64),
                 }
             }
@@ -2060,4 +2160,38 @@ pub(crate) fn analyze_function_with_summaries(
 pub fn analyze_function(module: &ModuleIr, func: &FnIr) -> FnAnalysis {
     let summaries = build_module_summaries(module);
     analyze_function_with_summaries(module, func, &summaries)
+}
+
+pub(crate) fn match_arm_binding_ty(
+    module: &ModuleIr,
+    scrutinee_ty: &IrTy,
+    arm: &MatchArm,
+) -> Option<IrTy> {
+    match unwrap_ref_ty(scrutinee_ty) {
+        IrTy::Option(inner) if arm.pat == "Some" || arm.pat.ends_with("::Some") => {
+            Some((**inner).clone())
+        }
+        IrTy::Result(ok, _) if arm.pat == "Ok" || arm.pat.ends_with("::Ok") => Some((**ok).clone()),
+        IrTy::Result(_, err) if arm.pat == "Err" || arm.pat.ends_with("::Err") => {
+            Some((**err).clone())
+        }
+        IrTy::Named(en_name) => module
+            .enums
+            .iter()
+            .find(|en| en.name == *en_name)
+            .and_then(|en| en.variants.iter().find(|v| v.name == arm.pat))
+            .and_then(|v| v.payload.clone()),
+        _ => None,
+    }
+}
+
+fn path_is_mutated(path: &str, mutated: &BTreeSet<String>) -> bool {
+    mutated.iter().any(|m| {
+        m == path
+            || path
+                .strip_prefix(m.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+            || m.strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
 }

@@ -747,3 +747,100 @@ pub fn let_shadow_opaque(flag: Bool, y: U32) -> U32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_signed_for_range_and_match_shadow_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn signed_for_trap() -> I64 ! {} {
+    for i in -5..5 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn match_shadow(r: Result<U32, U32>) -> U32 ! {} {
+    let x: U32 = 1
+    match r {
+        Ok(x) => 10 / x,
+        Err(_) => 0,
+    }
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("for_match_v2.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["signed_for_trap", "match_shadow"] {
+        let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            fn_rep.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {fn_rep:#?}"
+        );
+    }
+
+    let smt = sn_verify::emit_source_smt2(
+        "for_match_v2.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    let for_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "signed_for_trap")
+        .collect();
+    assert!(
+        !for_obls.is_empty(),
+        "expected SMT queries for signed_for_trap"
+    );
+    assert!(
+        for_obls
+            .iter()
+            .all(|o| o.script.contains("bvsge") && o.script.contains("bvslt")),
+        "expected signed bvsge/bvslt bounds in signed_for_trap SMT2: {for_obls:#?}"
+    );
+
+    let match_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "match_shadow")
+        .collect();
+    assert!(
+        !match_obls.is_empty(),
+        "expected SMT queries for match_shadow"
+    );
+    assert!(
+        match_obls.iter().all(|o| o.script.contains("x__v1")),
+        "expected fresh symbol for shadowed match binding in match_shadow SMT2: {match_obls:#?}"
+    );
+
+    for (name, obls) in [("signed_for_trap", for_obls), ("match_shadow", match_obls)] {
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+    Ok(())
+}
