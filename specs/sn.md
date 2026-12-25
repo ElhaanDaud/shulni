@@ -233,7 +233,7 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `srx-sn map-trap (--map <path> <--symbol <sym> \| --line <n>> \| --map-dir <dir> --fault <hex> --site <hex>)` | Maps a C11 trap symbol, line, or fault/site pair to `.sn` coordinates and scrubs secrets. |
 | `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
 | `srx-sn guide <topic>` | Prints a pull-only YAML guide card (`<= 400` tokens) with a runnable example; exits `3` with fuzzy hint on unknown topic. |
-| `srx-sn grammar-ebnf` | Prints the `llguidance` Lark EBNF grammar with zero forbidden keywords (`G2`). |
+| `srx-sn grammar-ebnf [--gbnf]` | Prints the `llguidance` Lark EBNF grammar (or `llama.cpp` GBNF with `--gbnf`) with zero forbidden keywords (`G2`). |
 | `srx-sn graph [--json] <path>` | Emits machine-readable types, effects, frames, and call edges. |
 | `srx-sn budget [--json] [--profile host\|rp2350] [--max-frame-bytes <n>] [--max-sram-bytes <n>] <path...>` | Emits advisory static SRAM and token estimates including `24 KiB` `CryptoArena`. |
 | `srx-sn fix-plan [--json] <path>` | Emits typed non-destructive repair plan JSON. |
