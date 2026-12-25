@@ -74,6 +74,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "crossorigin=\"anonymous\"",
         "investors@sharbh.dev",
         "pitch-v0.0.1-r5",
+        "id=\"proof-strip\"",
+        "id=\"studio-cta\"",
+        "id=\"faq\"",
+        "sn-inv-faq",
+        "0 B JS",
     ] {
         assert!(
             investors_html.contains(needle),

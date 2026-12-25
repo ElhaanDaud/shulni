@@ -659,7 +659,7 @@ pub fn emit_site(
             "/investors/",
             "Investors — Shulni (.sn)",
             "Informational thesis for Shulni (.sn), the 10% gated Act-2 systems language under SharbhDev.",
-            &render_investors_page(data, bundle, resolver),
+            &render_investors_page(data, bundle, island_enabled, resolver),
         );
     }
 
@@ -1448,10 +1448,16 @@ fn render_pitch_walkthrough_section(
     )
 }
 
-fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlResolver) -> String {
+fn render_investors_page(
+    data: &SiteData,
+    bundle: &WaveBundle,
+    island_enabled: bool,
+    resolver: &UrlResolver,
+) -> String {
     use crate::nx::{
-        NxBadge, NxFlow, NxFlowNode, NxGauge, NxStep, NxStepper, NxTone, render_flow,
-        render_gauges, render_stepper,
+        NxAccordionItem, NxBadge, NxBentoCard, NxFlow, NxFlowNode, NxGauge, NxIslandCta, NxStep,
+        NxStepper, NxTone, render_accordion, render_bento, render_flow, render_gauges,
+        render_island_cta, render_stepper,
     };
 
     let total_gates = data.gates.primary.len() + data.gates.pqc.len();
@@ -1459,6 +1465,117 @@ fn render_investors_page(data: &SiteData, bundle: &WaveBundle, resolver: &UrlRes
     let modules = bundle.modules.len();
     let toolchains = data.toolchains.len();
     let gates_val = total_gates.to_string();
+    let g2_val = g2_tasks.to_string();
+    let modules_val = modules.to_string();
+    let toolchains_val = toolchains.to_string();
+    let proof_strip = render_bento(&[
+        NxBentoCard {
+            span: 3,
+            eyebrow: "Measured",
+            title: &gates_val,
+            body: "Public Proof Gates",
+            foot: Some("ADR-0009 ledger"),
+            href: Some(&resolver.href("/gates/")),
+            tone: Some(NxTone::Ok),
+        },
+        NxBentoCard {
+            span: 3,
+            eyebrow: "Tracked",
+            title: &g2_val,
+            body: "G2 LLM Benchmark Tasks",
+            foot: Some("7B & 14B local eval"),
+            href: Some(&resolver.href("/gates/")),
+            tone: Some(NxTone::Accent),
+        },
+        NxBentoCard {
+            span: 3,
+            eyebrow: "Live .sn",
+            title: &modules_val,
+            body: "Wave Modules",
+            foot: Some("Compiled at build"),
+            href: Some(&resolver.href("/waves/")),
+            tone: Some(NxTone::Info),
+        },
+        NxBentoCard {
+            span: 3,
+            eyebrow: "ISO C11 & WASI",
+            title: &toolchains_val,
+            body: "Target Toolchains",
+            foot: Some("Zero GC emission"),
+            href: Some(&resolver.href("/reference/")),
+            tone: Some(NxTone::Ok),
+        },
+    ]);
+    let studio_cta = if island_enabled {
+        render_island_cta(&NxIslandCta {
+            eyebrow: "Airlocked Interactive Studio",
+            title: "Compile Real .sn Source in the Browser",
+            body: "This brief ships 0 B JS and 0 B WASM. Open the scoped /learn/studio/ Rust-WASM compiler studio to inspect strict ISO C11 output, ABI headers, and edit-CAS YAML live.",
+            primary_href: &resolver.href("/learn/studio/"),
+            primary_label: "Launch Live WASM Studio",
+            secondary_href: Some(&resolver.href("/waves/")),
+            secondary_label: Some("Browse .sn Waves"),
+            badges: &[
+                NxBadge {
+                    label: "Live WASM Studio",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "SHA-256 SRI",
+                    tone: NxTone::Info,
+                },
+                NxBadge {
+                    label: "0 Hz Idle",
+                    tone: NxTone::Accent,
+                },
+            ],
+        })
+    } else {
+        render_island_cta(&NxIslandCta {
+            eyebrow: "Zero-JS Static Preview",
+            title: "Inspect the Shulni Compiler Studio Preview",
+            body: "This build ships 0 B JS and 0 B WASM on every route. Open /learn/studio/ for the zero-JS preview or browse compiled .sn waves and ABI headers.",
+            primary_href: &resolver.href("/learn/studio/"),
+            primary_label: "Open Zero-JS Preview",
+            secondary_href: Some(&resolver.href("/waves/invariants/")),
+            secondary_label: Some("Inspect Rejection Proofs"),
+            badges: &[
+                NxBadge {
+                    label: "Zero-JS Preview",
+                    tone: NxTone::Ok,
+                },
+                NxBadge {
+                    label: "0 B WASM",
+                    tone: NxTone::Info,
+                },
+            ],
+        })
+    };
+    let faq = render_accordion(
+        "sn-inv-faq",
+        &[
+            NxAccordionItem {
+                question: "How does Sharbh prevent Shulni R&D from slowing the core ADE?",
+                answer: "Sharbh caps Act-2 Labs at a 90/10 priority split, and the K-INV-15 CI guard enforces 0 Cargo edges from all 44 Track A crates into shulni.",
+                open: true,
+            },
+            NxAccordionItem {
+                question: "What happens if Shulni fails the G2 local-LLM benchmark?",
+                answer: "The ADR-0009 tri-state stop-loss gate freezes or pivots Act-2 scope while Act-1 Sharbh ships permanently in stable pure Rust.",
+                open: false,
+            },
+            NxAccordionItem {
+                question: "Why emit strict ISO C11 and WASI 0.3 instead of tying exclusively to LLVM?",
+                answer: "Strict ISO C11 targets 256 KiB RP2350 MCUs, 512 MiB ARM boards, and deterministic fixed-point G8 bootstrap across three operating systems with zero garbage collector.",
+                open: false,
+            },
+            NxAccordionItem {
+                question: "What is the licensing and royalty model for embedded adopters?",
+                answer: "Core Shulni language and compiler crates ship under Apache-2.0 with DCO-only sign-off and zero per-device runtime royalties.",
+                open: false,
+            },
+        ],
+    );
     let walkthrough = render_pitch_walkthrough_section(
         "walkthrough",
         "https://sharbh.dev/investors/",
@@ -1612,13 +1729,28 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 <a class=\"btn\" href=\"{}\">{} Explore Verified Waves</a>\
 <a class=\"btn\" href=\"{}\">Inspect Gate Ledger</a>\
 </div>\n\
+<nav class=\"filter-bar\" aria-label=\"Investor brief sections\">\
+<a class=\"filter-chip\" href=\"#walkthrough\">Walkthrough</a>\
+<a class=\"filter-chip\" href=\"#proof-strip\">Proof Strip</a>\
+<a class=\"filter-chip\" href=\"#gates\">Proof Gates</a>\
+<a class=\"filter-chip\" href=\"#governance\">90/10 Split</a>\
+<a class=\"filter-chip\" href=\"#faq\">FAQ</a>\
+<a class=\"filter-chip\" href=\"#diligence\">Diligence</a>\
+</nav>\n\
 </section>\n\
 {walkthrough}\
-<section class=\"nx-section\">\n\
+<section id=\"proof-strip\" class=\"nx-section\" aria-label=\"Live Repository Proof Strip\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">LIVE REPOSITORY TELEMETRY</div><h2>Verified Counts Across Shulni</h2></div></div>\n\
+{proof_strip}\n\
+</section>\n\
+<section id=\"gates\" class=\"nx-section\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">STOP-LOSS ARCHITECTURE</div><h2>Public Proof Gate Progression</h2></div></div>\n\
 {compiler_flow}\n{gate_stepper}\n{gauges}\n\
 </section>\n\
-<section>\n\
+<section id=\"studio-cta\" class=\"nx-section\" aria-label=\"Shulni Compiler Studio\">\n\
+{studio_cta}\n\
+</section>\n\
+<section id=\"governance\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">90/10 GOVERNANCE</div><h2>Trika Priority Split &amp; Cross-Site Briefs</h2></div></div>\n\
 <div class=\"grid grid-3\">\
 <div class=\"card\"><div class=\"eyebrow\">90% ACT-1 CORE</div><h3>Sharbh (sr / srx)</h3><p class=\"muted\">Primary pure-Rust Agentic Development Environment and local-first enterprise control plane. Ships independently with zero Track B build or runtime dependency.</p><a class=\"btn btn-sm\" href=\"https://sharbh.dev/investors/\" rel=\"noopener noreferrer\">Open Sharbh Brief {}</a></div>\
@@ -1626,7 +1758,11 @@ Entity formation targets Pilot #1 LOI. Qualified legal counsel must review publi
 <div class=\"card\"><div class=\"eyebrow\">10% ACT-2 R&amp;D</div><h3>Prangri (pn UI)</h3><p class=\"muted\">Zero-bloat UI toolkit targeting 512 MiB SBCs, 44-state contrast checks, and deterministic framebuffer proofs with zero Track A edges.</p><a class=\"btn btn-sm\" href=\"https://prangri.dev/investors/\" rel=\"noopener noreferrer\">Open Prangri Brief {}</a></div>\
 </div>\n\
 </section>\n\
-<section>\n\
+<section id=\"faq\" class=\"nx-section\" aria-label=\"Diligence Questions\">\n\
+<div class=\"section-head\"><div><div class=\"eyebrow\">DILIGENCE Q&amp;A</div><h2>Common Technical &amp; Governance Questions</h2></div></div>\n\
+{faq}\n\
+</section>\n\
+<section id=\"diligence\">\n\
 <div class=\"card\">\n\
 <div class=\"eyebrow\">PRIMARY DILIGENCE</div>\n\
 <h2>Inspect Code, Proofs, and Strategic Docs</h2>\n\
