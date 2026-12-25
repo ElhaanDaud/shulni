@@ -74,11 +74,12 @@ fn js_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn compile_and_run_c11(
+fn compile_and_run_c11_opts(
     dir: &Path,
     include_dir: &Path,
     sources: &[&Path],
     bin_name: &str,
+    ubsan: bool,
 ) -> Result<std::process::Output, String> {
     let (cc, is_msvc) = find_c11_cc();
     let bin = dir.join(format!("{bin_name}{}", std::env::consts::EXE_SUFFIX));
@@ -110,6 +111,9 @@ fn compile_and_run_c11(
             "-ffp-contract=off",
             "-O2",
         ]);
+        if ubsan {
+            cmd.arg("-fsanitize=undefined");
+        }
         cmd.arg("-I").arg(include_dir);
         for s in sources {
             cmd.arg(s);
@@ -129,6 +133,24 @@ fn compile_and_run_c11(
     Command::new(&bin)
         .output()
         .map_err(|e| format!("failed running C11 binary: {e}"))
+}
+
+fn compile_and_run_c11(
+    dir: &Path,
+    include_dir: &Path,
+    sources: &[&Path],
+    bin_name: &str,
+) -> Result<std::process::Output, String> {
+    compile_and_run_c11_opts(dir, include_dir, sources, bin_name, false)
+}
+
+fn compile_and_run_c11_ubsan(
+    dir: &Path,
+    include_dir: &Path,
+    sources: &[&Path],
+    bin_name: &str,
+) -> Result<std::process::Output, String> {
+    compile_and_run_c11_opts(dir, include_dir, sources, bin_name, true)
 }
 
 fn xorshift64(state: &mut u64) -> u64 {
@@ -673,53 +695,661 @@ fn g10_stdlib_sn_base_wasm_validation_execution_and_size_budget() -> Result<(), 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let manifest = manifest_dir.join("../../stdlib/sn-base/sn.toml");
     let (_loaded, ir) = pkg::check_package(&manifest).map_err(|e| format!("{e:?}"))?;
-    let art = wasm::emit_wasm(&ir, "sn_base").map_err(|e| format!("{e:?}"))?;
-    validate_wasm_framing(&art.wasm_bytes)?;
+    let c_art = c11::emit_c11(&ir, "sn_base").map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "sn_base").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
     assert!(
-        art.wasm_bytes.len() <= 2 * 1024 * 1024,
+        w_art.wasm_bytes.len() <= 2 * 1024 * 1024,
         "sn-base wasm exceeded 2 MiB budget: {} B",
-        art.wasm_bytes.len()
+        w_art.wasm_bytes.len()
     );
-    assert!(art.wit_source.contains("package shulni:sn-base@0.3.0;"));
-    assert!(!art.wit_source.contains("wasi:io/"));
+    assert!(w_art.wit_source.contains("package shulni:sn-base@0.3.0;"));
+    assert!(!w_art.wit_source.contains("wasi:io/"));
+
+    let tmp = TempDir::new("stdlib-sn-base")?;
+    let out_dir = tmp.path.join("out");
+    let abi_dir = tmp.path.join("abi");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "sn_base")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "sn_base")?;
+
+    let math_bounds: &[(u64, u64)] = &[
+        (0, 0),
+        (0, 1),
+        (1, 0),
+        (u64::MAX, 1),
+        (0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+        (0x8000_0000_0000_0000, u64::MAX),
+    ];
+    let mut drv_c = String::from(
+        "#include <stdint.h>\n#include <stdio.h>\n#include \"sn_base.h\"\n\
+         int main(void) {\n\
+             printf(\"%u\\n\", (unsigned)sn_sn_base_self_test());\n",
+    );
+    let mut drv_js = format!(
+        "const fs = require('fs');\n\
+         const bytes = fs.readFileSync('{}');\n\
+         if (!WebAssembly.validate(bytes)) throw new Error('invalid sn_base.wasm');\n\
+         const e = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;\n\
+         const out = [];\n\
+         out.push(BigInt(e.sn_base_self_test()).toString());\n",
+        js_path(&out_dir.join("sn_base.wasm"))
+    );
+    for (a, b) in math_bounds {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_math__wrap_add_u64({a}ull, {b}ull));\n\
+             printf(\"%llu\\n\", (unsigned long long)sn_math__wrap_sub_u64({a}ull, {b}ull));\n\
+             printf(\"%llu\\n\", (unsigned long long)sn_math__wrap_mul_u64({a}ull, {b}ull));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.math__wrap_add_u64({a}n, {b}n)).toString());\n\
+             out.push(BigInt.asUintN(64, e.math__wrap_sub_u64({a}n, {b}n)).toString());\n\
+             out.push(BigInt.asUintN(64, e.math__wrap_mul_u64({a}n, {b}n)).toString());\n"
+        ));
+    }
+    drv_c.push_str("    return 0;\n}\n");
+    drv_js.push_str("process.stdout.write(out.join('\\n') + '\\n');\n");
+
+    let drv_c_path = out_dir.join("drv_sn_base.c");
+    fs::write(&drv_c_path, drv_c).map_err(|e| e.to_string())?;
+    let c_res = compile_and_run_c11_ubsan(
+        &out_dir,
+        &abi_dir,
+        &[&out_dir.join("sn_base.c"), &drv_c_path],
+        "sn_base_g10",
+    )?;
+    assert!(
+        c_res.status.success(),
+        "C11 sn_base failed: {}",
+        String::from_utf8_lossy(&c_res.stderr)
+    );
+    let c_lines: Vec<&str> = std::str::from_utf8(&c_res.stdout)
+        .map_err(|e| e.to_string())?
+        .lines()
+        .collect();
+    assert_eq!(c_lines.first().copied(), Some("0"), "sn_base_self_test C11");
 
     if has_node() {
-        let tmp = TempDir::new("stdlib")?;
-        wasm::write_wasm_artifacts(&art, &tmp.path, "sn_base")?;
-        let wasm_path = tmp.path.join("sn_base.wasm");
+        let drv_js_path = out_dir.join("drv_sn_base.js");
+        fs::write(&drv_js_path, drv_js).map_err(|e| e.to_string())?;
+        let w_res = Command::new("node")
+            .arg(&drv_js_path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            w_res.status.success(),
+            "WASM sn_base failed: {}",
+            String::from_utf8_lossy(&w_res.stderr)
+        );
+        let w_lines: Vec<&str> = std::str::from_utf8(&w_res.stdout)
+            .map_err(|e| e.to_string())?
+            .lines()
+            .collect();
+        assert_eq!(
+            w_lines.first().copied(),
+            Some("0"),
+            "sn_base_self_test WASM"
+        );
+        assert_eq!(w_lines, c_lines, "sn-base C11 vs WASM mismatch");
+    }
+    Ok(())
+}
+
+#[test]
+fn g10_stdlib_sn_sys_c11_vs_wasm_parity_and_size_budget() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = manifest_dir.join("../../stdlib/sn-sys/sn.toml");
+    let (_loaded, ir) = pkg::check_package(&manifest).map_err(|e| format!("{e:?}"))?;
+    let c_art = c11::emit_c11(&ir, "sn_sys").map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "sn_sys").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+    assert!(
+        w_art.wasm_bytes.len() <= 2 * 1024 * 1024,
+        "sn-sys wasm exceeded 2 MiB budget: {} B",
+        w_art.wasm_bytes.len()
+    );
+    assert!(w_art.wit_source.contains("package shulni:sn-sys@0.3.0;"));
+
+    let tmp = TempDir::new("stdlib-sn-sys")?;
+    let out_dir = tmp.path.join("out");
+    let abi_dir = tmp.path.join("abi");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "sn_sys")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "sn_sys")?;
+
+    let drv_c = "#include <stdio.h>\n#include \"sn_sys.h\"\n\
+                 int main(void) { printf(\"%u\\n\", (unsigned)sn_sn_sys_parity_suite()); return 0; }\n";
+    let drv_c_path = out_dir.join("drv_sn_sys.c");
+    fs::write(&drv_c_path, drv_c).map_err(|e| e.to_string())?;
+    let c_res = compile_and_run_c11_ubsan(
+        &out_dir,
+        &abi_dir,
+        &[&out_dir.join("sn_sys.c"), &drv_c_path],
+        "sn_sys_g10",
+    )?;
+    assert!(
+        c_res.status.success(),
+        "C11 sn_sys failed: {}",
+        String::from_utf8_lossy(&c_res.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&c_res.stdout).trim(),
+        "0",
+        "sn_sys_parity_suite C11"
+    );
+
+    if has_node() {
         let js = format!(
             "const fs = require('fs');\n\
              const bytes = fs.readFileSync('{}');\n\
-             if (!WebAssembly.validate(bytes)) throw new Error('invalid sn_base.wasm');\n\
-             const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
-             if (inst.exports.math__wrap_add_u64(18446744073709551615n, 1n) !== 0n) throw new Error('wrap_add');\n\
-             if (inst.exports.math__saturating_add_u32(4294967290, 20) !== 4294967295) throw new Error('sat_add');\n",
-            js_path(&wasm_path)
+             if (!WebAssembly.validate(bytes)) throw new Error('invalid sn_sys.wasm');\n\
+             const e = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;\n\
+             process.stdout.write(BigInt(e.sn_sys_parity_suite()).toString() + '\\n');\n",
+            js_path(&out_dir.join("sn_sys.wasm"))
         );
-        let res = Command::new("node")
+        let w_res = Command::new("node")
             .args(["-e", &js])
             .output()
             .map_err(|e| e.to_string())?;
-        // Export names depend on pkg::check_package naming; check module validates cleanly even if export names differ.
-        if !res.status.success() {
-            let val_js = format!(
-                "const fs = require('fs');\n\
-                 const bytes = fs.readFileSync('{}');\n\
-                 if (!WebAssembly.validate(bytes)) throw new Error('invalid sn_base.wasm');\n\
-                 const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
-                 if (Object.keys(inst.exports).length < 2) throw new Error('missing exports');\n",
-                js_path(&wasm_path)
-            );
-            let vr = Command::new("node")
-                .args(["-e", &val_js])
-                .output()
-                .map_err(|e| e.to_string())?;
-            assert!(
-                vr.status.success(),
-                "sn_base.wasm failed validation: {}",
-                String::from_utf8_lossy(&vr.stderr)
-            );
+        assert!(
+            w_res.status.success(),
+            "WASM sn_sys failed: {}",
+            String::from_utf8_lossy(&w_res.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&w_res.stdout).trim(),
+            "0",
+            "sn_sys_parity_suite WASM"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn g10_wave1_proto_c11_vs_wasm_exhaustive_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let proto_path = manifest_dir.join("wave1/proto/proto.sn");
+    let tracked_h_path = manifest_dir.join("wave1/proto/abi/proto.h");
+    let proto_src = fs::read_to_string(&proto_path).map_err(|e| format!("read proto.sn: {e}"))?;
+    let base_ir = check_source("proto.sn", &proto_src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(base_ir.no_trap_fns, base_ir.functions.len());
+    let base_c = c11::emit_c11(&base_ir, "proto").map_err(|e| format!("{e:?}"))?;
+    let tracked_h =
+        fs::read_to_string(&tracked_h_path).map_err(|e| format!("read proto.h: {e}"))?;
+    assert_eq!(
+        base_c.header_source, tracked_h,
+        "wave1/proto/abi/proto.h drifted"
+    );
+
+    // Append test-only scalar-packing wrappers in memory so proto.sn stays untouched.
+    let wrapped_src = format!(
+        "{proto_src}\n\
+pub fn g10_wrap_negotiate(lmaj: U16, lmin: U16, pmin_maj: U16, pmin_min: U16, pmax_maj: U16, pmax_min: U16, skew: U16) -> U64 ! {{}} {{\n\
+    let r = proto_negotiate_with_skew(lmaj, lmin, pmin_maj, pmin_min, pmax_maj, pmax_min, skew)\n\
+    let ok_u: U64 = if r.ok {{ 1 }} else {{ 0 }}\n\
+    let maj_u: U64 = r.major\n\
+    let min_u: U64 = r.minor\n\
+    let err_u: U64 = r.err_code\n\
+    (ok_u << 48) | (maj_u << 32) | (min_u << 16) | err_u\n\
+}}\n\
+pub fn g10_wrap_negotiate_n1(lmaj: U16, lmin: U16, pmin_maj: U16, pmin_min: U16, pmax_maj: U16, pmax_min: U16) -> U64 ! {{}} {{\n\
+    let r = proto_negotiate_local_n1(lmaj, lmin, pmin_maj, pmin_min, pmax_maj, pmax_min)\n\
+    let ok_u: U64 = if r.ok {{ 1 }} else {{ 0 }}\n\
+    let maj_u: U64 = r.major\n\
+    let min_u: U64 = r.minor\n\
+    let err_u: U64 = r.err_code\n\
+    (ok_u << 48) | (maj_u << 32) | (min_u << 16) | err_u\n\
+}}\n\
+pub fn g10_wrap_negotiate_n4(lmaj: U16, lmin: U16, pmin_maj: U16, pmin_min: U16, pmax_maj: U16, pmax_min: U16) -> U64 ! {{}} {{\n\
+    let r = proto_negotiate_compat_n4(lmaj, lmin, pmin_maj, pmin_min, pmax_maj, pmax_min)\n\
+    let ok_u: U64 = if r.ok {{ 1 }} else {{ 0 }}\n\
+    let maj_u: U64 = r.major\n\
+    let min_u: U64 = r.minor\n\
+    let err_u: U64 = r.err_code\n\
+    (ok_u << 48) | (maj_u << 32) | (min_u << 16) | err_u\n\
+}}\n\
+pub fn g10_wrap_validate_frame(seq: U64, exp: U64, plen: U32, flags: U16, hver: U8, plane: U8, hs: Bool) -> U64 ! {{}} {{\n\
+    let inp = FrameCheckInput {{ seq_id: seq, expected_seq: exp, payload_len: plen, flags: flags, header_ver: hver, plane: plane, handshake: hs, pad0: 0, pad1: 0, pad2: 0 }}\n\
+    proto_validate_frame_header(inp)\n\
+}}\n\
+pub fn g10_wrap_tofu_verify(pinned: U16, offered: U16, caps: U64) -> U64 ! {{}} {{\n\
+    let r = proto_verify_and_ratchet_tofu(pinned, offered, caps)\n\
+    let err_u: U64 = r.err_code\n\
+    let min_u: U64 = r.next_pinned_min\n\
+    let ok_u: U64 = if r.ok {{ 1 }} else {{ 0 }}\n\
+    let up_u: U64 = if r.upgraded {{ 1 }} else {{ 0 }}\n\
+    (err_u << 32) | (min_u << 16) | (ok_u << 1) | up_u\n\
+}}\n\
+pub fn g10_wrap_tofu_reset(pinned: U16, confirmed: Bool) -> U64 ! {{}} {{\n\
+    let r = proto_operator_reset_tofu(pinned, confirmed)\n\
+    let err_u: U64 = r.err_code\n\
+    let min_u: U64 = r.next_pinned_min\n\
+    let ok_u: U64 = if r.ok {{ 1 }} else {{ 0 }}\n\
+    let up_u: U64 = if r.upgraded {{ 1 }} else {{ 0 }}\n\
+    (err_u << 32) | (min_u << 16) | (ok_u << 1) | up_u\n\
+}}\n\
+pub fn g10_wrap_span(s: U64, e: U64, rev: U64) -> U64 ! {{}} {{\n\
+    if proto_byte_span_is_valid(ByteSpanPod {{ start: s, end: e, rev: rev }}) {{ 1 }} else {{ 0 }}\n\
+}}\n"
+    );
+    let ir = check_source("proto_g10.sn", &wrapped_src).map_err(|e| format!("{e:?}"))?;
+    let c_art = c11::emit_c11(&ir, "proto_g10").map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "proto_g10").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+
+    let tmp = TempDir::new("wave1-proto")?;
+    let out_dir = tmp.path.join("out");
+    let abi_dir = tmp.path.join("abi");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "proto_g10")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "proto_g10")?;
+
+    let mut drv_c = String::from(
+        "#include <stdint.h>\n#include <stdio.h>\n#include \"proto_g10.h\"\nint main(void) {\n",
+    );
+    let mut drv_js = format!(
+        "const fs = require('fs');\n\
+         const bytes = fs.readFileSync('{}');\n\
+         if (!WebAssembly.validate(bytes)) throw new Error('invalid proto_g10.wasm');\n\
+         const e = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;\n\
+         const out = [];\n",
+        js_path(&out_dir.join("proto_g10.wasm"))
+    );
+
+    for f in [
+        "proto_major",
+        "proto_minor",
+        "proto_inline_cap",
+        "proto_handshake_cap",
+        "proto_max_frame_bytes",
+        "proto_max_push_box_bytes",
+        "proto_header_len",
+    ] {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_{f}());\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, BigInt(e.{f}())).toString());\n"
+        ));
+    }
+    for p in 0u16..=255 {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_proto_is_valid_plane({p}u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, BigInt(e.proto_is_valid_plane({p}))).toString());\n"
+        ));
+    }
+    let mut flag_vals: Vec<u16> = (0u16..=255).collect();
+    for bit in 0u32..16 {
+        flag_vals.push(1u16 << bit);
+    }
+    flag_vals.extend(0xFF00u16..=0xFFFF);
+    for f in flag_vals {
+        for fname in [
+            "proto_has_reserved_flags",
+            "proto_has_shm_ref",
+            "proto_has_worker_large",
+        ] {
+            drv_c.push_str(&format!(
+                "    printf(\"%llu\\n\", (unsigned long long)sn_{fname}({f}u));\n"
+            ));
+            drv_js.push_str(&format!(
+                "out.push(BigInt.asUintN(64, BigInt(e.{fname}({f}))).toString());\n"
+            ));
         }
+    }
+    for known in [false, true] {
+        let ku = u8::from(known);
+        for f in [0u8, 1, 2, 0x80, 0x81, 0xFF] {
+            drv_c.push_str(&format!(
+                "    printf(\"%llu\\n\", (unsigned long long)sn_proto_ext_tlv_is_rejected({ku}u, {f}u));\n"
+            ));
+            drv_js.push_str(&format!(
+                "out.push(BigInt.asUintN(64, BigInt(e.proto_ext_tlv_is_rejected({ku}, {f}))).toString());\n"
+            ));
+        }
+    }
+    let neg_cases: &[(u16, u16, u16, u16, u16, u16, u16)] = &[
+        (1, 0, 1, 0, 1, 0, 0),
+        (1, 5, 1, 3, 1, 7, 1),
+        (1, 5, 1, 3, 1, 7, 4),
+        (1, 2, 1, 4, 1, 3, 2),             // inverted minor range
+        (1, 2, 2, 0, 1, 5, 2),             // inverted major range
+        (1, 2, 2, 0, 2, 5, 2),             // major mismatch
+        (1, 0, 1, 5, 1, 9, 2),             // out of skew high
+        (1, 10, 1, 0, 1, 5, 2),            // out of skew low
+        (1, 65535, 1, 65534, 1, 65535, 4), // upper clamp
+        (1, 0, 1, 0, 1, 2, 4),             // lower clamp
+    ];
+    for &(lmaj, lmin, pmin_maj, pmin_min, pmax_maj, pmax_min, skew) in neg_cases {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_negotiate({lmaj}u, {lmin}u, {pmin_maj}u, {pmin_min}u, {pmax_maj}u, {pmax_min}u, {skew}u));\n\
+             printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_negotiate_n1({lmaj}u, {lmin}u, {pmin_maj}u, {pmin_min}u, {pmax_maj}u, {pmax_min}u));\n\
+             printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_negotiate_n4({lmaj}u, {lmin}u, {pmin_maj}u, {pmin_min}u, {pmax_maj}u, {pmax_min}u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_negotiate({lmaj}, {lmin}, {pmin_maj}, {pmin_min}, {pmax_maj}, {pmax_min}, {skew})).toString());\n\
+             out.push(BigInt.asUintN(64, e.g10_wrap_negotiate_n1({lmaj}, {lmin}, {pmin_maj}, {pmin_min}, {pmax_maj}, {pmax_min})).toString());\n\
+             out.push(BigInt.asUintN(64, e.g10_wrap_negotiate_n4({lmaj}, {lmin}, {pmin_maj}, {pmin_min}, {pmax_maj}, {pmax_min})).toString());\n"
+        ));
+    }
+    let frame_cases: &[(u64, u64, u32, u16, u8, u8, bool)] = &[
+        (1, 1, 128, 0, 1, 1, false),             // ProtoOk
+        (1, 1, 128, 0, 2, 1, false),             // ErrUnsupportedHeaderVersion
+        (1, 1, 128, 0, 1, 0, false),             // ErrInvalidPlane
+        (1, 1, 128, 0x0010, 1, 1, false),        // ErrReservedFlagsSet
+        (1, 1, 128, 0x0080, 1, 2, true),         // ErrReservedFlagsSet (worker_large + hs)
+        (1, 1, 128, 0x0080, 1, 1, false),        // ErrPlaneMismatch
+        (1, 1, 4097, 0, 1, 1, true),             // ErrFrameTooLarge (hs)
+        (1, 1, 16_777_217, 0x0080, 1, 2, false), // ErrFrameTooLarge (data)
+        (1, 1, 65_537, 0, 1, 1, false),          // ErrInlineCapExceeded
+        (1, 1, 65_537, 0x0008, 1, 1, false),     // ProtoOk (shm_ref)
+        (1, 1, 65_537, 0x0080, 1, 2, false),     // ProtoOk (worker_large)
+        (2, 1, 128, 0, 1, 1, false),             // ErrSequenceViolation
+        (0, 0, 4096, 0, 1, 3, true),             // ProtoOk (hs exact cap)
+    ];
+    for &(seq, exp, plen, flags, hver, plane, hs) in frame_cases {
+        let hsu = u8::from(hs);
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_validate_frame({seq}ull, {exp}ull, {plen}u, {flags}u, {hver}u, {plane}u, {hsu}u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_validate_frame({seq}n, {exp}n, {plen}, {flags}, {hver}, {plane}, {hsu})).toString());\n"
+        ));
+    }
+    let tofu_cases: &[(u16, u16, u64)] = &[
+        (1, 0, 0),
+        (2, 1, 131_072),
+        (1, 1, 0),
+        (1, 2, 0),
+        (1, 2, 131_072),
+        (2, 2, 131_072),
+        (1, 3, 262_144 + 131_072),
+        (1, 2, u64::MAX),
+    ];
+    for &(pinned, offered, caps) in tofu_cases {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_tofu_verify({pinned}u, {offered}u, {caps}ull));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_tofu_verify({pinned}, {offered}, {caps}n)).toString());\n"
+        ));
+    }
+    for pinned in [0u16, 1, 2, 5] {
+        for confirmed in [false, true] {
+            let cu = u8::from(confirmed);
+            drv_c.push_str(&format!(
+                "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_tofu_reset({pinned}u, {cu}u));\n"
+            ));
+            drv_js.push_str(&format!(
+                "out.push(BigInt.asUintN(64, e.g10_wrap_tofu_reset({pinned}, {cu})).toString());\n"
+            ));
+        }
+    }
+    for &(s, e, rev) in &[
+        (0u64, 0u64, 0u64),
+        (0, 10, 1),
+        (10, 5, 2),
+        (u64::MAX, u64::MAX, 3),
+        (u64::MAX, 0, 4),
+    ] {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_span({s}ull, {e}ull, {rev}ull));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_span({s}n, {e}n, {rev}n)).toString());\n"
+        ));
+    }
+    drv_c.push_str("    return 0;\n}\n");
+    drv_js.push_str("process.stdout.write(out.join('\\n') + '\\n');\n");
+
+    let drv_c_path = out_dir.join("drv_proto_g10.c");
+    fs::write(&drv_c_path, drv_c).map_err(|e| e.to_string())?;
+    let c_res = compile_and_run_c11_ubsan(
+        &out_dir,
+        &abi_dir,
+        &[&out_dir.join("proto_g10.c"), &drv_c_path],
+        "proto_g10",
+    )?;
+    assert!(
+        c_res.status.success(),
+        "C11 proto_g10 failed: {}",
+        String::from_utf8_lossy(&c_res.stderr)
+    );
+    if has_node() {
+        let drv_js_path = out_dir.join("drv_proto_g10.js");
+        fs::write(&drv_js_path, drv_js).map_err(|e| e.to_string())?;
+        let w_res = Command::new("node")
+            .arg(&drv_js_path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            w_res.status.success(),
+            "WASM proto_g10 failed: {}",
+            String::from_utf8_lossy(&w_res.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&w_res.stdout),
+            String::from_utf8_lossy(&c_res.stdout),
+            "wave1/proto C11 vs WASM mismatch"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn g10_wave3_runtime_c11_vs_wasm_parity() -> Result<(), String> {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let rt_path = manifest_dir.join("wave3/runtime/runtime.sn");
+    let tracked_h_path = manifest_dir.join("wave3/runtime/abi/runtime.h");
+    let rt_src = fs::read_to_string(&rt_path).map_err(|e| format!("read runtime.sn: {e}"))?;
+    let base_ir = check_source("runtime.sn", &rt_src).map_err(|e| format!("{e:?}"))?;
+    assert_eq!(base_ir.no_trap_fns, base_ir.functions.len());
+    let base_c = c11::emit_c11(&base_ir, "runtime").map_err(|e| format!("{e:?}"))?;
+    let tracked_h =
+        fs::read_to_string(&tracked_h_path).map_err(|e| format!("read runtime.h: {e}"))?;
+    assert_eq!(
+        base_c.header_source, tracked_h,
+        "wave3/runtime/abi/runtime.h drifted"
+    );
+
+    let wrapped_src = format!(
+        "{rt_src}\n\
+pub fn g10_wrap_lease_matches(state: U32, slot_gen: U32, lease_gen: U32) -> U64 ! {{}} {{\n\
+    let s = LeaseSlotPod {{ state: state, generation: slot_gen, cancel_deadline_ns: 0, fd_id: 7, reserved: 0 }}\n\
+    let l = BufLeasePod {{ index: 0, generation: lease_gen }}\n\
+    if rt_lease_matches(s, l) {{ 1 }} else {{ 0 }}\n\
+}}\n\
+pub fn g10_wrap_slab_cycle(cap: U32, dcap: U32) -> U64 ! {{}} {{\n\
+    let s0 = rt_slab_init(cap, dcap)\n\
+    let can0: U64 = if rt_slab_can_acquire(s0) {{ 1 }} else {{ 0 }}\n\
+    let s1 = rt_slab_acquire(s0)\n\
+    let s2 = rt_slab_acquire(s1)\n\
+    let s3 = rt_slab_begin_drain(s2)\n\
+    let s4 = rt_slab_finish_drain(s3)\n\
+    let s5 = rt_slab_begin_drain(s4)\n\
+    let s6 = rt_slab_record_escalation(s5)\n\
+    let a: U64 = s6.active_count\n\
+    let d: U64 = s6.draining_count\n\
+    let g: U64 = s6.next_generation\n\
+    let ex: U64 = s6.slab_exhausted_count\n\
+    let esc: U64 = s6.stuck_fd_escalations\n\
+    (can0 << 40) | (a << 32) | (d << 24) | (g << 16) | (ex << 8) | esc\n\
+}}\n\
+pub fn g10_wrap_cancel_step(state: U32, slot_gen: U32, lease_gen: U32, deadline: U64, now_ns: U64, fd_id: U32) -> U64 ! {{Io}} {{\n\
+    let s = LeaseSlotPod {{ state: state, generation: slot_gen, cancel_deadline_ns: deadline, fd_id: fd_id, reserved: 0 }}\n\
+    let l = BufLeasePod {{ index: 0, generation: lease_gen }}\n\
+    let rc: U64 = rt_slot_cancel_step(s, l, now_ns)\n\
+    rc\n\
+}}\n\
+pub fn g10_wrap_pool_can_submit(na: U32, nc: U32, fa: U32, fc: U32, da: U32, dc: U32, kind: U32) -> U64 ! {{}} {{\n\
+    let p = PoolPartitionPod {{ net_active: na, net_cap: nc, fs_active: fa, fs_cap: fc, db_active: da, db_cap: dc }}\n\
+    if rt_pool_can_submit(p, kind) {{ 1 }} else {{ 0 }}\n\
+}}\n\
+pub fn g10_wrap_pty_state(has_hook: Bool, hook_state: U32, hook_last: U64, osc_state: U32, now_ns: U64) -> U64 ! {{}} {{\n\
+    let st = DualChannelPod {{ has_hook: has_hook, pad0: 0, pad1: 0, hook_state: hook_state, hook_last_ns: hook_last, osc_state: osc_state, pad2: 0 }}\n\
+    let rc: U64 = rt_pty_effective_state(st, now_ns)\n\
+    rc\n\
+}}\n\
+pub fn g10_wrap_composer(prompt_empty: Bool, copy_mode: Bool, last_key: U64, now_ns: U64) -> U64 ! {{}} {{\n\
+    let g = ComposerGuardPod {{ last_human_keystroke_ns: last_key, prompt_empty: prompt_empty, copy_mode_active: copy_mode, pad0: 0, pad1: 0 }}\n\
+    if rt_pty_composer_can_inject(g, now_ns) {{ 1 }} else {{ 0 }}\n\
+}}\n"
+    );
+    let ir = check_source("runtime_g10.sn", &wrapped_src).map_err(|e| format!("{e:?}"))?;
+    let c_art = c11::emit_c11(&ir, "runtime_g10").map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "runtime_g10").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+
+    let tmp = TempDir::new("wave3-runtime")?;
+    let out_dir = tmp.path.join("out");
+    let abi_dir = tmp.path.join("abi");
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "runtime_g10")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "runtime_g10")?;
+
+    let mut drv_c = String::from(
+        "#include <stdint.h>\n#include <stdio.h>\n#include \"runtime_g10.h\"\n\
+         uint32_t leaf_cancel_io_cooperative(uint32_t fd_id, uint32_t gen) { return (fd_id ^ gen) & 1u; }\n\
+         uint32_t leaf_escalate_close_fd(uint32_t fd_id) { return fd_id & 1u; }\n\
+         uint32_t leaf_block_ffi_net_dns(uint32_t id) { return 0x1000u + id; }\n\
+         uint32_t leaf_block_ffi_fs_sync(uint32_t id) { return 0x2000u + id; }\n\
+         uint32_t leaf_block_ffi_db_step(uint32_t id) { return 0x3000u + id; }\n\
+         int main(void) {\n",
+    );
+    let mut drv_js = format!(
+        "const fs = require('fs');\n\
+         const bytes = fs.readFileSync('{}');\n\
+         if (!WebAssembly.validate(bytes)) throw new Error('invalid runtime_g10.wasm');\n\
+         const imports = {{\n\
+           'wasi:io/streams@0.3.0': {{\n\
+             leaf_cancel_io_cooperative: (fd, gen) => (fd ^ gen) & 1,\n\
+             leaf_escalate_close_fd: (fd) => fd & 1,\n\
+           }},\n\
+           'srx:block-ffi/host@0.3.0': {{\n\
+             leaf_block_ffi_net_dns: (id) => (0x1000 + id) >>> 0,\n\
+             leaf_block_ffi_fs_sync: (id) => (0x2000 + id) >>> 0,\n\
+             leaf_block_ffi_db_step: (id) => (0x3000 + id) >>> 0,\n\
+           }},\n\
+         }};\n\
+         const e = new WebAssembly.Instance(new WebAssembly.Module(bytes), imports).exports;\n\
+         const out = [];\n",
+        js_path(&out_dir.join("runtime_g10.wasm"))
+    );
+
+    for (state, sg, lg) in [(0u32, 1u32, 1u32), (1, 1, 1), (1, 1, 2), (2, 3, 3)] {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_lease_matches({state}u, {sg}u, {lg}u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_lease_matches({state}, {sg}, {lg})).toString());\n"
+        ));
+    }
+    for (cap, dcap) in [(0u32, 0u32), (1, 1), (4, 1), (8, 4)] {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_slab_cycle({cap}u, {dcap}u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_slab_cycle({cap}, {dcap})).toString());\n"
+        ));
+    }
+    for (state, sg, lg, dl, now, fd) in [
+        (1u32, 5u32, 6u32, 100u64, 200u64, 3u32), // stale gen
+        (1, 5, 5, 100, 200, 2),                   // inflight, cancel_rc=1 -> CancelOk
+        (1, 5, 5, 100, 200, 3),                   // inflight, cancel_rc=0 -> CancelSlabExhausted
+        (2, 5, 5, 100, 99, 3),                    // draining before deadline
+        (2, 5, 5, 100, 100, 3),                   // draining at deadline, esc_rc=1
+        (2, 5, 5, 100, 100, 4),                   // draining at deadline, esc_rc=0
+    ] {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_cancel_step({state}u, {sg}u, {lg}u, {dl}ull, {now}ull, {fd}u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_cancel_step({state}, {sg}, {lg}, {dl}n, {now}n, {fd})).toString());\n"
+        ));
+    }
+    for kind in 0u32..=3 {
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_pool_can_submit(1u, 2u, 2u, 2u, 0u, 1u, {kind}u));\n\
+             printf(\"%llu\\n\", (unsigned long long)sn_rt_dispatch_block_ffi({kind}u, 42u));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_pool_can_submit(1, 2, 2, 2, 0, 1, {kind})).toString());\n\
+             out.push(BigInt.asUintN(64, BigInt(e.rt_dispatch_block_ffi({kind}, 42))).toString());\n"
+        ));
+    }
+    for (has_hook, hst, hlast, osc, now) in [
+        (false, 1u32, 0u64, 2u32, 10u64),
+        (true, 1, 100, 2, 100 + 119_999_999_999),
+        (true, 1, 100, 2, 100 + 120_000_000_000),
+        (true, 1, 500, 3, 400),
+    ] {
+        let hhu = u8::from(has_hook);
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_pty_state({hhu}u, {hst}u, {hlast}ull, {osc}u, {now}ull));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_pty_state({hhu}, {hst}, {hlast}n, {osc}, {now}n)).toString());\n"
+        ));
+    }
+    for (pe, cm, last, now) in [
+        (true, false, 100u64, 100 + 1_500_000_000),
+        (true, false, 100, 100 + 1_499_999_999),
+        (false, false, 100, 100 + 2_000_000_000),
+        (true, true, 100, 100 + 2_000_000_000),
+        (true, false, 500, 400),
+    ] {
+        let peu = u8::from(pe);
+        let cmu = u8::from(cm);
+        drv_c.push_str(&format!(
+            "    printf(\"%llu\\n\", (unsigned long long)sn_g10_wrap_composer({peu}u, {cmu}u, {last}ull, {now}ull));\n"
+        ));
+        drv_js.push_str(&format!(
+            "out.push(BigInt.asUintN(64, e.g10_wrap_composer({peu}, {cmu}, {last}n, {now}n)).toString());\n"
+        ));
+    }
+    drv_c.push_str(
+        "    printf(\"%u\\n\", (unsigned)sn_rt_dormant_sqpoll_count());\n\
+         printf(\"%u\\n\", (unsigned)sn_rt_dormant_idle_timer_count());\n\
+         printf(\"%u\\n\", (unsigned)sn_rt_select_backend(0u));\n\
+         printf(\"%u\\n\", (unsigned)sn_rt_select_backend(1u));\n\
+         return 0;\n}\n",
+    );
+    drv_js.push_str(
+        "out.push(BigInt(e.rt_dormant_sqpoll_count()).toString());\n\
+         out.push(BigInt(e.rt_dormant_idle_timer_count()).toString());\n\
+         out.push(BigInt(e.rt_select_backend(0)).toString());\n\
+         out.push(BigInt(e.rt_select_backend(1)).toString());\n\
+         process.stdout.write(out.join('\\n') + '\\n');\n",
+    );
+
+    let drv_c_path = out_dir.join("drv_runtime_g10.c");
+    fs::write(&drv_c_path, drv_c).map_err(|e| e.to_string())?;
+    let c_res = compile_and_run_c11_ubsan(
+        &out_dir,
+        &abi_dir,
+        &[&out_dir.join("runtime_g10.c"), &drv_c_path],
+        "runtime_g10",
+    )?;
+    assert!(
+        c_res.status.success(),
+        "C11 runtime_g10 failed: {}",
+        String::from_utf8_lossy(&c_res.stderr)
+    );
+    if has_node() {
+        let drv_js_path = out_dir.join("drv_runtime_g10.js");
+        fs::write(&drv_js_path, drv_js).map_err(|e| e.to_string())?;
+        let w_res = Command::new("node")
+            .arg(&drv_js_path)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            w_res.status.success(),
+            "WASM runtime_g10 failed: {}",
+            String::from_utf8_lossy(&w_res.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&w_res.stdout),
+            String::from_utf8_lossy(&c_res.stdout),
+            "wave3/runtime C11 vs WASM mismatch"
+        );
     }
     Ok(())
 }
