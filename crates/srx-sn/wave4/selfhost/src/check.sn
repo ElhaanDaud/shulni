@@ -497,7 +497,7 @@ fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vw
     WRAP_NONE
 }
 
-fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], varr: &[U32; 32], vref: &[U32; 32], vwrap: &[U32; 32], vcnt: U32, reach: &mut [U32; 8]) -> U32 {
+fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], varr: &[U32; 32], vref: &[U32; 32], vwrap: &[U32; 32], vcnt: U32, reach: &mut [U32; 32]) -> U32 {
     let stack: [U32; 64] = [0; 64]
     let stk_bln: [U32; 64] = [0; 64]
     let stk_bh: [U64; 64] = [0; 64]
@@ -797,7 +797,10 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             if a.fn_is_no_trap[fi] {
                 let bop = a.ex_op[idx]
                 if bop == TK_SLASH || bop == TK_PERCENT {
-                    return ERR_NO_TRAP_OP
+                    let rhs_id = a.ex_rhs[idx]
+                    if a.ex_kind[rhs_id] != EX_INT || a.ex_val[rhs_id] == 0 {
+                        return ERR_NO_TRAP_OP
+                    }
                 }
                 if bop == TK_SHL || bop == TK_SHR {
                     let rhs_id = a.ex_rhs[idx]
@@ -841,10 +844,10 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             let ac = a.ex_argc[idx]
             let ca_st = a.ex_lhs[idx]
             let p_base = a.fn_p_st[callee]
-            let b_ok: [Bool; 8] = [false; 8]
-            let b_ln: [U32; 8] = [0; 8]
-            let b_h: [U64; 8] = [0; 8]
-            let b_mut: [Bool; 8] = [false; 8]
+            let b_ok: [Bool; 16] = [false; 16]
+            let b_ln: [U32; 16] = [0; 16]
+            let b_h: [U64; 16] = [0; 16]
+            let b_mut: [Bool; 16] = [false; 16]
             let ai: U32 = 0
             while ai < ac {
                 let arg = a.ca_expr[ca_st + ai]
@@ -857,7 +860,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                         return ERR_IMMUT_REF_MUT
                     }
                 }
-                if ai < 8 {
+                if ai < 16 {
                     if a.ex_kind[arg] == EX_BORROW {
                         let inner = a.ex_lhs[arg]
                         if a.ex_kind[inner] == EX_VAR {
@@ -968,7 +971,7 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
         }
         ik += 1
     }
-    let reach: [U32; 8] = [0; 8]
+    let reach: [U32; 32] = [0; 32]
     let fi: U32 = 0
     while fi < a.fn_count {
         let cur_mod = a.fn_mod[fi]

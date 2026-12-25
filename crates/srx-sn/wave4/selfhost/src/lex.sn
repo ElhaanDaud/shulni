@@ -1,20 +1,20 @@
 pub struct SrcBuf {
-    bytes: [U8; 512],
+    bytes: [U8; 4096],
     len: U32,
 }
 
 pub struct TokBuf {
-    kinds: [U32; 256],
-    starts: [U32; 256],
-    lens: [U32; 256],
-    hashes: [U64; 256],
-    vals: [U64; 256],
+    kinds: [U32; 1024],
+    starts: [U32; 1024],
+    lens: [U32; 1024],
+    hashes: [U64; 1024],
+    vals: [U64; 1024],
     count: U32,
 }
 
-pub const SRC_CAP: U32 = 512
+pub const SRC_CAP: U32 = 4096
 
-pub const TOK_CAP: U32 = 256
+pub const TOK_CAP: U32 = 1024
 
 pub const ERR_OK: U32 = 0
 
@@ -176,7 +176,7 @@ pub const TK_SHREQ: U32 = 74
 
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
-    SrcBuf { bytes: [0; 512], len: 0 }
+    SrcBuf { bytes: [0; 4096], len: 0 }
 }
 
 pub fn src_push(s: &mut SrcBuf, b: U8) -> Unit ! {} {
@@ -189,7 +189,7 @@ pub fn src_push(s: &mut SrcBuf, b: U8) -> Unit ! {} {
 
 @no_trap
 pub fn tok_buf_new() -> TokBuf ! {} {
-    TokBuf { kinds: [0; 256], starts: [0; 256], lens: [0; 256], hashes: [0; 256], vals: [0; 256], count: 0 }
+    TokBuf { kinds: [0; 1024], starts: [0; 1024], lens: [0; 1024], hashes: [0; 1024], vals: [0; 1024], count: 0 }
 }
 
 @no_trap

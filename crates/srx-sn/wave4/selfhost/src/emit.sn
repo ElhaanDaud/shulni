@@ -65,18 +65,18 @@ use parse::WRAP_OPTION
 use parse::WRAP_RESULT
 
 pub struct OutBuf {
-    bytes: [U8; 4096],
+    bytes: [U8; 16384],
     len: U32,
     overflow: Bool,
 }
 
-pub const OUT_CAP: U32 = 4096
+pub const OUT_CAP: U32 = 16384
 
 pub const ERR_EMIT_OVERFLOW: U32 = 30
 
 @no_trap
 pub fn out_new() -> OutBuf ! {} {
-    OutBuf { bytes: [0; 4096], len: 0, overflow: false }
+    OutBuf { bytes: [0; 16384], len: 0, overflow: false }
 }
 
 fn put_byte(o: &mut OutBuf, b: U8) -> Unit {
@@ -1204,7 +1204,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
             if uk == EX_ARR_REPEAT {
                 let rlen = a.ex_val[val]
                 let iv = a.ex_lhs[val]
-                if a.ex_kind[iv] == EX_INT && a.ex_val[iv] == 0 {
+                if (a.ex_kind[iv] == EX_INT || a.ex_kind[iv] == EX_BOOL) && a.ex_val[iv] == 0 {
                     put_byte(o, 123)
                     put_byte(o, 32)
                     put_byte(o, 48)
@@ -1214,7 +1214,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                     put_byte(o, 123)
                     put_byte(o, 32)
                     let ri: U32 = 0
-                    while ri < rlen && ri < 16 {
+                    while ri < rlen {
                         if ri > 0 {
                             put_byte(o, 44)
                             put_byte(o, 32)
@@ -1222,7 +1222,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                         if a.ex_kind[iv] == EX_INT {
                             put_u64(o, a.ex_val[iv])
                         } else {
-                            put_byte(o, 48)
+                            if a.ex_kind[iv] == EX_BOOL && a.ex_val[iv] != 0 {
+                                put_byte(o, 49)
+                            } else {
+                                put_byte(o, 48)
+                            }
                         }
                         ri += 1
                     }
@@ -2184,7 +2188,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         put_byte(o, 10)
                         if a.ex_kind[init_ex] == EX_ARR_REPEAT {
                             let iv = a.ex_lhs[init_ex]
-                            if !(a.ex_kind[iv] == EX_INT && a.ex_val[iv] == 0) {
+                            if !((a.ex_kind[iv] == EX_INT || a.ex_kind[iv] == EX_BOOL) && a.ex_val[iv] == 0) {
                                 let lp: [U8; 38] = [102, 111, 114, 32, 40, 117, 105, 110, 116, 54, 52, 95, 116, 32, 115, 114, 120, 95, 97, 105, 32, 61, 32, 48, 85, 76, 76, 59, 32, 115, 114, 120, 95, 97, 105, 32, 60, 32]
                                 let stp: [U8; 23] = [85, 76, 76, 59, 32, 115, 114, 120, 95, 97, 105, 32, 43, 61, 32, 49, 85, 76, 76, 41, 32, 123, 32]
                                 let asg: [U8; 11] = [91, 115, 114, 120, 95, 97, 105, 93, 32, 61, 32]
@@ -2194,7 +2198,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                     put_byte(o, lp[lpi2])
                                     lpi2 += 1
                                 }
-                                put_u64(o, alen)
+                                put_u32_dec(o, alen)
                                 let lsi: U32 = 0
                                 while lsi < 23 {
                                     put_byte(o, stp[lsi])
