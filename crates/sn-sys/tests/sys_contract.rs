@@ -244,6 +244,58 @@ fn spsc_ring_bounded_fifo_and_backpressure() -> Result<(), RingFull> {
     Ok(())
 }
 
+#[test]
+fn g11_atomic_spsc_ten_million_dual_thread_zero_loss() -> Result<(), RingFull> {
+    use sn_sys::AtomicSpscRing;
+
+    let ring_small = AtomicSpscRing::<4>::new();
+    assert_eq!(ring_small.capacity(), 4);
+    assert!(ring_small.is_empty());
+    assert_eq!(ring_small.try_pop(), None);
+    ring_small.try_push(1)?;
+    ring_small.try_push(2)?;
+    ring_small.try_push(3)?;
+    ring_small.try_push(4)?;
+    assert!(ring_small.is_full());
+    assert_eq!(ring_small.try_push(5), Err(RingFull));
+    assert_eq!(ring_small.try_pop(), Some(1));
+    ring_small.try_push(5)?;
+    assert_eq!(ring_small.try_pop(), Some(2));
+    assert_eq!(ring_small.try_pop(), Some(3));
+    assert_eq!(ring_small.try_pop(), Some(4));
+    assert_eq!(ring_small.try_pop(), Some(5));
+    assert!(ring_small.is_empty());
+    assert_eq!(ring_small.try_pop(), None);
+
+    const TOTAL_OPS: u32 = 10_000_000;
+    let ring = AtomicSpscRing::<256>::new();
+    std::thread::scope(|scope| {
+        let ring_ref = &ring;
+        let producer = scope.spawn(move || {
+            for val in 0..TOTAL_OPS {
+                while ring_ref.try_push(val).is_err() {
+                    core::hint::spin_loop();
+                }
+            }
+        });
+        let consumer = scope.spawn(move || {
+            for expected in 0..TOTAL_OPS {
+                let got = loop {
+                    if let Some(v) = ring_ref.try_pop() {
+                        break v;
+                    }
+                    core::hint::spin_loop();
+                };
+                assert_eq!(got, expected, "G11 SPSC ordering/loss mismatch");
+            }
+        });
+        assert!(producer.join().is_ok(), "producer panicked");
+        assert!(consumer.join().is_ok(), "consumer panicked");
+    });
+    assert!(ring.is_empty());
+    Ok(())
+}
+
 fn hex_decode<const N: usize>(hex: &str) -> [u8; N] {
     let bytes = hex.as_bytes();
     assert_eq!(bytes.len(), N * 2);

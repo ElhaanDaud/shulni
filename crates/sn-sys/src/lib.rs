@@ -83,6 +83,6 @@ pub use slhdsa::{
     SLHDSA_SHAKE_192S_SIG_BYTES, slhdsa_shake_192s_verify, slhdsa_shake_192s_verify_internal,
     slhdsa_shake_192s_verify_with_oid,
 };
-pub use spsc::{RingFull, SpscRing};
+pub use spsc::{AtomicSpscRing, RingFull, SpscRing};
 pub use vault::McuStaticVault;
 pub use x25519::{X25519_BASEPOINT, X25519_KEY_BYTES, x25519, x25519_basepoint, x25519_checked};
