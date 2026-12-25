@@ -4,6 +4,7 @@ pub mod agents;
 pub mod bench;
 pub mod changelog;
 pub mod docs;
+pub mod flow;
 pub mod g2;
 pub mod gates;
 pub mod hook;

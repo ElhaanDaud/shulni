@@ -21,10 +21,13 @@ fn print_usage() {
         "  plan check              Validate plan/ metadata, references, DAG cycles, and README sync"
     );
     println!(
-        "  agents render           Project .agents/ rules, doors, and hooks across Core 6 runtimes"
+        "  agents render           Delegate rule, door, and hook projection to canonical srx-flow"
     );
     println!(
-        "  agents check            Verify zero drift and zero orphans across projected agent files"
+        "  agents check            Verify zero drift across projected agent files via srx-flow"
+    );
+    println!(
+        "  flow <subcmd>           Forward worktree, issue, and PR commands to canonical srx-flow"
     );
     println!(
         "  gates check             Validate .srx/gates.yaml, .srx/c11-toolchains.yaml, and G2 tasks.yaml"
@@ -82,6 +85,7 @@ fn run() -> Result<(), String> {
             Some("check") => sn_xtask::agents::check(&root),
             other => Err(format!("Unknown agents subcommand: {other:?}")),
         },
+        "flow" => sn_xtask::flow::run(&root, &args[1..]),
         "gates" => match args.get(1).map(String::as_str) {
             Some("check") => sn_xtask::gates::check(&root),
             other => Err(format!("Unknown gates subcommand: {other:?}")),

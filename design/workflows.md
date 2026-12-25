@@ -45,11 +45,15 @@ All canonical rules and command templates live under `.agents/`. Project across 
 | `/start` | Create worktree, verify Git identity, run `gates check`. |
 | `/check` | Run full Rust, C11, docs, plan, agents, gates, and site checks. |
 | `/spec` | Update `specs/` and `adr/` while keeping `Backend Tier 1/2/3` and `Stage 1/2a/2b` distinct. |
-| `/review` | Perform cold read-only review against `SN-P01`–`SN-P12` and `DEFERRED.md`. |
+| `/fix` | Run read-only intake (`validate-intake --profile shulni`), PR audit (`pr inspect`/`review`), or Red-First `shulni-fix-<n>-<slug>` fixes. |
+| `/triage` | Classify failures and GitHub issues into `Mechanical`, `SignatureWidening`, `CapabilityChange`, `StaleHandle`, `SplitRequired`, or `PqcUnsafe`. |
+| `/review` | Perform strictly read-only cold review against `SN-P01`–`SN-P12` and `DEFERRED.md` (including `--pr <n>`). |
 | `/ship` | Pick next ready task from `plan/README.md`, implement, verify, and sync DAG. |
 | `/scout` | Refresh live-verified peer language dossiers and `design/landscape.md`. |
 | `/brainstorm` | Stress-test proposed language changes against permanent invariants. |
-| `/land` | Run `pre-commit` + `site check`, make atomic SSH-signed commit, rebase, push, remove worktree. |
+| `/land` | Run `pre-commit` + `site check` (with optional `--reviewed-head <40-hex>`), commit with DCO + SSH sign, rebase, push, and clean worktree. |
+
+Shulni delegates `cargo xtask flow` and `cargo xtask agents render|check` to canonical `srx-flow` ([Sharbh unified `/fix` workflow design](https://github.com/SharbhDev/sharbh/blob/main/design/fix.md)).
 
 ## 4. Protected Paths and Cross-Repo Lockstep
 

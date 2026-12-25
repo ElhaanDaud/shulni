@@ -1,0 +1,41 @@
+name: Tool Dossier Request
+description: Request a peer language or compiler dossier under dossiers/.
+title: "[dossier]: "
+labels: ["research"]
+body:
+  - type: input
+    id: tool
+    attributes:
+      label: Language or Compiler Name and Repository URL
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: SPDX License
+      placeholder: MIT / Apache-2.0 / GPL-3.0 / Proprietary
+    validations:
+      required: true
+  - type: input
+    id: surface
+    attributes:
+      label: Primary Target (compiler, stdlib, wasm32, c11-abi)
+    validations:
+      required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Proposed Verdict
+      options:
+        - Supersede
+        - Foundation
+        - Interop
+        - Disqualified
+    validations:
+      required: true
+  - type: textarea
+    id: justification
+    attributes:
+      label: Technical Justification
+    validations:
+      required: true
