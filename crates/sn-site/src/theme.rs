@@ -481,10 +481,17 @@ pub fn write_theme_and_assets(
     out_dir: &Path,
     theme: &ShulniTheme,
     target: SiteTarget,
+    fonts_dir: Option<&Path>,
 ) -> Result<(), SiteError> {
     let assets_dir = out_dir.join("assets");
     fs::create_dir_all(&assets_dir)?;
-    let mut css = emit_theme_css(theme);
+    let mut css = String::new();
+    if let Some(fdir) = fonts_dir {
+        let (_emitted, font_css) = crate::webfont::stage_webfonts(fdir, &assets_dir)?;
+        css.push_str(&font_css);
+        css.push('\n');
+    }
+    css.push_str(&emit_theme_css(theme));
     css.push('\n');
     css.push_str(BASE_CSS);
     css.push('\n');

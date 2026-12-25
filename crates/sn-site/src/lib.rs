@@ -14,6 +14,7 @@ pub mod showcase;
 pub mod theme;
 pub mod verify;
 pub mod waves;
+pub mod webfont;
 
 use crate::cli::{BuildOptions, CheckOptions, SiteTarget};
 use crate::error::SiteError;
@@ -148,7 +149,13 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     }
     fs::create_dir_all(&opts.out)?;
 
-    write_theme_and_assets(&opts.repo, &opts.out, &data.theme, opts.target)?;
+    write_theme_and_assets(
+        &opts.repo,
+        &opts.out,
+        &data.theme,
+        opts.target,
+        opts.fonts_dir.as_deref(),
+    )?;
     crate::og::write_route_og_cards(&opts.out)?;
     let arcade = match (opts.target, opts.arcade_dir.as_deref()) {
         (SiteTarget::Website, Some(dir)) => Some(stage_arcade_assets(dir, &opts.out)?),
@@ -254,6 +261,7 @@ pub fn check_site(opts: &CheckOptions) -> Result<CheckReport, SiteError> {
             } else {
                 None
             },
+            fonts_dir: opts.fonts_dir.clone(),
         };
         let manifest = build_site(&build_opts)?;
         if opts.out.is_none() {
