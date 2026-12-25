@@ -54,3 +54,10 @@ flowchart LR
 * Symbol ranking uses pure integer `u64`/`u128` Personalized-PageRank iterations (`SN-P04`) for bit-for-bit cross-platform determinism.
 * `--max-tokens` defaults to `2000` and packs ranked symbols via binary search; omitted symbols emit `# omitted_symbols: <N>` or `omitted_symbols`.
 * Static `G15` `stdlib-index` remains unchanged and separate from project `repo-map`.
+
+## 6. Pure-Rust `stdio` MCP Server (`mcp`)
+
+* `srx-sn mcp [--cache-dir <dir>]` runs a zero-dependency JSON-RPC 2.0 `stdio` server supporting newline and `Content-Length` framing.
+* Tools exposed: `shulni_stdlib_index`, `shulni_repo_map`, `shulni_cas_index`, `shulni_cas_patch`, `shulni_check`, and `shulni_fix`.
+* Authority-widening diagnostics (`requires_human_approval: true`) emit plain-English approval summaries alongside capped JSONL payloads.
+* Every MCP response passes through `inspect::scrub_secret_text` (`K-INV-12` redaction).

@@ -15,6 +15,7 @@ pub mod frontend;
 pub mod guide;
 pub mod inspect;
 pub mod ir;
+pub mod mcp;
 pub mod mono;
 pub mod pkg;
 pub mod repomap;

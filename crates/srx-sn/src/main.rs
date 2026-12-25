@@ -2,7 +2,7 @@
 
 use srx_sn::{
     CompileConfig, c11, cas, check_source_with_config, dwarf, fn_handles_from_source, frontend,
-    guide, inspect, ir, pkg, repomap, wasm,
+    guide, inspect, ir, mcp, pkg, repomap, wasm,
 };
 use std::env;
 use std::fs;
@@ -12,7 +12,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|fix|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan|repo-map> [args...]"
+        "Usage: srx-sn <fmt|fix|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan|repo-map|mcp> [args...]"
     );
 }
 
@@ -47,6 +47,7 @@ fn run() -> Result<(), (u8, String)> {
         "budget" => cmd_budget(rest),
         "fix-plan" => cmd_fix_plan(rest),
         "repo-map" => cmd_repo_map(rest),
+        "mcp" => cmd_mcp(rest),
         other => Err((3, format!("Unknown subcommand '{other}'."))),
     }
 }
@@ -1949,6 +1950,31 @@ fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
         print!("{}", repomap::render_repo_map_text(&map, max_tokens));
     }
     Ok(())
+}
+
+fn cmd_mcp(args: &[String]) -> Result<(), (u8, String)> {
+    let mut cache_dir = PathBuf::from("target/sn-cache");
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cache-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "mcp --cache-dir requires a directory path.".to_owned()));
+                };
+                cache_dir = PathBuf::from(val);
+            }
+            other => {
+                return Err((3, format!("Unknown mcp argument '{other}'.")));
+            }
+        }
+        i += 1;
+    }
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    mcp::serve_stdio(&mut reader, &mut writer, &cache_dir).map_err(|e| (3, e))
 }
 
 /// Worker thread stack. `frontend::MAX_TREE_DEPTH` (512) times the measured
