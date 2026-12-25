@@ -178,6 +178,7 @@ pub fn encode_xwing_combiner_input(
 
 /// Constant-time byte-slice equality (returns `false` on length mismatch).
 #[must_use]
+#[inline(never)]
 pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -188,7 +189,7 @@ pub fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
         diff |= a[i] ^ b[i];
         i += 1;
     }
-    diff == 0
+    core::hint::black_box(diff) == 0
 }
 
 pub const PQC_ENVELOPE_MAGIC: [u8; 4] = *b"SRXP";

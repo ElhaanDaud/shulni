@@ -71,6 +71,9 @@ jobs:
       - name: Run 10k LOC latency gates (release, isolated)
         run: cargo test --release -p srx-sn --test conformance ten_thousand_loc "--" --test-threads=1
 
+      - name: Run G17.2 constant-time Welch t-test suite (release, isolated)
+        run: cargo test --release -p sn-sys --test ct_g17_2 "--" --ignored --nocapture --test-threads=1
+
       - name: Run GCC strict ISO C11 conformance (G9)
         if: runner.os == 'Linux'
         env:

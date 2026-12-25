@@ -6,16 +6,20 @@
 use core::hint::black_box;
 use std::time::Instant;
 
-use sn_base::{CryptoError, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES, ct_eq_bytes};
+use sn_base::{
+    CryptoError, Secret, SharedSecret, TargetProfile, XCHACHA20_NONCE_BYTES, XCHACHA20_TAG_BYTES,
+    ct_eq_bytes,
+};
 use sn_sys::{
-    CHACHA20_KEY_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, X25519_BASEPOINT,
-    X25519_KEY_BYTES, mlkem768_decapsulate, mlkem768_encapsulate_deterministic,
-    mlkem768_keygen_deterministic, x25519, xchacha20_poly1305_open, xchacha20_poly1305_seal,
+    CHACHA20_KEY_BYTES, MLKEM768_ENCAP_SEED_BYTES, MLKEM768_SEED_BYTES, McuStaticVault,
+    SiliconStepping, X25519_BASEPOINT, X25519_KEY_BYTES, mlkem768_decapsulate,
+    mlkem768_encapsulate_deterministic, mlkem768_keygen_deterministic, x25519,
+    xchacha20_poly1305_open, xchacha20_poly1305_seal,
 };
 
 const DEFAULT_SAMPLES_PER_CLASS: usize = 4_000;
 const WARMUP_ITERS: usize = 256;
-const TRIAL_COUNT: usize = 3;
+const TRIAL_COUNT: usize = 5;
 const T_THRESHOLD: f64 = 4.5;
 
 fn samples_per_class() -> usize {
@@ -103,17 +107,21 @@ fn trimmed_welch_t(samples_a: &mut [u64], samples_b: &mut [u64]) -> f64 {
     }
 }
 
-fn measure_trial_t<FA, FB>(seed: u64, samples: usize, batch: usize, mut fa: FA, mut fb: FB) -> f64
+fn measure_trial_t<S, P, F>(
+    seed: u64,
+    samples: usize,
+    batch: usize,
+    state: &mut S,
+    mut prepare: P,
+    mut op: F,
+) -> f64
 where
-    FA: FnMut(),
-    FB: FnMut(),
+    P: FnMut(&mut S, bool),
+    F: FnMut(&mut S),
 {
     for i in 0..WARMUP_ITERS {
-        if (i & 1) == 0 {
-            fa();
-        } else {
-            fb();
-        }
+        prepare(state, (i & 1) == 0);
+        op(state);
     }
 
     let mut rng = XorShift64(seed);
@@ -131,19 +139,16 @@ where
             rng.next_bool()
         };
 
+        prepare(state, choose_a);
         let start = Instant::now();
+        for _ in 0..batch {
+            op(state);
+        }
+        let ns = start.elapsed().as_nanos() as u64;
         if choose_a {
-            for _ in 0..batch {
-                fa();
-            }
-            let ns = start.elapsed().as_nanos() as u64;
             class_a.push(ns);
             rem_a -= 1;
         } else {
-            for _ in 0..batch {
-                fb();
-            }
-            let ns = start.elapsed().as_nanos() as u64;
             class_b.push(ns);
             rem_b -= 1;
         }
@@ -152,15 +157,22 @@ where
     trimmed_welch_t(&mut class_a, &mut class_b)
 }
 
-fn median_abs_t<FA, FB>(label: &str, samples: usize, batch: usize, mut fa: FA, mut fb: FB) -> f64
+fn median_abs_t<S, P, F>(
+    label: &str,
+    samples: usize,
+    batch: usize,
+    state: &mut S,
+    mut prepare: P,
+    mut op: F,
+) -> f64
 where
-    FA: FnMut(),
-    FB: FnMut(),
+    P: FnMut(&mut S, bool),
+    F: FnMut(&mut S),
 {
     let mut abs_ts = Vec::with_capacity(TRIAL_COUNT);
     for trial in 0..TRIAL_COUNT {
         let seed = 0x5A17_0000_0001_u64.wrapping_add((trial as u64).wrapping_mul(0x9E37_79B9));
-        let t = measure_trial_t(seed, samples, batch, &mut fa, &mut fb);
+        let t = measure_trial_t(seed, samples, batch, state, &mut prepare, &mut op);
         abs_ts.push(t.abs());
     }
     abs_ts.sort_by(|a, b| a.total_cmp(b));
@@ -205,23 +217,21 @@ fn welch_t_math_identical_and_shifted_distributions() {
 }
 
 #[test]
-#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture"]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
 fn g17_2_positive_control_detects_early_exit_leak() {
     let samples = samples_per_class();
-    let a = [0x5Au8; 4096];
-    let b_same = a;
-    let mut b_diff0 = a;
-    b_diff0[0] ^= 0x01;
+    let mut state = ([0x5Au8; 4096], [0x5Au8; 4096]);
 
     let med = median_abs_t(
         "positive_control_early_exit",
         samples,
         32,
-        || {
-            let _ = black_box(leaky_early_exit_eq(black_box(&a), black_box(&b_same)));
+        &mut state,
+        |(_, b), is_a| {
+            b[0] = if is_a { 0x5A } else { 0x5B };
         },
-        || {
-            let _ = black_box(leaky_early_exit_eq(black_box(&a), black_box(&b_diff0)));
+        |(a, b)| {
+            let _ = black_box(leaky_early_exit_eq(black_box(a), black_box(b)));
         },
     );
     assert!(
@@ -231,23 +241,21 @@ fn g17_2_positive_control_detects_early_exit_leak() {
 }
 
 #[test]
-#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture"]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
 fn g17_2_ct_eq_bytes_constant_time() {
     let samples = samples_per_class();
-    let a = [0x5Au8; 4096];
-    let b_same = a;
-    let mut b_diff0 = a;
-    b_diff0[0] ^= 0x01;
+    let mut state = ([0x5Au8; 4096], [0x5Au8; 4096]);
 
     let med = median_abs_t(
         "ct_eq_bytes_4096b",
         samples,
         32,
-        || {
-            let _ = black_box(ct_eq_bytes(black_box(&a), black_box(&b_same)));
+        &mut state,
+        |(_, b), is_a| {
+            b[0] = if is_a { 0x5A } else { 0x5B };
         },
-        || {
-            let _ = black_box(ct_eq_bytes(black_box(&a), black_box(&b_diff0)));
+        |(a, b)| {
+            let _ = black_box(ct_eq_bytes(black_box(a), black_box(b)));
         },
     );
     assert!(
@@ -257,32 +265,29 @@ fn g17_2_ct_eq_bytes_constant_time() {
 }
 
 #[test]
-#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture"]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
 fn g17_2_mlkem768_implicit_reject_constant_time() {
     let samples = samples_per_class();
     let seed64 = [0x11u8; MLKEM768_SEED_BYTES];
     let seed32 = [0x22u8; MLKEM768_ENCAP_SEED_BYTES];
-    let (ek, dk_a) = mlkem768_keygen_deterministic(&seed64);
-    let dk_b = dk_a;
-    let (valid_ct, _) = match mlkem768_encapsulate_deterministic(&ek, &seed32) {
+    let (ek, dk) = mlkem768_keygen_deterministic(&seed64);
+    let (ct, _) = match mlkem768_encapsulate_deterministic(&ek, &seed32) {
         Ok(pair) => pair,
         Err(err) => panic!("mlkem768_encapsulate_deterministic failed: {err:?}"),
     };
-    let mut tampered_ct = valid_ct;
-    tampered_ct[0] ^= 0x01;
+    let orig_ct0 = ct[0];
+    let mut state = (dk, ct, orig_ct0);
 
     let med = median_abs_t(
         "mlkem768_decapsulate_implicit_reject",
         samples,
         4,
-        || {
-            let _ = black_box(mlkem768_decapsulate(black_box(&dk_a), black_box(&valid_ct)));
+        &mut state,
+        |(_, ct_buf, orig0), is_a| {
+            ct_buf[0] = if is_a { *orig0 } else { *orig0 ^ 0x01 };
         },
-        || {
-            let _ = black_box(mlkem768_decapsulate(
-                black_box(&dk_b),
-                black_box(&tampered_ct),
-            ));
+        |(dk_buf, ct_buf, _)| {
+            let _ = black_box(mlkem768_decapsulate(black_box(dk_buf), black_box(ct_buf)));
         },
     );
     assert!(
@@ -292,23 +297,21 @@ fn g17_2_mlkem768_implicit_reject_constant_time() {
 }
 
 #[test]
-#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture"]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
 fn g17_2_x25519_montgomery_ladder_constant_time() {
     let samples = samples_per_class();
-    let scalar_low = [0x00u8; X25519_KEY_BYTES];
-    let scalar_high = [0xFFu8; X25519_KEY_BYTES];
-    let u_a = X25519_BASEPOINT;
-    let u_b = X25519_BASEPOINT;
+    let mut state = ([0x00u8; X25519_KEY_BYTES], X25519_BASEPOINT);
 
     let med = median_abs_t(
         "x25519_montgomery_ladder",
         samples,
         2,
-        || {
-            let _ = black_box(x25519(black_box(&scalar_low), black_box(&u_a)));
+        &mut state,
+        |(scalar, _), is_a| {
+            scalar.fill(if is_a { 0x00 } else { 0xFF });
         },
-        || {
-            let _ = black_box(x25519(black_box(&scalar_high), black_box(&u_b)));
+        |(scalar, u_coord)| {
+            let _ = black_box(x25519(black_box(scalar), black_box(u_coord)));
         },
     );
     assert!(
@@ -318,40 +321,46 @@ fn g17_2_x25519_montgomery_ladder_constant_time() {
 }
 
 #[test]
-#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture"]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
 fn g17_2_xchacha20_poly1305_tag_reject_constant_time() {
     const PT_LEN: usize = 1024;
     const CT_TAG_LEN: usize = PT_LEN + XCHACHA20_TAG_BYTES;
 
     let samples = samples_per_class();
-    let key_a = [0x42u8; CHACHA20_KEY_BYTES];
-    let key_b = key_a;
-    let nonce_a = [0x24u8; XCHACHA20_NONCE_BYTES];
-    let nonce_b = nonce_a;
-    let aad_a = [0xA5u8; 32];
-    let aad_b = aad_a;
+    let key = [0x42u8; CHACHA20_KEY_BYTES];
+    let nonce = [0x24u8; XCHACHA20_NONCE_BYTES];
+    let aad = [0xA5u8; 32];
     let plaintext = [0x3Cu8; PT_LEN];
 
     let mut sealed = [0u8; CT_TAG_LEN];
-    let written = match xchacha20_poly1305_seal(&key_a, &nonce_a, &aad_a, &plaintext, &mut sealed) {
+    let written = match xchacha20_poly1305_seal(&key, &nonce, &aad, &plaintext, &mut sealed) {
         Ok(n) => n,
         Err(err) => panic!("xchacha20_poly1305_seal failed: {err:?}"),
     };
     assert_eq!(written, CT_TAG_LEN);
 
-    let mut ct_bad_first = sealed;
-    ct_bad_first[PT_LEN] ^= 0x01;
-    let mut ct_bad_last = sealed;
-    ct_bad_last[CT_TAG_LEN - 1] ^= 0x01;
+    let orig_tag0 = sealed[PT_LEN];
+    let orig_tag15 = sealed[CT_TAG_LEN - 1];
+    let mut state = (
+        key,
+        nonce,
+        aad,
+        sealed,
+        orig_tag0,
+        orig_tag15,
+        [0u8; PT_LEN],
+    );
 
-    let mut out_a = [0u8; PT_LEN];
-    let mut out_b = [0u8; PT_LEN];
+    state.3[PT_LEN] = state.4 ^ 0x01;
+    state.3[CT_TAG_LEN - 1] = state.5;
     assert_eq!(
-        xchacha20_poly1305_open(&key_a, &nonce_a, &aad_a, &ct_bad_first, &mut out_a),
+        xchacha20_poly1305_open(&state.0, &state.1, &state.2, &state.3, &mut state.6),
         Err(CryptoError::VerificationFailed)
     );
+    state.3[PT_LEN] = state.4;
+    state.3[CT_TAG_LEN - 1] = state.5 ^ 0x01;
     assert_eq!(
-        xchacha20_poly1305_open(&key_b, &nonce_b, &aad_b, &ct_bad_last, &mut out_b),
+        xchacha20_poly1305_open(&state.0, &state.1, &state.2, &state.3, &mut state.6),
         Err(CryptoError::VerificationFailed)
     );
 
@@ -359,27 +368,109 @@ fn g17_2_xchacha20_poly1305_tag_reject_constant_time() {
         "xchacha20_poly1305_open_tag_reject_1024b",
         samples,
         8,
-        || {
-            let _ = black_box(xchacha20_poly1305_open(
-                black_box(&key_a),
-                black_box(&nonce_a),
-                black_box(&aad_a),
-                black_box(&ct_bad_first),
-                black_box(&mut out_a),
-            ));
+        &mut state,
+        |(_, _, _, ct_buf, tag0, tag15, _), is_a| {
+            ct_buf[PT_LEN] = if is_a { *tag0 ^ 0x01 } else { *tag0 };
+            ct_buf[CT_TAG_LEN - 1] = if is_a { *tag15 } else { *tag15 ^ 0x01 };
         },
-        || {
+        |(k, n, a, ct_buf, _, _, out)| {
             let _ = black_box(xchacha20_poly1305_open(
-                black_box(&key_b),
-                black_box(&nonce_b),
-                black_box(&aad_b),
-                black_box(&ct_bad_last),
-                black_box(&mut out_b),
+                black_box(k),
+                black_box(n),
+                black_box(a),
+                black_box(ct_buf),
+                black_box(out),
             ));
         },
     );
     assert!(
         med < T_THRESHOLD,
         "G17.2 xchacha20_poly1305_open tag reject exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
+    );
+}
+
+#[test]
+#[ignore = "G17.2 release constant-time Welch t-test; run via cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1"]
+fn g17_2_mcu_static_vault_ct_eq_constant_time() {
+    struct VaultState {
+        vault: McuStaticVault<8>,
+        ss0: Secret<SharedSecret>,
+        ss1: Option<Secret<SharedSecret>>,
+        secret_same: [u8; 32],
+        secret_diff0: [u8; 32],
+    }
+
+    let samples = samples_per_class();
+    let mut vault = McuStaticVault::<8>::new(TargetProfile::McuRp2350, SiliconStepping::Rp2350A4);
+    let secret_same = [0x5Au8; 32];
+    let mut secret_diff0 = secret_same;
+    secret_diff0[0] ^= 0x01;
+
+    let ss0 = match vault.import_shared_secret(&secret_same) {
+        Ok(h) => h,
+        Err(err) => panic!("import_shared_secret ss0 failed: {err:?}"),
+    };
+    let mut state = VaultState {
+        vault,
+        ss0,
+        ss1: None,
+        secret_same,
+        secret_diff0,
+    };
+
+    let prepare = |s: &mut VaultState, is_a: bool| {
+        if let Some(prev) = s.ss1.take()
+            && let Err(err) = s.vault.revoke_shared_secret(prev)
+        {
+            panic!("revoke_shared_secret prev failed: {err:?}");
+        }
+        let next = if is_a {
+            &s.secret_same
+        } else {
+            &s.secret_diff0
+        };
+        let handle = match s.vault.import_shared_secret(next) {
+            Ok(h) => h,
+            Err(err) => panic!("import_shared_secret ss1 failed: {err:?}"),
+        };
+        s.ss1 = Some(handle);
+    };
+
+    prepare(&mut state, true);
+    let ss1_a = match state.ss1.as_ref() {
+        Some(h) => h,
+        None => panic!("expected live ss1 for class A"),
+    };
+    assert_eq!(state.vault.ct_eq_shared(&state.ss0, ss1_a), Ok(true));
+    prepare(&mut state, false);
+    let ss1_b = match state.ss1.as_ref() {
+        Some(h) => h,
+        None => panic!("expected live ss1 for class B"),
+    };
+    assert_eq!(state.vault.ct_eq_shared(&state.ss0, ss1_b), Ok(false));
+
+    let med = median_abs_t(
+        "mcu_static_vault_ct_eq_shared_32b",
+        samples,
+        128,
+        &mut state,
+        prepare,
+        |s| {
+            if let Some(ss1_ref) = s.ss1.as_ref() {
+                let _ = black_box(s.vault.ct_eq_shared(black_box(&s.ss0), black_box(ss1_ref)));
+            }
+        },
+    );
+    if let Some(prev) = state.ss1.take()
+        && let Err(err) = state.vault.revoke_shared_secret(prev)
+    {
+        panic!("revoke_shared_secret ss1 failed: {err:?}");
+    }
+    if let Err(err) = state.vault.revoke_shared_secret(state.ss0) {
+        panic!("revoke_shared_secret ss0 failed: {err:?}");
+    }
+    assert!(
+        med < T_THRESHOLD,
+        "G17.2 McuStaticVault::ct_eq_shared exceeded constant-time threshold |t| < {T_THRESHOLD} (median |t|={med:.3})"
     );
 }
