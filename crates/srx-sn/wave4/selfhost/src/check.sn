@@ -1,3 +1,7 @@
+use lex::TK_ANDAND
+use lex::TK_GT
+use lex::TK_LT
+use lex::TK_NE
 use lex::TK_PERCENT
 use lex::TK_SHL
 use lex::TK_SHR
@@ -431,13 +435,108 @@ fn var_arr_len(ln_arr: &[U32; 32], h_arr: &[U64; 32], arr_arr: &[U32; 32], cnt: 
     0
 }
 
+fn resolve_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let ei: U32 = 0
+    while ei < a.en_count {
+        if a.en_mod[ei] == m && find_enum_variant(a, ei, ln, h) != 255 {
+            return ei
+        }
+        ei += 1
+    }
+    let k: U32 = 0
+    while k < a.imp_count {
+        if a.imp_from_mod[k] == m {
+            let rei = resolve_enum(a, m, a.imp_alias_ln[k], a.imp_alias_h[k])
+            if rei != 255 && find_enum_variant(a, rei, ln, h) != 255 {
+                return rei
+            }
+        }
+        k += 1
+    }
+    255
+}
+
+fn var_mutated_in_fn(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
+    let si: U32 = 0
+    let st_base = a.fn_s_st[fi]
+    while si < a.fn_s_cnt[fi] {
+        let gs = st_base + si
+        if a.st_kind[gs] == ST_ASSIGN && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
+            return true
+        }
+        si += 1
+    }
+    false
+}
+
+fn req_proves_nonzero(a: &AstBuf, fi: U32, rhs_id: U32) -> Bool {
+    if a.ex_kind[rhs_id] != EX_VAR {
+        return false
+    }
+    let vln = a.ex_name_ln[rhs_id]
+    let vh = a.ex_name_h[rhs_id]
+    if var_mutated_in_fn(a, fi, vln, vh) {
+        return false
+    }
+    let ri: U32 = 0
+    let req_base = a.fn_req_st[fi]
+    while ri < a.fn_req_cnt[fi] {
+        let stk: [U32; 16] = [0; 16]
+        let sp: U32 = 1
+        stk[0] = a.req_cond[req_base + ri]
+        while sp > 0 {
+            sp -= 1
+            let cid = stk[sp]
+            if a.ex_kind[cid] == EX_BIN {
+                let op = a.ex_op[cid]
+                let lhs = a.ex_lhs[cid]
+                let rhs = a.ex_rhs[cid]
+                if op == TK_ANDAND {
+                    if sp + 2 <= 16 {
+                        stk[sp] = lhs
+                        stk[sp + 1] = rhs
+                        sp += 2
+                    }
+                } else {
+                    if op == TK_NE {
+                        if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT && a.ex_val[rhs] == 0 {
+                            return true
+                        }
+                        if a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh && a.ex_kind[lhs] == EX_INT && a.ex_val[lhs] == 0 {
+                            return true
+                        }
+                    } else {
+                        if op == TK_GT {
+                            if a.ex_kind[lhs] == EX_VAR && a.ex_name_ln[lhs] == vln && a.ex_name_h[lhs] == vh && a.ex_kind[rhs] == EX_INT && a.ex_val[rhs] == 0 {
+                                return true
+                            }
+                        } else {
+                            if op == TK_LT {
+                                if a.ex_kind[lhs] == EX_INT && a.ex_val[lhs] == 0 && a.ex_kind[rhs] == EX_VAR && a.ex_name_ln[rhs] == vln && a.ex_name_h[rhs] == vh {
+                                    return true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ri += 1
+    }
+    false
+}
+
 fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
     let k = a.ex_kind[ex]
     if k == EX_ENUM_VAL {
         return resolve_enum(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_VAR {
-        return var_enum_ty(vln, vh, vety, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let ve = var_enum_ty(vln, vh, vety, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
+        if ve != 255 {
+            return ve
+        }
+        return resolve_unqualified_variant_enum(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_CALL {
         let callee = resolve_fn(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
@@ -512,7 +611,7 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
         let k = a.ex_kind[idx]
         if k == EX_VAR {
             let is_bound = cur_bln > 0 && a.ex_name_ln[idx] == cur_bln && a.ex_name_h[idx] == cur_bh
-            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
+            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 && resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
                 return ERR_UNDEF_VAR
             }
             continue
@@ -798,7 +897,8 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
                 let bop = a.ex_op[idx]
                 if bop == TK_SLASH || bop == TK_PERCENT {
                     let rhs_id = a.ex_rhs[idx]
-                    if a.ex_kind[rhs_id] != EX_INT || a.ex_val[rhs_id] == 0 {
+                    let is_nz_lit = a.ex_kind[rhs_id] == EX_INT && a.ex_val[rhs_id] != 0
+                    if !is_nz_lit && !req_proves_nonzero(a, fi, rhs_id) {
                         return ERR_NO_TRAP_OP
                     }
                 }

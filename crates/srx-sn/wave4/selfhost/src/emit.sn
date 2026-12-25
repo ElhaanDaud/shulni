@@ -603,13 +603,76 @@ fn find_enum_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     255
 }
 
+fn fn_has_var(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
+    let pst = a.fn_p_st[fi]
+    let pcnt = a.fn_p_cnt[fi]
+    let pi: U32 = 0
+    while pi < pcnt {
+        let gp = pst + pi
+        if a.p_name_ln[gp] == ln && a.p_name_h[gp] == h {
+            return true
+        }
+        pi += 1
+    }
+    let sst = a.fn_s_st[fi]
+    let scnt = a.fn_s_cnt[fi]
+    let si: U32 = 0
+    while si < scnt {
+        let gs = sst + si
+        if (a.st_kind[gs] == ST_LET || a.st_kind[gs] == ST_FOR_START) && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
+            return true
+        }
+        si += 1
+    }
+    false
+}
+
+fn emit_find_enum_variant(a: &AstBuf, ei: U32, ln: U32, h: U64) -> U32 {
+    let st = a.en_v_st[ei]
+    let cnt = a.en_v_cnt[ei]
+    let i: U32 = 0
+    while i < cnt {
+        let gi = st + i
+        if a.ev_name_ln[gi] == ln && a.ev_name_h[gi] == h {
+            return i
+        }
+        i += 1
+    }
+    255
+}
+
+fn emit_find_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
+    let ei: U32 = 0
+    while ei < a.en_count {
+        if a.en_mod[ei] == m && emit_find_enum_variant(a, ei, ln, h) != 255 {
+            return ei
+        }
+        ei += 1
+    }
+    let k: U32 = 0
+    while k < a.imp_count {
+        if a.imp_from_mod[k] == m {
+            let rei = find_enum_idx(a, m, a.imp_alias_ln[k], a.imp_alias_h[k])
+            if rei != 255 && emit_find_enum_variant(a, rei, ln, h) != 255 {
+                return rei
+            }
+        }
+        k += 1
+    }
+    255
+}
+
 fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 32], vh: &[U64; 32], vsty: &[U32; 32], vety: &[U32; 32], vcnt: U32) -> U32 {
     let k = a.ex_kind[ex]
     if k == EX_ENUM_VAL {
         return find_enum_idx(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_VAR {
-        return emit_var_struct_ty(vln, vh, vety, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
+        let ve = emit_var_struct_ty(vln, vh, vety, vcnt, a.ex_name_ln[ex], a.ex_name_h[ex])
+        if ve != 255 {
+            return ve
+        }
+        return emit_find_unqualified_variant_enum(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
     }
     if k == EX_CALL {
         let callee = find_fn_idx(a, m, a.ex_name_ln[ex], a.ex_name_h[ex])
@@ -752,6 +815,10 @@ fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     let def: [U8; 8] = [35, 100, 101, 102, 105, 110, 101, 32]
     let ci: U32 = 0
     while ci < a.cn_count {
+        if a.cn_mod[ci] == 0 && a.cn_name_ln[ci] == 15 && a.cn_name_h[ci] == 249345283273674273 && a.cn_val[ci] == 1 {
+            ci += 1
+            continue
+        }
         let di: U32 = 0
         while di < 8 {
             put_byte(o, def[di])
@@ -1596,7 +1663,23 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
                                                                 put_mod_prefix(o, s, a, a.cn_mod[rci])
                                                                 put_slice(o, s, a.cn_name_st[rci], a.cn_name_ln[rci])
                                                             } else {
-                                                                put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                if rci == 255 && !fn_has_var(a, fi, a.ex_name_ln[val], a.ex_name_h[val]) {
+                                                                    let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
+                                                                    if uei != 255 {
+                                                                        put_byte(o, 83)
+                                                                        put_byte(o, 82)
+                                                                        put_byte(o, 88)
+                                                                        put_byte(o, 95)
+                                                                        put_mod_prefix(o, s, a, a.en_mod[uei])
+                                                                        put_slice(o, s, a.en_name_st[uei], a.en_name_ln[uei])
+                                                                        put_byte(o, 95)
+                                                                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                    } else {
+                                                                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                    }
+                                                                } else {
+                                                                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                                                                }
                                                             }
                                                         } else {
                                                             if k == EX_ENUM_VAL {

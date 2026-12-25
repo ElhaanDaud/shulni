@@ -3,9 +3,10 @@
 //! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
 //! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
-//! across all 48 samples (21 valid programs + 27 static errors), compiles & executes the
+//! across all 50 samples (22 valid programs + 28 static errors), compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
-//! self-compiles verbatim `lex.sn` core functions with deterministic SHA-256 parity.
+//! self-compiles verbatim `lex.sn` core functions, `stdlib/sn-base/src/math.sn`, and
+//! `wave4/stage2/cas.sn` with deterministic SHA-256 parity.
 
 use std::fs;
 use std::path::PathBuf;
@@ -381,7 +382,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 22) {
+    if (argc == 23) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -403,8 +404,9 @@ int main(int argc, char **argv) {
         if (dump_sample(44u, argv[19]) != 0) return 29;
         if (dump_sample(47u, argv[20]) != 0) return 30;
         if (dump_sample(48u, argv[21]) != 0) return 31;
+        if (dump_sample(49u, argv[22]) != 0) return 32;
     }
-    for (uint32_t id = 1u; id <= 48u; id += 1u) {
+    for (uint32_t id = 1u; id <= 50u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -446,6 +448,7 @@ int main(int argc, char **argv) {
         let s44 = out_dir.join("emitted_compound_eval.c");
         let s47 = out_dir.join("emitted_repeat_mod.c");
         let s48 = out_dir.join("emitted_ten_fn_chain.c");
+        let s49 = out_dir.join("emitted_safe_div_req.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -468,6 +471,7 @@ int main(int argc, char **argv) {
             .arg(&s44)
             .arg(&s47)
             .arg(&s48)
+            .arg(&s49)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -496,7 +500,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 48);
+        assert_eq!(c11_digests.len(), 50);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -523,6 +527,11 @@ int main(int argc, char **argv) {
         let emitted_s44 = fs::read_to_string(&s44).map_err(|e| e.to_string())?;
         let emitted_s47 = fs::read_to_string(&s47).map_err(|e| e.to_string())?;
         let emitted_s48 = fs::read_to_string(&s48).map_err(|e| e.to_string())?;
+        let emitted_s49 = fs::read_to_string(&s49).map_err(|e| e.to_string())?;
+        assert!(
+            emitted_s49.contains("SRX_DivErr_Zero") && emitted_s49.contains("sn_safe_div_req"),
+            "missing expected s49 C11 output:\ns49:\n{emitted_s49}"
+        );
         assert!(
             emitted_s47.contains("uint8_t f[20] = { 0 };")
                 && emitted_s47.contains("uint32_t a[20] = { 0 };")
@@ -618,10 +627,12 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s44.c"), &emitted_s44).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s47.c"), &emitted_s47).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s48.c"), &emitted_s48).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s49.c"), &emitted_s49).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
 #include <stdint.h>
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
 uint64_t host_bump(uint64_t x) { return x + 10ULL; }
 uint64_t sn_add2(uint64_t a, uint64_t b);
 uint64_t sn_sum_to(uint64_t n);
@@ -644,6 +655,7 @@ uint64_t sn_pkt_eval(uint32_t op, uint64_t v);
 uint64_t sn_compound_eval(uint64_t x);
 uint64_t sn_repeat_mod(uint64_t x);
 uint64_t sn_f9(uint64_t x);
+srx_res_t sn_safe_div_req(uint64_t a, uint64_t b);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -687,6 +699,12 @@ int main(void) {
     if (sn_repeat_mod(10ULL) != 258ULL) return 40;
     if (sn_repeat_mod(14ULL) != 255ULL) return 41;
     if (sn_f9(5ULL) != 15ULL) return 42;
+    {
+        srx_res_t ok_d = sn_safe_div_req(42ULL, 6ULL);
+        srx_res_t err_d = sn_safe_div_req(42ULL, 0ULL);
+        if (ok_d.is_ok != 1u || ok_d.val != 7ULL) return 43;
+        if (err_d.is_ok != 0u || err_d.val != 0ULL) return 44;
+    }
     return 0;
 }
 "#,
@@ -720,6 +738,7 @@ int main(void) {
                 "s44.c",
                 "s47.c",
                 "s48.c",
+                "s49.c",
                 "harness.c",
             ],
             &check_bin,
@@ -871,6 +890,209 @@ int main(void) {
             lex_exec.status.code(),
             String::from_utf8_lossy(&lex_exec.stderr)
         );
+
+        // 3c. 100% verbatim self-compilation of stdlib/sn-base/src/math.sn.
+        let math_path = manifest_dir.join("../../stdlib/sn-base/src/math.sn");
+        let math_c1 = check_dir.join("stage2_math_1.c");
+        let math_c2 = check_dir.join("stage2_math_2.c");
+        for out_c in [&math_c1, &math_c2] {
+            let r = Command::new(&bin)
+                .args(["--compile-file"])
+                .arg(&math_path)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run stage2 --compile-file math.sn: {e}"))?;
+            assert!(
+                r.status.success(),
+                "stage2 --compile-file math.sn failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let mc1 = fs::read(&math_c1).map_err(|e| e.to_string())?;
+        let mc2 = fs::read(&math_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&mc1),
+            srx_sn::sha256::sha256_hex(&mc2),
+            "non-deterministic SHA-256 on repeated stage2 compile of math.sn"
+        );
+        let math_harness = check_dir.join("math_harness.c");
+        fs::write(
+            &math_harness,
+            r#"
+#include <stdint.h>
+typedef struct { uint8_t is_ok; uint64_t val; } srx_res_t;
+srx_res_t sn_trap_add_u64(uint64_t a, uint64_t b);
+srx_res_t sn_trap_sub_u64(uint64_t a, uint64_t b);
+srx_res_t sn_trap_mul_u64(uint64_t a, uint64_t b);
+srx_res_t sn_trap_div_u64(uint64_t a, uint64_t b);
+srx_res_t sn_trap_rem_u64(uint64_t a, uint64_t b);
+uint64_t sn_wrap_add_u64(uint64_t a, uint64_t b);
+uint64_t sn_wrap_sub_u64(uint64_t a, uint64_t b);
+uint64_t sn_wrap_mul_u64(uint64_t a, uint64_t b);
+uint32_t sn_saturating_add_u32(uint32_t a, uint32_t b);
+uint32_t sn_saturating_sub_u32(uint32_t a, uint32_t b);
+int main(void) {
+    uint64_t umax = 18446744073709551615ULL;
+    uint32_t u32m = 4294967295u;
+    srx_res_t r;
+    r = sn_trap_add_u64(10ULL, 32ULL);
+    if (!r.is_ok || r.val != 42ULL) return 1;
+    r = sn_trap_add_u64(umax, 1ULL);
+    if (r.is_ok || r.val != 0ULL) return 2;
+    r = sn_trap_sub_u64(50ULL, 8ULL);
+    if (!r.is_ok || r.val != 42ULL) return 3;
+    r = sn_trap_sub_u64(7ULL, 8ULL);
+    if (r.is_ok || r.val != 1ULL) return 4;
+    r = sn_trap_mul_u64(6ULL, 7ULL);
+    if (!r.is_ok || r.val != 42ULL) return 5;
+    r = sn_trap_mul_u64(umax, 2ULL);
+    if (r.is_ok || r.val != 2ULL) return 6;
+    r = sn_trap_mul_u64(umax, 0ULL);
+    if (!r.is_ok || r.val != 0ULL) return 7;
+    r = sn_trap_div_u64(84ULL, 2ULL);
+    if (!r.is_ok || r.val != 42ULL) return 8;
+    r = sn_trap_div_u64(84ULL, 0ULL);
+    if (r.is_ok || r.val != 3ULL) return 9;
+    r = sn_trap_rem_u64(47ULL, 5ULL);
+    if (!r.is_ok || r.val != 2ULL) return 10;
+    r = sn_trap_rem_u64(47ULL, 0ULL);
+    if (r.is_ok || r.val != 3ULL) return 11;
+    if (sn_wrap_add_u64(umax, 2ULL) != 1ULL) return 12;
+    if (sn_wrap_sub_u64(0ULL, 1ULL) != umax) return 13;
+    if (sn_wrap_mul_u64(6ULL, 7ULL) != 42ULL) return 14;
+    if (sn_saturating_add_u32(u32m, 5u) != u32m) return 15;
+    if (sn_saturating_add_u32(10u, 32u) != 42u) return 16;
+    if (sn_saturating_sub_u32(3u, 5u) != 0u) return 17;
+    if (sn_saturating_sub_u32(50u, 8u) != 42u) return 18;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let math_bin = check_dir.join(if is_msvc {
+            "math_exec.exe"
+        } else {
+            "math_exec"
+        });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &check_dir,
+            &check_dir,
+            &["stage2_math_1.c", "math_harness.c"],
+            &math_bin,
+            true,
+        )?;
+        let math_exec = Command::new(&math_bin)
+            .output()
+            .map_err(|e| format!("run math exec: {e}"))?;
+        assert!(
+            math_exec.status.success(),
+            "self-compiled math.sn C11 execution failed ({:?}): {}",
+            math_exec.status.code(),
+            String::from_utf8_lossy(&math_exec.stderr)
+        );
+
+        // 3d. 100% verbatim self-compilation of crates/srx-sn/wave4/stage2/cas.sn.
+        let cas_path = manifest_dir.join("wave4/stage2/cas.sn");
+        let cas_c1 = check_dir.join("stage2_cas_1.c");
+        let cas_c2 = check_dir.join("stage2_cas_2.c");
+        for out_c in [&cas_c1, &cas_c2] {
+            let r = Command::new(&bin)
+                .args(["--compile-file"])
+                .arg(&cas_path)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run stage2 --compile-file cas.sn: {e}"))?;
+            assert!(
+                r.status.success(),
+                "stage2 --compile-file cas.sn failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let cc1 = fs::read(&cas_c1).map_err(|e| e.to_string())?;
+        let cc2 = fs::read(&cas_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&cc1),
+            srx_sn::sha256::sha256_hex(&cc2),
+            "non-deterministic SHA-256 on repeated stage2 compile of cas.sn"
+        );
+        let cas_harness = check_dir.join("cas_harness.c");
+        fs::write(
+            &cas_harness,
+            r#"
+#include <stdint.h>
+typedef struct srx_CasLeasePod {
+    uint64_t prompt_epoch;
+    uint32_t fn_index;
+    uint32_t pad0;
+    uint64_t body_hash64;
+    uint64_t sig_hash64;
+    uint64_t file_hash64;
+} srx_CasLeasePod_t;
+typedef struct srx_CasDiagPolicyPod {
+    uint32_t fix_kind;
+    uint8_t auto_fixable;
+    uint8_t requires_human_approval;
+    uint16_t pad0;
+} srx_CasDiagPolicyPod_t;
+uint32_t sn_cas_max_batch_fns(void);
+uint64_t sn_cas_max_cache_bytes(void);
+uint32_t sn_cas_validate_batch_len(uint32_t batch_len);
+uint32_t sn_cas_check_lease(srx_CasLeasePod_t lease, uint64_t expect_epoch, uint64_t expect_body, uint64_t expect_sig, uint64_t expect_file);
+uint8_t sn_cas_needs_eviction(uint64_t total_bytes, uint64_t max_bytes);
+uint64_t sn_cas_evict_bytes(uint64_t total_bytes, uint64_t entry_bytes);
+srx_CasDiagPolicyPod_t sn_cas_fix_policy(uint32_t fix_kind);
+uint32_t sn_cas_exit_code_for_status(uint32_t status);
+int main(void) {
+    srx_CasLeasePod_t lease = { 7ULL, 1u, 0u, 11ULL, 22ULL, 33ULL };
+    srx_CasDiagPolicyPod_t pol;
+    if (sn_cas_max_batch_fns() != 4u) return 1;
+    if (sn_cas_max_cache_bytes() != 52428800ULL) return 2;
+    if (sn_cas_validate_batch_len(4u) != 0u) return 3;
+    if (sn_cas_validate_batch_len(5u) != 5u) return 4;
+    if (sn_cas_check_lease(lease, 7ULL, 11ULL, 22ULL, 33ULL) != 0u) return 5;
+    if (sn_cas_check_lease(lease, 8ULL, 11ULL, 22ULL, 33ULL) != 1u) return 6;
+    if (sn_cas_check_lease(lease, 7ULL, 99ULL, 22ULL, 33ULL) != 2u) return 7;
+    if (sn_cas_check_lease(lease, 7ULL, 11ULL, 99ULL, 33ULL) != 3u) return 8;
+    if (sn_cas_check_lease(lease, 7ULL, 11ULL, 22ULL, 99ULL) != 4u) return 9;
+    if (!sn_cas_needs_eviction(101ULL, 100ULL) || sn_cas_needs_eviction(100ULL, 100ULL)) return 10;
+    if (sn_cas_evict_bytes(100ULL, 30ULL) != 70ULL || sn_cas_evict_bytes(20ULL, 30ULL) != 0ULL) return 11;
+    pol = sn_cas_fix_policy(0u);
+    if (!pol.auto_fixable || pol.requires_human_approval) return 12;
+    pol = sn_cas_fix_policy(2u);
+    if (pol.auto_fixable || !pol.requires_human_approval) return 13;
+    pol = sn_cas_fix_policy(3u);
+    if (pol.auto_fixable || pol.requires_human_approval) return 14;
+    if (sn_cas_exit_code_for_status(0u) != 0u) return 15;
+    if (sn_cas_exit_code_for_status(2u) != 2u) return 16;
+    if (sn_cas_exit_code_for_status(6u) != 1u) return 17;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let cas_bin = check_dir.join(if is_msvc { "cas_exec.exe" } else { "cas_exec" });
+        compile_c11(
+            &cc,
+            is_msvc,
+            &check_dir,
+            &check_dir,
+            &["stage2_cas_1.c", "cas_harness.c"],
+            &cas_bin,
+            true,
+        )?;
+        let cas_exec = Command::new(&cas_bin)
+            .output()
+            .map_err(|e| format!("run cas exec: {e}"))?;
+        assert!(
+            cas_exec.status.success(),
+            "self-compiled cas.sn C11 execution failed ({:?}): {}",
+            cas_exec.status.code(),
+            String::from_utf8_lossy(&cas_exec.stderr)
+        );
     }
 
     // 4. Backend Tier 2: wasm32 / WASI 0.3 parity & exact (code, len, m61_digest) match vs Tier 1.
@@ -892,7 +1114,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=48;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=50;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
