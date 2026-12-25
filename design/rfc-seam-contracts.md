@@ -468,6 +468,25 @@ Do not modify these protected manifests: `.srx/gates.yaml` (`18 + 7` gates), `.s
     *   Run the `10,000`-program `Backend Tier 1` (C11) and `Backend Tier 2` (`WASI 0.3`) differential suite with `requires ... else <err>` and trap cases (`0` divergences, `G10`).
     *   **Deferred to `v0.4.0` (`t-v04-selfhost`, non-blocking for `v0.3.0`):** Verify `SHA-256(Stage 2a) == SHA-256(Stage 2b)` across macOS, Linux, and Windows once `t-v04-selfhost` mirrors the full compiler modules (`G8`).
 
+## Implementation Verification Receipt
+
+This section records the delivered commits and verification results for the Seam Contracts arc on `main`. See [CHANGELOG.d/20261224-seam-contracts.md](../CHANGELOG.d/20261224-seam-contracts.md) for release notes.
+
+| Workstream | Commits | Verified Scope |
+| :--- | :--- | :--- |
+| Core RFC Phases A–E | `18c235f`, `e4c3c40`, `37569a0`, `30bd277`, `482e805` | Repeatable attributes, `requires ... else`, `O(AST)` `@no_trap`, `Sidecar` `schema v3`, `--trap-sink=platform`, `.map.yaml` `v2`, `sn_trap_rp2350.c`, specs, [ADR-0007](../adr/0007-seam-contracts.md), and [t-v03-seam-contracts.md](../plan/tasks/t-v03-seam-contracts.md). |
+| Tooling, parity, and probes | `3f72ca2`, `49bb4c3`, `9644f57`, `3b79bea`, `54b5286`, `820dbb4` | `sn-lsp` integration, `G10` 10,000-program parity, fuzz-smoke coverage, `RP2350` and Blood probes with `sn_trap_rp2350.c` UBSan linkage, `wave1`/`wave3`/`wave4/stage2` modules, and 16 `@no_trap` helpers in `wave4/selfhost`. |
+| Studio, site, and dossier | `d51b2bd`, `825fe99` | `sn-island` telemetry (`no_trap_fns`, `requires_guard_fns`) and presets (`safe_div`, `raw_div`), `/waves/invariants/` `SN_NO_TRAP_VIOLATION` proof, `/learn/contracts/` drill, and refreshed [dossiers/rattle/README.md](../dossiers/rattle/README.md). |
+| Stdlib 100% proof | `b153183`, `5ac138b`, `32769b9`, `f2c4683`, `45d3e35`, `9bf233b` | `sn-base`, `sn-sys`, `prangri-core`, and `sharbh-core` reach 100% `@no_trap` and 100% `Proved` status with zero `unknown` and zero `refuted` obligations. |
+
+### Verification Evidence
+
+*   `cargo xtask verify stdlib --strict-no-trap` passes with 100% `Proved` obligations across all four stdlib packages.
+*   `sn-verify` test suites pass for `V1` (`23/23`), `V2` SMT-LIB2 (`4/4`), `SARIF` (`3/3`), and 180-program soundness (`1/1`).
+*   `cargo test --workspace` passes, including `G10` 10,000-program differential parity and `prangri-core` WASM size limits (`<= 64 KiB`).
+*   `wave4/selfhost` checks 16 annotated pure `@no_trap` helpers with refreshed `sn.lock` manifests.
+*   `cargo xtask hook pre-commit` passes docs, plan, agents, gates, and changelog checks.
+
 --------------------------------------------------------------------------------
 
 <!-- Provenance: Indicates initial structural drafting via EGM. -->
