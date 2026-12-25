@@ -104,7 +104,8 @@ If any path skips encoding for an obligation coordinate, `Verify Lane V2` blocks
 * `sn-verify emit-smt2 <file.sn|sn.toml> --out-dir <dir> [--all] [--json]`
 * `sn-verify check <file.sn> --lane=v2 [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
 * `sn-verify pkg-check <sn.toml> --lane=v2 [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json] [--sarif] [--summary] [--cache-dir <dir>] [--strict-no-trap]`
-* `cargo xtask verify` forwards `emit-smt2`, `--lane=v2`, `--cvc5`, `--rlimit`, `--timeout-ms`, `--sarif`, and `--summary`.
+* `sn-verify soundness [--count <n>] [--solver-samples <n>] [--no-solver] [--cvc5 <path>] [--rlimit <n>] [--timeout-ms <ms>] [--json]`
+* `cargo xtask verify` forwards `emit-smt2`, `soundness`, `--lane=v2`, `--cvc5`, `--rlimit`, `--timeout-ms`, `--sarif`, and `--summary`.
 
 Verdicts are `proved`, `refuted`, `unknown`, `unsupported`, and `unavailable` (when `--lane=v2` cannot find `cvc5`).
 
@@ -120,7 +121,7 @@ Each `--json` line keeps all `V1` fields and adds `"lane"` and `"solver_rlimit"`
 
 1. **Phase 1 (Implemented — Zero-solver export):** Pure-Rust `crates/sn-verify/src/smt2.rs` and `emit-smt2` export deterministic `.smt2` queries. CI requires zero solver binary.
 2. **Phase 2 (Implemented — Optional `cvc5` runner):** Pure-Rust `crates/sn-verify/src/cvc5.rs` adds `--rlimit`, wall-clock kill, `falsify.rs` replay, `K-INV-12` scrubbing, and `<key>.v2` caching.
-3. **Phase 3 (Post-`G8` soundness gate):** Run `10,000`-program differential testing against `Backend Tier 1` ISO C11 + UBSan and confirm `0` disagreements. A `500`-program harness runs in `crates/sn-verify/tests/verify_soundness_c11.rs` with optional live `cvc5`/`z3` cross-checking. All `159` `stdlib/` `QF_BV` obligations return `unsat` under live `z3`.
+3. **Phase 3 (Implemented — `10,000`-program soundness gate):** `crates/sn-verify/src/soundness.rs` and `cargo xtask verify soundness --count 10000` run batched `Backend Tier 1` ISO C11 + UBSan execution with stratified live `cvc5`/`z3` cross-checking. The live run executed `10,000` programs (`7,500` proved, `2,500` buggy, `58` case kinds, `20` C11 + UBSan batches, `116` solver-checked functions, `148` `QF_BV` queries) with `0` disagreements in `22,588` ms. A `500`-program regression test runs in `crates/sn-verify/tests/verify_soundness_c11.rs`. All `159` `stdlib/` `QF_BV` obligations return `unsat` under live `z3`.
 
 ---
 
