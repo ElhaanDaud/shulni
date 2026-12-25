@@ -2,12 +2,26 @@
 
 use srx_sn::inspect::scrub_secret_text;
 use srx_sn::sha256::sha256_hex;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+const MAX_CACHE_BYTES: u64 = 16 * 1024;
+
 pub const VERIFIER_VERSION: &str = "sn-verify-v1.14";
 pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.11";
+
+fn is_valid_cache_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_valid_verdict(v: &str) -> bool {
+    matches!(
+        v,
+        "proved" | "refuted" | "unknown" | "unsupported" | "unavailable"
+    )
+}
 
 /// Multi-input provenance record stored per cached function verdict.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,8 +84,27 @@ pub fn store_v2(cache_dir: &Path, key: &str, entry: &CachedVerdict) -> Result<()
 }
 
 fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
+    if !is_valid_cache_key(key) {
+        return None;
+    }
+    let dir_meta = fs::symlink_metadata(cache_dir).ok()?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return None;
+    }
     let path = cache_dir.join(format!("{key}.{ext}"));
-    let text = fs::read_to_string(path).ok()?;
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_CACHE_BYTES {
+        return None;
+    }
+    let file = File::open(&path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_CACHE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > MAX_CACHE_BYTES {
+        return None;
+    }
+    let text = String::from_utf8(buf).ok()?;
     let mut is_no_trap: Option<bool> = None;
     let mut verdict: Option<String> = None;
     let mut proved = 0usize;
@@ -86,6 +119,9 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
                 _ => return None,
             };
         } else if let Some(v) = line.strip_prefix("verdict=") {
+            if !is_valid_verdict(v) {
+                return None;
+            }
             verdict = Some(v.to_owned());
         } else if let Some(v) = line.strip_prefix("proved=") {
             proved = v.parse::<usize>().ok()?;
@@ -94,7 +130,7 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
         } else if let Some(v) = line.strip_prefix("unknown=") {
             unknown = v.parse::<usize>().ok()?;
         } else if let Some(v) = line.strip_prefix("cex=") {
-            cex = v.to_owned();
+            cex = scrub_secret_text(v).replace(['\n', '\r'], " ");
         }
     }
     Some(CachedVerdict {
@@ -108,8 +144,26 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
 }
 
 fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> Result<(), String> {
-    fs::create_dir_all(cache_dir)
-        .map_err(|e| format!("failed creating cache dir '{}': {e}", cache_dir.display()))?;
+    if !is_valid_cache_key(key) {
+        return Err("invalid cache key".to_owned());
+    }
+    match fs::symlink_metadata(cache_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("cache directory must be a real directory, not a symlink".to_owned());
+            }
+        }
+        Err(_) => {
+            fs::create_dir_all(cache_dir)
+                .map_err(|e| scrub_secret_text(&format!("failed creating cache dir: {e}")))?;
+        }
+    }
+    let dst = cache_dir.join(format!("{key}.{ext}"));
+    if let Ok(meta) = fs::symlink_metadata(&dst)
+        && (meta.file_type().is_symlink() || !meta.is_file())
+    {
+        return Err("cache target must be a regular file, not a symlink".to_owned());
+    }
     let safe_cex = scrub_secret_text(&entry.cex).replace(['\n', '\r'], " ");
     let body = format!(
         "no_trap={}\nverdict={}\nproved={}\nrefuted={}\nunknown={}\ncex={safe_cex}\n",
@@ -120,8 +174,24 @@ fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> R
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let tmp = cache_dir.join(format!("{key}.{ext}.{}.{nanos}.tmp", std::process::id()));
-    let dst = cache_dir.join(format!("{key}.{ext}"));
-    fs::write(&tmp, body).map_err(|e| format!("failed writing cache temp file: {e}"))?;
-    fs::rename(&tmp, &dst).map_err(|e| format!("failed renaming cache file: {e}"))?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| scrub_secret_text(&format!("failed creating cache temp file: {e}")))?;
+    if let Err(e) = file.write_all(body.as_bytes()).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(scrub_secret_text(&format!(
+            "failed writing cache temp file: {e}"
+        )));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp, &dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(scrub_secret_text(&format!(
+            "failed renaming cache file: {e}"
+        )));
+    }
     Ok(())
 }

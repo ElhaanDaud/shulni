@@ -102,6 +102,9 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
         || norm.starts_with("/home/")
         || norm.starts_with("/tmp/")
         || norm.starts_with("/var/folders/")
+        || norm.starts_with("/private/var/folders/")
+        || norm.starts_with("/private/tmp/")
+        || norm.starts_with("/root/")
         || (norm.len() >= 3 && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/');
     let candidate = if has_host_prefix {
         let mut anchored: Option<&str> = None;
@@ -135,11 +138,11 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
 
 fn infer_fallback_rule(f: &FnVerifyReport) -> &'static str {
     let cex = f.cex.as_str();
-    if cex.contains("index=") {
+    if cex.contains("OBL_BOUNDS") || cex.contains("index=") {
         "OBL_BOUNDS"
-    } else if cex.contains("div") || cex.contains("rem") {
+    } else if cex.contains("OBL_DIV") || cex.contains("div") || cex.contains("rem") {
         "OBL_DIV"
-    } else if cex.contains("shift") {
+    } else if cex.contains("OBL_SHIFT") || cex.contains("shift") {
         "OBL_SHIFT"
     } else {
         "OBL_ENSURES"

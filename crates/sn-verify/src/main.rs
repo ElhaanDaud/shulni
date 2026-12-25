@@ -5,11 +5,35 @@ use sn_verify::{
     emit_package_smt2, emit_source_smt2, run_differential_soundness, soundness, to_sarif_multi,
     verify_package, verify_source, write_smt2_report,
 };
+use srx_sn::inspect::scrub_secret_text;
 use std::env;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+const MAX_SN_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_regular_sn_file(path: &Path) -> Result<String, String> {
+    let meta =
+        fs::symlink_metadata(path).map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("input path must be a regular file, not a symlink".to_owned());
+    }
+    if meta.len() > MAX_SN_FILE_BYTES {
+        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
+    }
+    let file = File::open(path).map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    let mut buf = Vec::new();
+    file.take(MAX_SN_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
+    if (buf.len() as u64) > MAX_SN_FILE_BYTES {
+        return Err(format!("input file exceeds {MAX_SN_FILE_BYTES} byte limit"));
+    }
+    String::from_utf8(buf).map_err(|e| scrub_secret_text(&format!("invalid UTF-8 input: {e}")))
+}
 
 fn parse_lane(raw: &str) -> Option<VerifyLane> {
     match raw {
@@ -219,15 +243,15 @@ fn main() -> ExitCode {
         let smt_res = if target_path.file_name() == Some(OsStr::new("sn.toml")) {
             emit_package_smt2(target_path, config.profile, only_unknown)
         } else {
-            match fs::read_to_string(target_path) {
+            match read_regular_sn_file(target_path) {
                 Ok(src) => emit_source_smt2(
                     &target_path.display().to_string(),
                     &src,
                     config.profile,
                     only_unknown,
                 ),
-                Err(e) => {
-                    eprintln!("error: read failed: {e}");
+                Err(msg) => {
+                    eprintln!("error: {msg}");
                     return ExitCode::from(2);
                 }
             }
@@ -345,7 +369,7 @@ fn main() -> ExitCode {
 }
 
 fn run_check(path: &Path, config: &VerifyConfig) -> Result<sn_verify::ModuleVerifyReport, String> {
-    let src = fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+    let src = read_regular_sn_file(path)?;
     let label = path.display().to_string();
     verify_source(&label, &src, config).map_err(|diags| {
         diags
