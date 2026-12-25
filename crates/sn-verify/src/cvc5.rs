@@ -110,7 +110,15 @@ pub fn probe_cvc5_version(cvc5_bin: &Path) -> Option<String> {
     Some(scrub_secret_text(line))
 }
 
-/// Runs a single `SMT-LIB 2.6` query against an out-of-process `cvc5` binary.
+fn is_z3_binary(bin: &Path) -> bool {
+    let Some(stem) = bin.file_stem().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let lower = stem.to_ascii_lowercase();
+    lower == "z3" || lower.starts_with("z3-") || lower.starts_with("z3_")
+}
+
+/// Runs a single `SMT-LIB 2.6` query against an out-of-process `cvc5` or `z3` binary.
 pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u64) -> SolverAnswer {
     let eff_rlimit = clamp_rlimit(rlimit);
     let eff_timeout = if timeout_ms == 0 {
@@ -118,8 +126,18 @@ pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u6
     } else {
         timeout_ms
     };
-    let child = match Command::new(cvc5_bin)
-        .args(["--lang=smt2", "--seed=0", &format!("--rlimit={eff_rlimit}")])
+    let rlimit_arg = if is_z3_binary(cvc5_bin) {
+        format!("rlimit={eff_rlimit}")
+    } else {
+        format!("--rlimit={eff_rlimit}")
+    };
+    let mut cmd = Command::new(cvc5_bin);
+    if is_z3_binary(cvc5_bin) {
+        cmd.args(["-smt2", "-in", &rlimit_arg, "sat.random_seed=0"]);
+    } else {
+        cmd.args(["--lang=smt2", "--seed=0", &rlimit_arg]);
+    }
+    let child = match cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

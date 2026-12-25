@@ -470,3 +470,137 @@ pub fn partial_ensures(flag: Bool, x: U32) -> U32 ! {} ensures result <= 10 {
     );
     Ok(())
 }
+
+fn detect_live_solver() -> Option<PathBuf> {
+    for bin in ["cvc5", "z3"] {
+        if Command::new(bin)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(PathBuf::from(bin));
+        }
+    }
+    None
+}
+
+#[test]
+fn v2_live_solver_proves_bitwise_and_refutes_deep_xor_via_model_replay() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn div_or_one(x: U64) -> U64 ! {} {
+    10 / (x | 1)
+}
+
+pub fn xor_trap(x: U32) -> U32 ! {} {
+    if (x ^ 4919) == 16962 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn u8_add_gt_255(x: U8) -> U64 ! {} requires x == 255 {
+    if x + 1 > 255 {
+        return 10 / 0
+    }
+    0
+}
+";
+    let v1_rep = verify_source("live_v1.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("v1 check failed: {d:?}"))?;
+    assert_eq!(
+        v1_rep.find_fn("div_or_one").map(|f| f.verdict),
+        Some(VerifyVerdict::Unknown),
+        "expected V1 to leave div_or_one unknown"
+    );
+    assert_eq!(
+        v1_rep.find_fn("xor_trap").map(|f| f.verdict),
+        Some(VerifyVerdict::Unknown),
+        "expected V1 to leave xor_trap unknown"
+    );
+
+    let cfg_v2 = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let v2_rep =
+        verify_source("live_v2.sn", src, &cfg_v2).map_err(|d| format!("v2 check failed: {d:?}"))?;
+
+    let div_or = v2_rep.find_fn("div_or_one").ok_or("missing div_or_one")?;
+    assert_eq!(
+        div_or.verdict,
+        VerifyVerdict::Proved,
+        "expected live solver to prove div_or_one, got {div_or:#?}"
+    );
+
+    let xor_fn = v2_rep.find_fn("xor_trap").ok_or("missing xor_trap")?;
+    assert_eq!(
+        xor_fn.verdict,
+        VerifyVerdict::Refuted,
+        "expected live solver + replay to refute xor_trap, got {xor_fn:#?}"
+    );
+    assert!(
+        xor_fn.cex.contains("OBL_DIV") && xor_fn.cex.contains("x=20853"),
+        "expected OBL_DIV at x=20853 in cex, got {}",
+        xor_fn.cex
+    );
+
+    let u8_add = v2_rep
+        .find_fn("u8_add_gt_255")
+        .ok_or("missing u8_add_gt_255")?;
+    assert_eq!(
+        u8_add.verdict,
+        VerifyVerdict::Refuted,
+        "expected u8_add_gt_255 refuted (64-bit promotion), got {u8_add:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_validates_all_four_stdlib_packages_unsat() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut total_obligations = 0usize;
+    for rel in [
+        "stdlib/sn-base/sn.toml",
+        "stdlib/sn-sys/sn.toml",
+        "stdlib/prangri-core/sn.toml",
+        "stdlib/sharbh-core/sn.toml",
+    ] {
+        let manifest = root.join(rel);
+        let report =
+            sn_verify::emit_package_smt2(&manifest, srx_sn::ir::TargetProfile::default(), false)
+                .map_err(|d| format!("emit_package_smt2 failed for {rel}: {d:?}"))?;
+        assert_eq!(
+            report.skipped_unsupported_obligations, 0,
+            "unexpected skipped obligations in {rel}"
+        );
+        for obl in &report.obligations {
+            total_obligations += 1;
+            let ans = sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &obl.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            );
+            assert_eq!(
+                ans,
+                sn_verify::SolverAnswer::Unsat,
+                "stdlib obligation {rel}:{} ({}) did not return Unsat: {ans:?}\n{}",
+                obl.fn_name,
+                obl.filename,
+                obl.script
+            );
+        }
+    }
+    assert!(
+        total_obligations >= 150,
+        "expected >= 150 stdlib QF_BV obligations, got {total_obligations}"
+    );
+    Ok(())
+}

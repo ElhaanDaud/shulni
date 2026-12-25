@@ -1,9 +1,13 @@
 //! Differential soundness harness comparing `Verify Lane V1` (`Proved`) against
-//! `Backend Tier 1` strict ISO C11 + UBSan execution across 180 generated programs.
+//! `Backend Tier 1` strict ISO C11 + UBSan execution across 500 generated programs,
+//! plus stratified live `cvc5`/`z3` `QF_BV` cross-checking when available.
 
-use sn_verify::{VerifyConfig, VerifyVerdict, emit_source_smt2, verify_source};
+use sn_verify::{
+    DEFAULT_RLIMIT, DEFAULT_TIMEOUT_MS, SolverAnswer, VerifyConfig, VerifyVerdict, emit_source_smt2,
+};
 use srx_sn::c11::{C11Options, ContractMode, emit_c11_with_options};
 use srx_sn::ir::TargetProfile;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,7 +66,20 @@ fn cc_supports_ubsan(cc: &str, tmp: &Path) -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-#[derive(Clone, Copy)]
+fn detect_live_solver() -> Option<PathBuf> {
+    for bin in ["cvc5", "z3"] {
+        if Command::new(bin)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(PathBuf::from(bin));
+        }
+    }
+    None
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum CaseKind {
     DivU64Guarded,
     RemU64Guarded,
@@ -85,6 +102,27 @@ enum CaseKind {
     BuggyWrapAddDiv,
     BuggyUnderflowEq,
     BuggyUnguardedSubSum,
+    BuggyU8AddGt255,
+    BuggyU8Ne256,
+}
+
+impl CaseKind {
+    fn is_buggy(self) -> bool {
+        matches!(
+            self,
+            Self::BuggyDiv
+                | Self::BuggyIdx
+                | Self::BuggyShiftU32
+                | Self::BuggyShiftU16
+                | Self::BuggyMutBorrowDiv
+                | Self::BuggyLoopDiv
+                | Self::BuggyWrapAddDiv
+                | Self::BuggyUnderflowEq
+                | Self::BuggyUnguardedSubSum
+                | Self::BuggyU8AddGt255
+                | Self::BuggyU8Ne256
+        )
+    }
 }
 
 fn generate_case(idx: usize) -> (String, String, CaseKind) {
@@ -184,7 +222,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 6 {
+        _ => match (idx / 16) % 8 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -215,11 +253,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyUnderflowEq,
             ),
-            _ => (
+            5 => (
                 format!(
                     "pub fn {fn_name}(a: [U64; 11], x: U32, y: U32) -> U64 ! {{}} {{\n    if x <= 10 - y {{\n        return a[x + y]\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyUnguardedSubSum,
+            ),
+            6 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} requires x == 255 {{\n    if x + 1 > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU8AddGt255,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if x != 256 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyU8Ne256,
             ),
         },
     };
@@ -227,7 +277,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
 }
 
 #[test]
-fn differential_soundness_180_programs_against_c11_ubsan() -> Result<(), String> {
+fn differential_soundness_500_programs_against_c11_ubsan() -> Result<(), String> {
     let prelude = "\
 pub struct BoxVal {
     val: U32,
@@ -240,21 +290,22 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
 ";
     let mut combined_sn = String::from(prelude);
     combined_sn.push('\n');
-    let mut cases = Vec::with_capacity(180);
-    for idx in 0..180 {
+    let mut cases = Vec::with_capacity(500);
+    for idx in 0..500 {
         let (name, src, kind) = generate_case(idx);
         combined_sn.push_str(&src);
         combined_sn.push('\n');
         cases.push((idx, name, src, kind));
     }
 
-    // Verify `V1` and `emit_source_smt2` over all 180 generated functions + 1 helper.
-    let v1_report = verify_source("soundness180.sn", &combined_sn, &VerifyConfig::default())
-        .map_err(|d| format!("check failed: {d:?}"))?;
-    assert_eq!(v1_report.functions.len(), 181);
+    // Verify `V1` and `emit_source_smt2` over all 500 generated functions + 1 helper.
+    let v1_report =
+        sn_verify::verify_source("soundness500.sn", &combined_sn, &VerifyConfig::default())
+            .map_err(|d| format!("check failed: {d:?}"))?;
+    assert_eq!(v1_report.functions.len(), 501);
 
     let smt_report = emit_source_smt2(
-        "soundness180.sn",
+        "soundness500.sn",
         &combined_sn,
         TargetProfile::default(),
         false,
@@ -270,53 +321,76 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
         let rep = v1_report
             .find_fn(name)
             .ok_or_else(|| format!("missing {name} in report"))?;
-        match kind {
-            CaseKind::BuggyDiv
-            | CaseKind::BuggyIdx
-            | CaseKind::BuggyShiftU32
-            | CaseKind::BuggyShiftU16
-            | CaseKind::BuggyMutBorrowDiv
-            | CaseKind::BuggyLoopDiv
-            | CaseKind::BuggyWrapAddDiv
-            | CaseKind::BuggyUnderflowEq
-            | CaseKind::BuggyUnguardedSubSum => {
-                assert_ne!(
-                    rep.verdict,
-                    VerifyVerdict::Proved,
-                    "SOUNDNESS BUG: V1 proved buggy function {name}: {rep:#?}"
-                );
-            }
-            _ => {
-                assert_eq!(
-                    rep.verdict,
-                    VerifyVerdict::Proved,
-                    "expected guarded function {name} proved, got {rep:#?}"
-                );
-                proved_cases.push((*idx, name.clone(), *kind));
-            }
+        if kind.is_buggy() {
+            assert_ne!(
+                rep.verdict,
+                VerifyVerdict::Proved,
+                "SOUNDNESS BUG: V1 proved buggy function {name}: {rep:#?}"
+            );
+        } else {
+            assert_eq!(
+                rep.verdict,
+                VerifyVerdict::Proved,
+                "expected guarded function {name} proved, got {rep:#?}"
+            );
+            proved_cases.push((*idx, name.clone(), *kind));
         }
     }
     assert!(
-        proved_cases.len() >= 120,
-        "expected >= 120 proved cases, got {}",
+        proved_cases.len() >= 370,
+        "expected >= 370 proved cases, got {}",
         proved_cases.len()
     );
+
+    // Optional live SMT-LIB 2.6 stratified cross-check (`cvc5` or `z3` if on PATH).
+    if let Some(solver) = detect_live_solver() {
+        let mut seen: BTreeMap<CaseKind, usize> = BTreeMap::new();
+        let mut kind_by_fn: BTreeMap<String, CaseKind> = BTreeMap::new();
+        for (_idx, name, _src, kind) in &cases {
+            let count = seen.entry(*kind).or_insert(0);
+            if *count < 2 {
+                kind_by_fn.insert(name.clone(), *kind);
+                *count += 1;
+            }
+        }
+        let mut queries_by_fn: BTreeMap<String, Vec<SolverAnswer>> = BTreeMap::new();
+        for obl in &smt_report.obligations {
+            if kind_by_fn.contains_key(&obl.fn_name) {
+                let ans = sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &obl.script,
+                    DEFAULT_RLIMIT,
+                    DEFAULT_TIMEOUT_MS,
+                );
+                queries_by_fn
+                    .entry(obl.fn_name.clone())
+                    .or_default()
+                    .push(ans);
+            }
+        }
+        for (fn_name, kind) in &kind_by_fn {
+            let answers = queries_by_fn
+                .get(fn_name)
+                .ok_or_else(|| format!("missing SMT queries for sampled case {fn_name}"))?;
+            assert!(!answers.is_empty(), "empty SMT query set for {fn_name}");
+            if kind.is_buggy() {
+                assert!(
+                    !answers.iter().all(|a| *a == SolverAnswer::Unsat),
+                    "SOUNDNESS BUG: live solver returned Unsat on all queries for buggy {fn_name}: {answers:?}"
+                );
+            } else if *kind != CaseKind::WhileSumGuarded {
+                assert!(
+                    answers.iter().all(|a| *a == SolverAnswer::Unsat),
+                    "expected live solver Unsat for guarded loop-free {fn_name}, got {answers:?}"
+                );
+            }
+        }
+    }
 
     // Emit ONE batched strict ISO C11 module containing all proved functions + trap shim.
     let mut proved_sn = String::new();
     for (idx, _name, src, kind) in &cases {
-        if !matches!(
-            kind,
-            CaseKind::BuggyDiv
-                | CaseKind::BuggyIdx
-                | CaseKind::BuggyShiftU32
-                | CaseKind::BuggyShiftU16
-                | CaseKind::BuggyMutBorrowDiv
-                | CaseKind::BuggyLoopDiv
-                | CaseKind::BuggyWrapAddDiv
-                | CaseKind::BuggyUnderflowEq
-                | CaseKind::BuggyUnguardedSubSum
-        ) {
+        if !kind.is_buggy() {
             proved_sn.push_str(src);
             proved_sn.push('\n');
         }
@@ -412,7 +486,9 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyLoopDiv
             | CaseKind::BuggyWrapAddDiv
             | CaseKind::BuggyUnderflowEq
-            | CaseKind::BuggyUnguardedSubSum => {}
+            | CaseKind::BuggyUnguardedSubSum
+            | CaseKind::BuggyU8AddGt255
+            | CaseKind::BuggyU8Ne256 => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");
