@@ -6,7 +6,7 @@
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, borrow_mut_root,
     build_module_summaries, collect_expr_mutated, collect_mutated, eval_const_i128,
-    is_opaque_secret_fn, unwrap_ref_ty,
+    is_opaque_secret_fn, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -181,6 +181,14 @@ impl FnCtx {
             let sym = self.fresh_sym(&k, sort);
             self.ssa.insert(k, (sym, sort));
         }
+    }
+
+    fn remove_prefix(&mut self, prefix: &str) {
+        let dot_prefix = format!("{prefix}.");
+        self.ssa
+            .retain(|k, _| *k != prefix && !k.starts_with(&dot_prefix));
+        self.var_tys
+            .retain(|k, _| *k != prefix && !k.starts_with(&dot_prefix));
     }
 }
 
@@ -908,9 +916,14 @@ impl<'a> SmtEmitter<'a> {
                 scrutinee, arms, ..
             } => {
                 self.walk_expr(ctx, scrutinee);
+                let mut mutated = BTreeSet::new();
                 for arm in arms {
                     let mut arm_ctx = ctx.clone();
                     self.walk_expr(&mut arm_ctx, &arm.expr);
+                    collect_expr_mutated(&arm.expr, &mut mutated);
+                }
+                for m in &mutated {
+                    ctx.havoc_prefix(m);
                 }
             }
             Expr::If {
@@ -934,6 +947,12 @@ impl<'a> SmtEmitter<'a> {
                 }
                 let _ = self.walk_stmts(then_body, &mut t_ctx, false);
                 let _ = self.walk_stmts(else_body, &mut e_ctx, false);
+                let mut mutated = BTreeSet::new();
+                collect_mutated(then_body, &mut mutated);
+                collect_mutated(else_body, &mut mutated);
+                for m in &mutated {
+                    ctx.havoc_prefix(m);
+                }
             }
             Expr::Loop { body, .. } => {
                 let mut mutated = BTreeSet::new();
@@ -958,6 +977,8 @@ impl<'a> SmtEmitter<'a> {
                 } => {
                     self.walk_expr(ctx, value);
                     let enc = self.encode_expr(ctx, value);
+                    // Clear any shadowed binding before declaring the new local symbol.
+                    ctx.remove_prefix(name);
                     let declared_ty = ty.as_ref().map(IrTy::from_surface);
                     if let Some(ref ir_ty) = declared_ty {
                         ctx.var_tys.insert(name.clone(), ir_ty.clone());
@@ -1109,7 +1130,9 @@ impl<'a> SmtEmitter<'a> {
                         b_ctx.asserts.push(c.clone());
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);
-                    if let Some(c) = c_smt {
+                    if !stmts_contain_break(body)
+                        && let Some(c) = c_smt
+                    {
                         ctx.asserts.push(format!("(not {c})"));
                     }
                 }

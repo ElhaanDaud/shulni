@@ -137,7 +137,11 @@ impl ModuleVerifyReport {
 
     pub fn has_strict_no_trap_failure(&self) -> bool {
         self.functions.iter().any(|f| {
-            f.is_no_trap && matches!(f.verdict, VerifyVerdict::Refuted | VerifyVerdict::Unknown)
+            f.is_no_trap
+                && matches!(
+                    f.verdict,
+                    VerifyVerdict::Refuted | VerifyVerdict::Unknown | VerifyVerdict::Unavailable
+                )
         })
     }
 

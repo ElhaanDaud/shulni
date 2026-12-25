@@ -986,7 +986,9 @@ impl<'a> Analyzer<'a> {
                     let mut body_env = env.clone();
                     body_env.refine_cond(cond, true, &self.consts);
                     let _ = self.eval_stmts(body, body_env, false);
-                    env.refine_cond(cond, false, &self.consts);
+                    if !stmts_contain_break(body) {
+                        env.refine_cond(cond, false, &self.consts);
+                    }
                 }
                 Stmt::Expr(expr) => {
                     if let Expr::If {
@@ -1669,6 +1671,54 @@ pub(crate) fn collect_expr_mutated(expr: &Expr, out: &mut BTreeSet<String>) {
         }
         Expr::Loop { body, .. } => collect_mutated(body, out),
         _ => {}
+    }
+}
+
+pub(crate) fn stmts_contain_break(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Break(_) => true,
+        Stmt::Continue(_) | Stmt::While { .. } | Stmt::ForRange { .. } => false,
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => expr_contains_break(value),
+        Stmt::IndexAssign { index, value, .. } => {
+            expr_contains_break(index) || expr_contains_break(value)
+        }
+        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_break),
+        Stmt::Expr(e) => expr_contains_break(e),
+    })
+}
+
+fn expr_contains_break(expr: &Expr) -> bool {
+    match expr {
+        Expr::Loop { .. } => false,
+        Expr::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_contains_break(cond)
+                || stmts_contain_break(then_body)
+                || stmts_contain_break(else_body)
+        }
+        Expr::Match {
+            scrutinee, arms, ..
+        } => expr_contains_break(scrutinee) || arms.iter().any(|a| expr_contains_break(&a.expr)),
+        Expr::Bin { lhs, rhs, .. } => expr_contains_break(lhs) || expr_contains_break(rhs),
+        Expr::Unary { expr: inner, .. }
+        | Expr::Field { target: inner, .. }
+        | Expr::Borrow { target: inner, .. }
+        | Expr::Try(inner, _)
+        | Expr::ArrayRepeat { value: inner, .. } => expr_contains_break(inner),
+        Expr::Index { target, index, .. } => {
+            expr_contains_break(target) || expr_contains_break(index)
+        }
+        Expr::Call { args, .. } => args.iter().any(expr_contains_break),
+        Expr::MethodCall { receiver, args, .. } => {
+            expr_contains_break(receiver) || args.iter().any(expr_contains_break)
+        }
+        Expr::ArrayLit(items, _) => items.iter().any(expr_contains_break),
+        Expr::StructLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_break(e)),
+        _ => false,
     }
 }
 

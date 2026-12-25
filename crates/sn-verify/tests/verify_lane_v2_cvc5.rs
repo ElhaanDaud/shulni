@@ -604,3 +604,146 @@ fn v2_live_solver_validates_all_four_stdlib_packages_unsat() -> Result<(), Strin
     );
     Ok(())
 }
+
+#[test]
+fn v2_strict_no_trap_fails_when_solver_unavailable_on_unproved_no_trap() -> Result<(), String> {
+    let src = "\
+@no_trap
+@trusted_extern
+extern fn ext_u64(x: U64) -> U64 ! {}
+
+@no_trap
+pub fn nt_unk(x: U64) -> U64 ! {} ensures result < 10 {
+    ext_u64(x)
+}
+";
+    let tmp = TempDir::new("strict-unavail")?;
+    let sample = tmp.path.join("nt_unk.sn");
+    fs::write(&sample, src).map_err(|e| e.to_string())?;
+    let missing = tmp.path.join("no-cvc5-here");
+
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(missing.clone()),
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("nt_unk.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let fn_rep = rep.find_fn("nt_unk").ok_or("missing nt_unk")?;
+    assert_eq!(fn_rep.verdict, VerifyVerdict::Unavailable);
+    assert!(
+        rep.has_strict_no_trap_failure(),
+        "expected strict-no-trap failure when @no_trap function is unavailable"
+    );
+
+    let bin = env!("CARGO_BIN_EXE_sn-verify");
+    let out = Command::new(bin)
+        .args(["check"])
+        .arg(&sample)
+        .args(["--lane=v2", "--cvc5"])
+        .arg(&missing)
+        .arg("--strict-no-trap")
+        .output()
+        .map_err(|e| format!("failed spawning sn-verify: {e}"))?;
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "expected exit 1 for unavailable @no_trap under --strict-no-trap: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_soundness_for_while_break_if_expr_and_let_shadow() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+extern fn ext_opq(a: U32) -> U32 ! {}
+
+pub fn while_break_trap() -> U32 ! {} {
+    let i: U32 = 0
+    while i < 10 {
+        break
+    }
+    if i < 10 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn if_expr_mutates_divisor(flag: Bool) -> U32 ! {} {
+    let x: U32 = 1
+    let _v = if flag {
+        x = 0
+        1
+    } else {
+        2
+    }
+    10 / x
+}
+
+pub fn let_shadow_opaque(flag: Bool, y: U32) -> U32 ! {} {
+    let x: U32 = 1
+    if flag {
+        let x = ext_opq(y)
+        return 10 / x
+    }
+    10 / x
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("cf_sound.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "while_break_trap",
+        "if_expr_mutates_divisor",
+        "let_shadow_opaque",
+    ] {
+        let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            fn_rep.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {fn_rep:#?}"
+        );
+    }
+
+    let smt = sn_verify::emit_source_smt2(
+        "cf_sound.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert!(
+        smt.skipped_unsupported_obligations > 0,
+        "expected skipped opaque obligation for shadowed let_shadow_opaque"
+    );
+    for name in ["while_break_trap", "if_expr_mutates_divisor"] {
+        let answers: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(!answers.is_empty(), "expected SMT queries for {name}");
+        assert!(
+            !answers.iter().all(|a| *a == sn_verify::SolverAnswer::Unsat),
+            "SOUNDNESS BUG: live solver returned Unsat for all queries of {name}: {answers:?}"
+        );
+    }
+    Ok(())
+}

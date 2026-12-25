@@ -1375,3 +1375,51 @@ pub fn good_guarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} requires x <= 
     }
     Ok(())
 }
+
+#[test]
+fn v1_does_not_assume_while_exit_cond_when_body_breaks() -> Result<(), String> {
+    let src = "\
+pub fn while_break_trap() -> U32 ! {} {
+    let i: U32 = 0
+    while i < 10 {
+        break
+    }
+    if i < 10 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn while_nested_inner_break_preserves_outer_exit() -> U32 ! {} {
+    let i: U32 = 0
+    while i < 4 {
+        loop {
+            break
+        }
+        i += 1
+    }
+    10 / i
+}
+";
+    let report = verify_source("while_break.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    let trap = report
+        .find_fn("while_break_trap")
+        .ok_or("missing while_break_trap")?;
+    assert_eq!(
+        trap.verdict,
+        VerifyVerdict::Refuted,
+        "must not assume !cond after while loop with break: {trap:#?}"
+    );
+
+    let nested = report
+        .find_fn("while_nested_inner_break_preserves_outer_exit")
+        .ok_or("missing while_nested_inner_break_preserves_outer_exit")?;
+    assert_eq!(
+        nested.verdict,
+        VerifyVerdict::Proved,
+        "inner loop break must not invalidate outer while exit condition: {nested:#?}"
+    );
+    Ok(())
+}

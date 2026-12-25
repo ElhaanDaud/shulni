@@ -104,6 +104,7 @@ enum CaseKind {
     BuggyUnguardedSubSum,
     BuggyU8AddGt255,
     BuggyU8Ne256,
+    BuggyWhileBreakDiv,
 }
 
 impl CaseKind {
@@ -121,6 +122,7 @@ impl CaseKind {
                 | Self::BuggyUnguardedSubSum
                 | Self::BuggyU8AddGt255
                 | Self::BuggyU8Ne256
+                | Self::BuggyWhileBreakDiv
         )
     }
 }
@@ -222,7 +224,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 8 {
+        _ => match (idx / 16) % 9 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -265,11 +267,17 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyU8AddGt255,
             ),
-            _ => (
+            7 => (
                 format!(
                     "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if x != 256 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyU8Ne256,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}() -> U32 ! {{}} {{\n    let i: U32 = 0\n    while i < 10 {{\n        break\n    }}\n    if i < 10 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyWhileBreakDiv,
             ),
         },
     };
@@ -488,7 +496,8 @@ fn reset_box(b: &mut BoxVal) -> U32 ! {} {
             | CaseKind::BuggyUnderflowEq
             | CaseKind::BuggyUnguardedSubSum
             | CaseKind::BuggyU8AddGt255
-            | CaseKind::BuggyU8Ne256 => {}
+            | CaseKind::BuggyU8Ne256
+            | CaseKind::BuggyWhileBreakDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");
