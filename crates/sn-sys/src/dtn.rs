@@ -988,3 +988,91 @@ impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
         Ok(next_epoch)
     }
 }
+
+/// Canonical RFC 9285 Base45 alphabet (45 ASCII bytes).
+pub const SN_BASE45_ALPHABET: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
+
+/// Returns the exact Base45 encoded length for `input_len` raw bytes.
+#[must_use]
+pub const fn sn_base45_encoded_len(input_len: usize) -> usize {
+    (input_len / 2) * 3 + (input_len % 2) * 2
+}
+
+fn sn_base45_digit(byte: u8) -> Option<u32> {
+    let mut i = 0usize;
+    while i < SN_BASE45_ALPHABET.len() {
+        if SN_BASE45_ALPHABET[i] == byte {
+            return Some(i as u32);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Encodes `input` into canonical RFC 9285 Base45 ASCII bytes inside `out`.
+pub fn sn_base45_encode_into(input: &[u8], out: &mut [u8]) -> Result<usize, CryptoError> {
+    let needed = sn_base45_encoded_len(input.len());
+    if out.len() < needed {
+        return Err(CryptoError::BufferTooSmall);
+    }
+    let mut in_idx = 0usize;
+    let mut out_idx = 0usize;
+    while in_idx + 2 <= input.len() {
+        let val = u32::from(input[in_idx]) * 256 + u32::from(input[in_idx + 1]);
+        let c = val % 45;
+        let d = (val / 45) % 45;
+        let e = val / 2025;
+        out[out_idx] = SN_BASE45_ALPHABET[c as usize];
+        out[out_idx + 1] = SN_BASE45_ALPHABET[d as usize];
+        out[out_idx + 2] = SN_BASE45_ALPHABET[e as usize];
+        in_idx += 2;
+        out_idx += 3;
+    }
+    if in_idx < input.len() {
+        let val = u32::from(input[in_idx]);
+        let c = val % 45;
+        let d = val / 45;
+        out[out_idx] = SN_BASE45_ALPHABET[c as usize];
+        out[out_idx + 1] = SN_BASE45_ALPHABET[d as usize];
+        out_idx += 2;
+    }
+    Ok(out_idx)
+}
+
+/// Decodes canonical RFC 9285 Base45 ASCII bytes from `input` into `out`.
+pub fn sn_base45_decode_into(input: &[u8], out: &mut [u8]) -> Result<usize, CryptoError> {
+    let rem_len = input.len() % 3;
+    if rem_len == 1 {
+        return Err(CryptoError::VerificationFailed);
+    }
+    let needed = (input.len() / 3) * 2 + usize::from(rem_len == 2);
+    if out.len() < needed {
+        return Err(CryptoError::BufferTooSmall);
+    }
+    let mut in_idx = 0usize;
+    let mut out_idx = 0usize;
+    while in_idx + 3 <= input.len() {
+        let c = sn_base45_digit(input[in_idx]).ok_or(CryptoError::InvalidDomainTag)?;
+        let d = sn_base45_digit(input[in_idx + 1]).ok_or(CryptoError::InvalidDomainTag)?;
+        let e = sn_base45_digit(input[in_idx + 2]).ok_or(CryptoError::InvalidDomainTag)?;
+        let val = c + d * 45 + e * 2025;
+        if val > 65_535 {
+            return Err(CryptoError::VerificationFailed);
+        }
+        out[out_idx] = (val >> 8) as u8;
+        out[out_idx + 1] = (val & 0xff) as u8;
+        in_idx += 3;
+        out_idx += 2;
+    }
+    if rem_len == 2 {
+        let c = sn_base45_digit(input[in_idx]).ok_or(CryptoError::InvalidDomainTag)?;
+        let d = sn_base45_digit(input[in_idx + 1]).ok_or(CryptoError::InvalidDomainTag)?;
+        let val = c + d * 45;
+        if val > 255 {
+            return Err(CryptoError::VerificationFailed);
+        }
+        out[out_idx] = val as u8;
+        out_idx += 1;
+    }
+    Ok(out_idx)
+}

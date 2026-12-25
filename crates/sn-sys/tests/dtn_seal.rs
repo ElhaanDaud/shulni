@@ -607,3 +607,103 @@ fn sn_dtn_kdisc_discovery_epoch_beacon_codec_and_revocation_rotation() {
     assert_eq!(beacon_e2.epoch, 2);
     assert!(state.verify_beacon(&beacon_e2));
 }
+
+#[test]
+fn sn_base45_rfc9285_vectors_dtn_frames_and_fail_closed() {
+    use sn_sys::{
+        SN_BASE45_ALPHABET, SN_DTN_BEACON_WIRE_BYTES, SN_DTN_TOMBSTONE_WIRE_BYTES,
+        SnDtnDeliveryTombstone, SnDtnDiscoveryEpoch, sn_base45_decode_into, sn_base45_encode_into,
+        sn_base45_encoded_len,
+    };
+
+    assert_eq!(SN_BASE45_ALPHABET.len(), 45);
+    assert_eq!(sn_base45_encoded_len(0), 0);
+
+    let mut enc = [0u8; 256];
+    let mut dec = [0u8; 256];
+
+    // Empty input round-trip.
+    assert_eq!(sn_base45_encode_into(b"", &mut enc[..0]), Ok(0));
+    assert_eq!(sn_base45_decode_into(b"", &mut dec[..0]), Ok(0));
+
+    // Canonical RFC 9285 vectors.
+    let vectors: &[(&[u8], &[u8])] = &[
+        (b"AB", b"BB8"),
+        (b"Hello!!", b"%69 VD92EX0"),
+        (b"base-45", b"UJCLQE7W581"),
+        (b"ietf!", b"QED8WEX0"),
+    ];
+    for &(plain, expected) in vectors {
+        let needed = sn_base45_encoded_len(plain.len());
+        assert_eq!(needed, expected.len());
+        assert_eq!(sn_base45_encode_into(plain, &mut enc), Ok(expected.len()));
+        assert_eq!(&enc[..expected.len()], expected);
+        assert_eq!(sn_base45_decode_into(expected, &mut dec), Ok(plain.len()));
+        assert_eq!(&dec[..plain.len()], plain);
+    }
+
+    // Round-trip a 33-byte SnDtnBeaconFrame on the stack.
+    let disc: SnDtnDiscoveryEpoch<2> = SnDtnDiscoveryEpoch::try_new([0x42u8; 32])
+        .unwrap_or_else(|e| panic!("init kdisc failed: {e:?}"));
+    let beacon = disc.emit_beacon(99);
+    let mut beacon_wire = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+    assert_eq!(
+        beacon.encode_into(&mut beacon_wire),
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    );
+    let beacon_b45_len = sn_base45_encoded_len(SN_DTN_BEACON_WIRE_BYTES);
+    assert_eq!(
+        sn_base45_encode_into(&beacon_wire, &mut enc),
+        Ok(beacon_b45_len)
+    );
+    assert_eq!(
+        sn_base45_decode_into(&enc[..beacon_b45_len], &mut dec),
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    );
+    assert_eq!(&dec[..SN_DTN_BEACON_WIRE_BYTES], &beacon_wire);
+
+    // Round-trip a 137-byte SnDtnDeliveryTombstone on the stack.
+    let tomb = SnDtnDeliveryTombstone::sign([0x33u8; 32], 1_700_000_000, &[0x19u8; 32])
+        .unwrap_or_else(|e| panic!("sign tombstone failed: {e:?}"));
+    let mut tomb_wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    assert_eq!(
+        tomb.encode_into(&mut tomb_wire),
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    );
+    let tomb_b45_len = sn_base45_encoded_len(SN_DTN_TOMBSTONE_WIRE_BYTES);
+    assert_eq!(
+        sn_base45_encode_into(&tomb_wire, &mut enc),
+        Ok(tomb_b45_len)
+    );
+    assert_eq!(
+        sn_base45_decode_into(&enc[..tomb_b45_len], &mut dec),
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    );
+    assert_eq!(&dec[..SN_DTN_TOMBSTONE_WIRE_BYTES], &tomb_wire);
+
+    // Fail-closed error cases.
+    assert_eq!(
+        sn_base45_decode_into(b"A", &mut dec),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_base45_decode_into(b"ZZZ", &mut dec),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_base45_decode_into(b"::", &mut dec),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        sn_base45_decode_into(b"a0", &mut dec),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    assert_eq!(
+        sn_base45_encode_into(b"AB", &mut enc[..2]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        sn_base45_decode_into(b"BB8", &mut dec[..1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+}
