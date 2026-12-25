@@ -294,6 +294,10 @@
 
 .arcade-root.arcade-preset-open .arcade-presets {
   display: flex;
+  padding: 0.65rem;
+  border-radius: 10px;
+  border: 1px solid var(--sn-accent-hi, #fde047);
+  background: var(--sn-panel);
 }
 
 .arcade-veil {
@@ -392,6 +396,7 @@
   border-color: var(--sn-focus);
   background: var(--sn-band);
   color: var(--sn-focus);
+  box-shadow: 0 0 10px var(--sn-accent-soft, rgba(56, 189, 248, 0.2));
 }
 
 .arcade-fallback-toggle {

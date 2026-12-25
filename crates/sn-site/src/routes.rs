@@ -865,9 +865,9 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <button type=\"button\" id=\"arcade-classic\" class=\"btn\">Classic Pure-CSS Drill</button>\n\
 </div>\n\
 <div class=\"arcade-presets\" role=\"group\" aria-label=\"Wave-4 edit-CAS .sn presets\">\n\
-<button type=\"button\" class=\"btn\" data-preset=\"0\">{p0}</button>\n\
-<button type=\"button\" class=\"btn\" data-preset=\"1\">{p1}</button>\n\
-<button type=\"button\" class=\"btn\" data-preset=\"2\">{p2}</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"0\">[1] {p0}</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"1\">[2] {p1}</button>\n\
+<button type=\"button\" class=\"btn\" data-preset=\"2\">[3] {p2}</button>\n\
 </div>\n\
 <aside class=\"arcade-xray\" aria-label=\"X-Ray Blueprint rule inspector\">\n\
 <strong>Active Rule:</strong> <code id=\"arcade-rule\">{rule_def}</code>\n\
