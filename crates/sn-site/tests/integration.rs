@@ -242,6 +242,18 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         brand_html.contains("Emblems &amp; Marks"),
         "brand/index.html missing symmetric Emblems & Marks section"
     );
+    for needle in [
+        "Typography &amp; Sharbh Mono Nerd Font",
+        "Sharbh Mono Nerd Font",
+        "Sharbh Symbols Nerd Font",
+        "--sn-font-mono",
+        "https://sharbh.dev/fonts/",
+    ] {
+        assert!(
+            brand_html.contains(needle),
+            "brand/index.html missing typography reference '{needle}'"
+        );
+    }
 
     let _ = fs::remove_dir_all(&out);
     Ok(())
