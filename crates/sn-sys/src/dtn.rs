@@ -2,13 +2,17 @@
 //! RFC 8439 `ChaCha20-Poly1305` proximity DTN envelope sealing and telemetry contract.
 
 use core::hint::black_box;
-use sn_base::CryptoError;
+use sn_base::{CryptoError, ct_eq_bytes};
 
 use crate::aead::{
     CHACHA20_KEY_BYTES, CHACHA20_NONCE_BYTES, POLY1305_TAG_BYTES, chacha20_poly1305_open_parts,
     chacha20_poly1305_seal_parts,
 };
 use crate::digest::{hkdf_sha256_expand, hkdf_sha256_extract};
+use crate::ed25519::{
+    ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,
+    ed25519_sign, ed25519_verify,
+};
 use crate::mlkem768::{
     XWING_CT_BYTES, XWING_ENCAP_SEED_BYTES, XWING_PK_BYTES, XWING_SEED_BYTES, XWING_SS_BYTES,
     xwing_decapsulate, xwing_encapsulate_deterministic,
@@ -26,6 +30,13 @@ pub const SN_DTN_TELEMETRY_WIRE_BYTES: usize = 1 + 4 * 4;
 pub const SN_DTN_HAVE_WIRE_VERSION: u8 = 1;
 /// Wire header size for [`SnDtnHaveSummary`] (`version: u8` + `count: u16` LE).
 pub const SN_DTN_HAVE_HEADER_BYTES: usize = 3;
+/// Domain prefix for signed DTN delivery tombstones (identical to `srx-collab`).
+pub const SN_DTN_TOMBSTONE_DOMAIN: &[u8] = b"SRX-DTN-TOMBSTONE-V1\0";
+/// Wire format version for [`SnDtnDeliveryTombstone`].
+pub const SN_DTN_TOMBSTONE_WIRE_VERSION: u8 = 1;
+/// Fixed wire size for [`SnDtnDeliveryTombstone`] (`1 + 32 + 8 + 32 + 64 = 137` bytes).
+pub const SN_DTN_TOMBSTONE_WIRE_BYTES: usize =
+    1 + 32 + 8 + ED25519_PUBLIC_KEY_BYTES + ED25519_SIGNATURE_BYTES;
 /// Disabled proximity transport mode (`AirgapLocal` or radio off).
 pub const DTN_TRANSPORT_DISABLED: u8 = 0;
 /// BLE GATT fallback transport mode (`<= 256 KiB`).
@@ -668,5 +679,119 @@ impl<const MAX: usize> SnDtnHaveSummary<MAX> {
             }
         }
         Ok(summary)
+    }
+}
+
+fn tombstone_signing_bytes(bundle_id: &[u8; 32], delivered_ns: i64) -> [u8; 61] {
+    let mut out = [0u8; 61];
+    out[..21].copy_from_slice(SN_DTN_TOMBSTONE_DOMAIN);
+    out[21..53].copy_from_slice(bundle_id);
+    out[53..61].copy_from_slice(&delivered_ns.to_le_bytes());
+    out
+}
+
+/// Zero-alloc Ed25519-signed DTN delivery tombstone matching `srx-collab`'s wire contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnDeliveryTombstone {
+    pub bundle_id: [u8; 32],
+    pub delivered_ns: i64,
+    pub tombstone_vk: [u8; ED25519_PUBLIC_KEY_BYTES],
+    pub signature: [u8; ED25519_SIGNATURE_BYTES],
+}
+
+impl SnDtnDeliveryTombstone {
+    /// Signs a delivery tombstone for `bundle_id` at `delivered_ns`.
+    pub fn sign(
+        bundle_id: [u8; 32],
+        delivered_ns: i64,
+        seed: &[u8; ED25519_SEED_BYTES],
+    ) -> Result<Self, CryptoError> {
+        if bundle_id == [0u8; 32] || delivered_ns <= 0 {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let tombstone_vk = ed25519_public_key(seed);
+        let msg = tombstone_signing_bytes(&bundle_id, delivered_ns);
+        let signature = ed25519_sign(seed, &msg);
+        Ok(Self {
+            bundle_id,
+            delivered_ns,
+            tombstone_vk,
+            signature,
+        })
+    }
+
+    /// Verifies this tombstone against `expected_vk` using constant-time key comparison.
+    pub fn verify(&self, expected_vk: &[u8; ED25519_PUBLIC_KEY_BYTES]) -> Result<(), CryptoError> {
+        if self.bundle_id == [0u8; 32]
+            || self.delivered_ns <= 0
+            || *expected_vk == [0u8; ED25519_PUBLIC_KEY_BYTES]
+            || !ct_eq_bytes(&self.tombstone_vk, expected_vk)
+        {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let msg = tombstone_signing_bytes(&self.bundle_id, self.delivered_ns);
+        ed25519_verify(expected_vk, &msg, &self.signature)
+    }
+
+    /// Encodes this tombstone into 137 bytes (`version || bundle_id || delivered_ns || vk || sig`).
+    pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if self.bundle_id == [0u8; 32]
+            || self.delivered_ns <= 0
+            || self.tombstone_vk == [0u8; ED25519_PUBLIC_KEY_BYTES]
+        {
+            return Err(CryptoError::VerificationFailed);
+        }
+        if out.len() < SN_DTN_TOMBSTONE_WIRE_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[0] = SN_DTN_TOMBSTONE_WIRE_VERSION;
+        out[1..33].copy_from_slice(&self.bundle_id);
+        out[33..41].copy_from_slice(&self.delivered_ns.to_le_bytes());
+        out[41..73].copy_from_slice(&self.tombstone_vk);
+        out[73..137].copy_from_slice(&self.signature);
+        Ok(SN_DTN_TOMBSTONE_WIRE_BYTES)
+    }
+
+    /// Decodes a 137-byte tombstone frame, rejecting bad versions or zero/invalid fields.
+    pub fn decode_from(raw: &[u8]) -> Result<Self, CryptoError> {
+        if raw.len() != SN_DTN_TOMBSTONE_WIRE_BYTES {
+            return Err(CryptoError::VerificationFailed);
+        }
+        if raw[0] != SN_DTN_TOMBSTONE_WIRE_VERSION {
+            return Err(CryptoError::InvalidDomainTag);
+        }
+        let mut bundle_id = [0u8; 32];
+        bundle_id.copy_from_slice(&raw[1..33]);
+        let delivered_ns = i64::from_le_bytes([
+            raw[33], raw[34], raw[35], raw[36], raw[37], raw[38], raw[39], raw[40],
+        ]);
+        let mut tombstone_vk = [0u8; ED25519_PUBLIC_KEY_BYTES];
+        tombstone_vk.copy_from_slice(&raw[41..73]);
+        let mut signature = [0u8; ED25519_SIGNATURE_BYTES];
+        signature.copy_from_slice(&raw[73..137]);
+        if bundle_id == [0u8; 32]
+            || delivered_ns <= 0
+            || tombstone_vk == [0u8; ED25519_PUBLIC_KEY_BYTES]
+        {
+            return Err(CryptoError::VerificationFailed);
+        }
+        Ok(Self {
+            bundle_id,
+            delivered_ns,
+            tombstone_vk,
+            signature,
+        })
+    }
+}
+
+impl<const CAP: usize> SnDtnSpoolRing<CAP> {
+    /// Verifies a signed tombstone against `expected_vk` before purging and recording it.
+    pub fn apply_signed_tombstone(
+        &mut self,
+        tombstone: &SnDtnDeliveryTombstone,
+        expected_vk: &[u8; ED25519_PUBLIC_KEY_BYTES],
+    ) -> Result<bool, CryptoError> {
+        tombstone.verify(expected_vk)?;
+        Ok(self.mark_tombstoned(tombstone.bundle_id))
     }
 }

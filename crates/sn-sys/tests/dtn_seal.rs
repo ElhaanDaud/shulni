@@ -436,3 +436,96 @@ fn sn_dtn_telemetry_and_have_summary_wire_codec_roundtrip_and_fail_closed() {
         Err(CryptoError::VerificationFailed)
     );
 }
+
+#[test]
+fn sn_dtn_signed_tombstone_wire_codec_and_spool_purge_fail_closed() {
+    use sn_sys::{
+        SN_DTN_MAX_HOPS, SN_DTN_TOMBSTONE_DOMAIN, SN_DTN_TOMBSTONE_WIRE_BYTES,
+        SN_DTN_TOMBSTONE_WIRE_VERSION, SnDtnDeliveryTombstone, SnDtnSpoolRing, SnDtnSpoolSlot,
+        ed25519_public_key,
+    };
+
+    assert_eq!(SN_DTN_TOMBSTONE_DOMAIN, b"SRX-DTN-TOMBSTONE-V1\0");
+    assert_eq!(SN_DTN_TOMBSTONE_WIRE_BYTES, 137);
+
+    let seed = [0x42u8; 32];
+    let other_seed = [0x99u8; 32];
+    let vk = ed25519_public_key(&seed);
+    let other_vk = ed25519_public_key(&other_seed);
+    let bundle_id = [0xABu8; 32];
+    let delivered_ns = 1_700_000_000_000i64;
+
+    assert_eq!(
+        SnDtnDeliveryTombstone::sign([0u8; 32], delivered_ns, &seed),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        SnDtnDeliveryTombstone::sign(bundle_id, 0, &seed),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let tomb = SnDtnDeliveryTombstone::sign(bundle_id, delivered_ns, &seed)
+        .unwrap_or_else(|e| panic!("sign tombstone failed: {e:?}"));
+    assert_eq!(tomb.verify(&vk), Ok(()));
+    assert_eq!(tomb.verify(&other_vk), Err(CryptoError::VerificationFailed));
+
+    // Round-trip 137-byte wire format.
+    let mut wire = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES];
+    assert_eq!(tomb.encode_into(&mut wire), Ok(SN_DTN_TOMBSTONE_WIRE_BYTES));
+    assert_eq!(wire[0], SN_DTN_TOMBSTONE_WIRE_VERSION);
+    let decoded = SnDtnDeliveryTombstone::decode_from(&wire)
+        .unwrap_or_else(|e| panic!("decode tombstone failed: {e:?}"));
+    assert_eq!(decoded, tomb);
+    assert_eq!(decoded.verify(&vk), Ok(()));
+
+    // Tampered fields and bad framing fail closed.
+    let mut short_out = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES - 1];
+    assert_eq!(
+        tomb.encode_into(&mut short_out),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        SnDtnDeliveryTombstone::decode_from(&wire[..SN_DTN_TOMBSTONE_WIRE_BYTES - 1]),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut trailing = [0u8; SN_DTN_TOMBSTONE_WIRE_BYTES + 1];
+    trailing[..SN_DTN_TOMBSTONE_WIRE_BYTES].copy_from_slice(&wire);
+    assert_eq!(
+        SnDtnDeliveryTombstone::decode_from(&trailing),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_ver = wire;
+    bad_ver[0] = SN_DTN_TOMBSTONE_WIRE_VERSION + 1;
+    assert_eq!(
+        SnDtnDeliveryTombstone::decode_from(&bad_ver),
+        Err(CryptoError::InvalidDomainTag)
+    );
+    let mut bad_ns = tomb;
+    bad_ns.delivered_ns += 1;
+    assert_eq!(bad_ns.verify(&vk), Err(CryptoError::VerificationFailed));
+    let mut bad_sig = tomb;
+    bad_sig.signature[0] ^= 0x01;
+    assert_eq!(bad_sig.verify(&vk), Err(CryptoError::VerificationFailed));
+
+    // Spool purge rejects wrong key and accepts valid signed tombstone, blocking replay.
+    let now = 1_000i64;
+    let mut ring: SnDtnSpoolRing<2> = SnDtnSpoolRing::new();
+    let slot = SnDtnSpoolSlot {
+        bundle_id,
+        payload_len: 128,
+        hop_count: 0,
+        max_hops: SN_DTN_MAX_HOPS,
+        expires_ns: now + 5_000,
+        local_origin: true,
+    };
+    assert_eq!(ring.insert(slot, now), Ok(true));
+    assert_eq!(
+        ring.apply_signed_tombstone(&decoded, &other_vk),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(ring.len(), 1);
+    assert_eq!(ring.apply_signed_tombstone(&decoded, &vk), Ok(true));
+    assert!(ring.is_empty());
+    assert!(ring.is_tombstoned(&bundle_id));
+    assert_eq!(ring.insert(slot, now), Ok(false));
+}
