@@ -408,6 +408,20 @@ impl<'a> SmtEmitter<'a> {
         }
     }
 
+    fn resolve_expr_ty(&self, ctx: &FnCtx, expr: &Expr) -> Option<IrTy> {
+        match expr {
+            Expr::Ident(_, _) | Expr::Field { .. } => self.resolve_ty(ctx, expr),
+            Expr::Index { target, .. } => {
+                let tgt = self.resolve_expr_ty(ctx, target)?;
+                match unwrap_ref_ty(&tgt) {
+                    IrTy::Array(elem, _) => Some((**elem).clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn infer_expr_sort(&self, ctx: &FnCtx, expr: &Expr) -> Option<SmtSort> {
         match expr {
             Expr::Bool(_, _) => Some(SmtSort::Bool),
@@ -424,12 +438,32 @@ impl<'a> SmtEmitter<'a> {
                         signed: self.consts.get(n).is_some_and(|v| *v < 0),
                     })
                 } else {
-                    None
+                    self.resolve_ty(ctx, expr)
+                        .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
                 }
             }
             Expr::Field { .. } => {
                 let p = expr_to_path(expr)?;
-                ctx.ssa.get(&p).map(|(_, s)| *s)
+                ctx.ssa.get(&p).map(|(_, s)| *s).or_else(|| {
+                    self.resolve_ty(ctx, expr)
+                        .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
+                })
+            }
+            Expr::Call { callee, .. } => {
+                let ret_ty = self
+                    .module
+                    .functions
+                    .iter()
+                    .find(|f| f.name == *callee)
+                    .map(|f| &f.ret_ty)
+                    .or_else(|| {
+                        self.module
+                            .externs
+                            .iter()
+                            .find(|e| e.name == *callee)
+                            .map(|e| &e.ret_ty)
+                    })?;
+                SmtSort::from_ir_ty(unwrap_ref_ty(ret_ty))
             }
             Expr::MethodCall {
                 receiver, method, ..
@@ -453,8 +487,56 @@ impl<'a> SmtEmitter<'a> {
                 bits: 64,
                 signed: false,
             }),
+            Expr::Bin {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                ..
+            } => Some(SmtSort::Bv {
+                bits: 64,
+                signed: false,
+            }),
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem),
+                lhs,
+                rhs,
+                ..
+            } => {
+                let ls = self.infer_expr_sort(ctx, lhs);
+                let rs = self.infer_expr_sort(ctx, rhs);
+                if let Some(l_sort) = ls
+                    && is_narrow_u32_div_rem(*op, l_sort, rhs)
+                {
+                    Some(SmtSort::Bv {
+                        bits: 32,
+                        signed: false,
+                    })
+                } else if matches!(ls, Some(SmtSort::Bv { signed: true, .. }))
+                    || matches!(rs, Some(SmtSort::Bv { signed: true, .. }))
+                {
+                    Some(SmtSort::Bv {
+                        bits: 64,
+                        signed: true,
+                    })
+                } else {
+                    Some(SmtSort::Bv {
+                        bits: 64,
+                        signed: false,
+                    })
+                }
+            }
+            Expr::Bin {
+                op:
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            } => Some(SmtSort::Bool),
             Expr::Index { target, .. } => {
-                let tgt = self.resolve_ty(ctx, target)?;
+                let tgt = self.resolve_expr_ty(ctx, target)?;
                 match unwrap_ref_ty(&tgt) {
                     IrTy::Array(elem, _) => SmtSort::from_ir_ty(elem),
                     _ => None,
@@ -625,6 +707,15 @@ impl<'a> SmtEmitter<'a> {
                     };
                 }
                 let (le, re, common_sort) = match op {
+                    BinOp::Div | BinOp::Rem if is_narrow_u32_div_rem(*op, lt.sort, rhs) => {
+                        let u32_sort = SmtSort::Bv {
+                            bits: 32,
+                            signed: false,
+                        };
+                        let le = coerce_term_to_sort(&lt, u32_sort)?;
+                        let re = coerce_term_to_sort(&rt, u32_sort)?;
+                        (le, re, u32_sort)
+                    }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         promote_bv_pair_64(&lt, &rt, false)?
                     }
@@ -769,10 +860,10 @@ impl<'a> SmtEmitter<'a> {
             self.record_skipped(ObligationKind::ShiftRange, line, col);
             return;
         };
-        let lhs_bits = self
-            .infer_expr_sort(ctx, lhs)
-            .and_then(SmtSort::bits)
-            .unwrap_or(64);
+        let Some(lhs_bits) = self.infer_expr_sort(ctx, lhs).and_then(SmtSort::bits) else {
+            self.record_skipped(ObligationKind::ShiftRange, line, col);
+            return;
+        };
         let width_bv = bv_lit_u128(u128::from(lhs_bits), rhs_bits);
         let neg = if rhs_signed {
             let zero = bv_lit_i128(0, rhs_bits);
@@ -796,6 +887,7 @@ impl<'a> SmtEmitter<'a> {
             return;
         }
         let mut r_ctx = ctx.clone();
+        r_ctx.remove_prefix("result");
         if let Some(re) = ret_expr
             && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
             && let Some(rt) = self.encode_expr(&mut r_ctx, re)
@@ -1443,6 +1535,12 @@ fn promote_bv_pair_64(
     let le = coerce_term_to_sort(lt, target)?;
     let re = coerce_term_to_sort(rt, target)?;
     Some((le, re, target))
+}
+
+fn is_narrow_u32_div_rem(op: BinOp, lhs_sort: SmtSort, rhs: &Expr) -> bool {
+    matches!(op, BinOp::Div | BinOp::Rem)
+        && matches!(lhs_sort, SmtSort::Bv { bits, signed: false } if bits <= 32)
+        && matches!(rhs, Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
 }
 
 fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)> {

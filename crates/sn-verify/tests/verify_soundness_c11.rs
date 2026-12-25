@@ -121,6 +121,8 @@ enum CaseKind {
     BuggyU8LetAddGt255Div,
     BuggyI8LetBitAndGt127Div,
     BuggyI8LetShl128Div,
+    BuggyArrU8ElemShiftDiv,
+    BuggyDivConstShiftDiv,
 }
 
 impl CaseKind {
@@ -155,6 +157,8 @@ impl CaseKind {
                 | Self::BuggyU8LetAddGt255Div
                 | Self::BuggyI8LetBitAndGt127Div
                 | Self::BuggyI8LetShl128Div
+                | Self::BuggyArrU8ElemShiftDiv
+                | Self::BuggyDivConstShiftDiv
         )
     }
 }
@@ -256,7 +260,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 25 {
+        _ => match (idx / 16) % 27 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -401,11 +405,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyI8LetBitAndGt127Div,
             ),
-            _ => (
+            24 => (
                 format!(
                     "pub fn {fn_name}(a: I8, s: I8) -> U64 ! {{}} requires a == 1 && s == 7 {{\n    let m = a << s\n    if m == 128 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyI8LetShl128Div,
+            ),
+            25 => (
+                format!(
+                    "pub fn {fn_name}(a: [U8; 4], i: U32) -> U64 ! {{}} requires i < 4 {{\n    a[i] << 8\n}}\n"
+                ),
+                CaseKind::BuggyArrU8ElemShiftDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 32\n}}\n"
+                ),
+                CaseKind::BuggyDivConstShiftDiv,
             ),
         },
     };
@@ -653,7 +669,9 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
             | CaseKind::BuggyIfCondMutDiv
             | CaseKind::BuggyU8LetAddGt255Div
             | CaseKind::BuggyI8LetBitAndGt127Div
-            | CaseKind::BuggyI8LetShl128Div => {}
+            | CaseKind::BuggyI8LetShl128Div
+            | CaseKind::BuggyArrU8ElemShiftDiv
+            | CaseKind::BuggyDivConstShiftDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

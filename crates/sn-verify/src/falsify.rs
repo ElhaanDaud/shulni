@@ -444,6 +444,11 @@ impl<'a> Interp<'a> {
                             (self.env.get(name).cloned(), self.var_tys.get(name).cloned()),
                         );
                     }
+                    let inferred_ty = if ty.is_none() {
+                        resolve_expr_ty(&self.var_tys, self.module, value)
+                    } else {
+                        None
+                    };
                     if let Some(st) = ty {
                         let ir_ty = IrTy::from_surface(st);
                         if let Val::Int(raw) = v
@@ -451,6 +456,8 @@ impl<'a> Interp<'a> {
                         {
                             v = casted;
                         }
+                        self.var_tys.insert(name.clone(), ir_ty);
+                    } else if let Some(ir_ty) = inferred_ty {
                         self.var_tys.insert(name.clone(), ir_ty);
                     } else {
                         self.var_tys.remove(name);
@@ -498,6 +505,11 @@ impl<'a> Interp<'a> {
                 name, ty, value, ..
             } => {
                 let mut v = self.eval_expr(value)?;
+                let inferred_ty = if ty.is_none() {
+                    resolve_expr_ty(&self.var_tys, self.module, value)
+                } else {
+                    None
+                };
                 if let Some(st) = ty {
                     let ir_ty = IrTy::from_surface(st);
                     if let Val::Int(raw) = v
@@ -505,6 +517,8 @@ impl<'a> Interp<'a> {
                     {
                         v = casted;
                     }
+                    self.var_tys.insert(name.clone(), ir_ty);
+                } else if let Some(ir_ty) = inferred_ty {
                     self.var_tys.insert(name.clone(), ir_ty);
                 } else {
                     self.var_tys.remove(name);
@@ -709,11 +723,57 @@ fn resolve_expr_ty(
             let fields: Vec<String> = parts.map(str::to_owned).collect();
             resolve_path_ty(var_tys, module, root, &fields)
         }
+        Expr::Index { target, .. } => {
+            let tgt = resolve_expr_ty(var_tys, module, target)?;
+            match crate::analyzer::unwrap_ref_ty(&tgt) {
+                IrTy::Array(elem, _) => Some((**elem).clone()),
+                _ => None,
+            }
+        }
+        Expr::Unary { op: UnOp::Neg, .. } => Some(IrTy::I64),
         Expr::Unary {
-            op: UnOp::Neg | UnOp::BitNot,
-            expr: inner,
+            op: UnOp::BitNot, ..
+        } => Some(IrTy::U64),
+        Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
+        Expr::Bin {
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
             ..
-        } => resolve_expr_ty(var_tys, module, inner),
+        } => Some(IrTy::U64),
+        Expr::Bin {
+            op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem),
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lt = resolve_expr_ty(var_tys, module, lhs);
+            let rt = resolve_expr_ty(var_tys, module, rhs);
+            if lt.as_ref().is_some_and(is_signed_ir_ty) || rt.as_ref().is_some_and(is_signed_ir_ty)
+            {
+                Some(IrTy::I64)
+            } else if matches!(op, BinOp::Div | BinOp::Rem)
+                && matches!(rhs.as_ref(), Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
+                && lt
+                    .as_ref()
+                    .map(crate::analyzer::unwrap_ref_ty)
+                    .is_some_and(|t| matches!(t, IrTy::U8 | IrTy::U16 | IrTy::U32))
+            {
+                Some(IrTy::U32)
+            } else {
+                Some(IrTy::U64)
+            }
+        }
+        Expr::Bin {
+            op:
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or,
+            ..
+        } => Some(IrTy::Bool),
         _ => None,
     }
 }

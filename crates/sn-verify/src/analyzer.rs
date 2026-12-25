@@ -733,7 +733,16 @@ impl<'a> Analyzer<'a> {
 
     fn record_shift(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
         let lhs_ty = self.resolve_ty(lhs).or_else(|| self.infer_expr_ty(lhs));
-        let width = lhs_ty.as_ref().map_or(64, shift_bit_width);
+        let Some(width) = lhs_ty.as_ref().map(shift_bit_width) else {
+            self.obligations.push(ObligationReport {
+                kind: ObligationKind::ShiftRange,
+                line,
+                col,
+                status: ObligationStatus::Unknown,
+                detail: "shift lhs width unknown".to_owned(),
+            });
+            return;
+        };
         let (ri, _) = env.eval_interval(rhs, &self.consts);
         let ok = !ri.is_empty() && ri.lo >= 0 && ri.hi < width;
         self.obligations.push(ObligationReport {
@@ -759,6 +768,8 @@ impl<'a> Analyzer<'a> {
             return;
         }
         let mut r_env = env.clone();
+        r_env.clear_ty_bounds("result");
+        r_env.invalidate_var("result");
         if let Some(re) = ret_expr {
             let (iv, form) = r_env.eval_interval(re, &self.consts);
             match convert_to_ty(iv, &self.func.ret_ty) {
@@ -1508,6 +1519,15 @@ impl<'a> Analyzer<'a> {
                     | BinOp::Or,
                 ..
             } => Some(IrTy::Bool),
+            Expr::Index { target, .. } => {
+                let tgt = self
+                    .resolve_ty(target)
+                    .or_else(|| self.infer_expr_ty(target))?;
+                match unwrap_ref_ty(&tgt) {
+                    IrTy::Array(elem, _) => Some((**elem).clone()),
+                    _ => None,
+                }
+            }
             Expr::Call { callee, .. } => {
                 if callee == "Handle::new" || callee.ends_with("::Handle::new") {
                     return Some(IrTy::Handle(Box::new(IrTy::U64)));

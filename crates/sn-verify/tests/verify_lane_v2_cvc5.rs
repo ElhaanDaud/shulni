@@ -1047,3 +1047,103 @@ pub fn bitnot_u64_not_negative(x: U64) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_shift_width_and_result_shadow_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+extern fn make_u8() -> U8 ! {}
+extern fn ext_u32(a: U32) -> U32 ! {}
+
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub fn ext_u8_shift_trap() -> U64 ! {} {
+    make_u8() << 8
+}
+
+pub fn div_const_shift_trap(a: U8) -> U64 ! {} {
+    let m = a / 2
+    m << 32
+}
+
+pub fn local_struct_u8_shift_trap() -> U64 ! {} {
+    let b: BoxU8 = BoxU8 { x: 1 }
+    b.x << 8
+}
+
+pub fn local_result_shadow_ensures(x: U32) -> U32 ! {} ensures result >= 5 {
+    let result: U32 = 10
+    return ext_u32(x)
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("shift_result_v2.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["div_const_shift_trap", "local_struct_u8_shift_trap"] {
+        let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            fn_rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected V2 to refute {name}: {fn_rep:#?}"
+        );
+    }
+    for name in ["ext_u8_shift_trap", "local_result_shadow_ensures"] {
+        let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            fn_rep.verdict,
+            VerifyVerdict::Unknown,
+            "expected V2 to keep {name} unknown: {fn_rep:#?}"
+        );
+    }
+
+    let smt = sn_verify::emit_source_smt2(
+        "shift_result_v2.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert!(
+        smt.skipped_unsupported_obligations > 0,
+        "expected skipped obligation for local_result_shadow_ensures"
+    );
+
+    for name in [
+        "ext_u8_shift_trap",
+        "div_const_shift_trap",
+        "local_struct_u8_shift_trap",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+    Ok(())
+}

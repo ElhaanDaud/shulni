@@ -1867,3 +1867,50 @@ pub fn i64_bitand_not_negative(a: I64, b: I64) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v1_shift_width_for_array_index_struct_and_div_const_soundness() -> Result<(), String> {
+    let src = "\
+pub fn arr_u8_elem_shift_trap(a: [U8; 4], i: U32) -> U64 ! {} requires i < 4 {
+    a[i] << 8
+}
+
+pub fn arr_u8_elem_shift_safe(a: [U8; 4], i: U32) -> U64 ! {} requires i < 4 {
+    a[i] << 7
+}
+
+pub fn div_const_shift_trap(a: U8) -> U64 ! {} {
+    let m = a / 2
+    m << 32
+}
+
+pub fn bitnot_u8_shift_safe(x: U8) -> U64 ! {} {
+    (~x) << 32
+}
+";
+    let report = verify_source("shift_width.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in ["arr_u8_elem_shift_trap", "div_const_shift_trap"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    for name in ["arr_u8_elem_shift_safe", "bitnot_u8_shift_safe"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "expected '{name}' proved, got {rep:#?}"
+        );
+    }
+    Ok(())
+}
