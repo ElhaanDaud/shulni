@@ -156,6 +156,14 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         home_html.contains("Sharbh Trika"),
         "index.html missing Sharbh Trika branding"
     );
+    for needle in [
+        "home-brand-showcase",
+        "foundry-hero.jpg",
+        "lockup-dark.svg",
+        "lockup-light.svg",
+    ] {
+        assert!(home_html.contains(needle), "index.html missing {needle}");
+    }
     assert!(
         home_html.contains("/brand/#lockups"),
         "index.html missing /brand/#lockups link"
