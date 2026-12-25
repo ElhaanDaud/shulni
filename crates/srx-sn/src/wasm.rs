@@ -92,8 +92,8 @@ pub struct WasmOptions {
 const FORBIDDEN_WASM_CRYPTO_TOKENS: &[&str] =
     &["subtle", "zeroize", "HostOsSlab", "McuStaticVault"];
 
-/// Initial downward shadow stack pointer (`64 KiB`).
-const INITIAL_STACK_POINTER: i32 = 65_536;
+/// Initial downward shadow stack pointer (`512 KiB` within `1 MiB` min linear memory).
+const INITIAL_STACK_POINTER: i32 = 524_288;
 /// Initial linear memory size in `64 KiB` pages (`1 MiB`).
 const MIN_MEM_PAGES: u32 = 16;
 /// Maximum linear memory size in `64 KiB` pages (`16 MiB`).

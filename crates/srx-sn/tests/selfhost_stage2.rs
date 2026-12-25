@@ -3,7 +3,7 @@
 //! Compiles `wave4/selfhost` (pure `.sn` lex -> iterative parse -> effect/recursion check ->
 //! iterative ISO C11 emitter) through BOTH `Backend Tier 1` (strict ISO C11 + UBSan) and
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
-//! across all 20 samples (7 valid programs + 13 static errors), and compiles & executes the
+//! across all 25 samples (9 valid programs + 16 static errors), and compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`.
 
 use std::fs;
@@ -210,7 +210,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "selfhost_parity_suite failed: %u\n", suite);
         return 10;
     }
-    if (argc == 8) {
+    if (argc == 10) {
         if (dump_sample(1u, argv[1]) != 0) return 11;
         if (dump_sample(2u, argv[2]) != 0) return 12;
         if (dump_sample(3u, argv[3]) != 0) return 13;
@@ -218,8 +218,10 @@ int main(int argc, char **argv) {
         if (dump_sample(11u, argv[5]) != 0) return 15;
         if (dump_sample(14u, argv[6]) != 0) return 16;
         if (dump_sample(17u, argv[7]) != 0) return 17;
+        if (dump_sample(21u, argv[8]) != 0) return 18;
+        if (dump_sample(22u, argv[9]) != 0) return 19;
     }
-    for (uint32_t id = 1u; id <= 20u; id += 1u) {
+    for (uint32_t id = 1u; id <= 25u; id += 1u) {
         uint32_t code = sn_stage2_sample_compile_code(id);
         uint32_t len = sn_stage2_sample_out_len(id);
         uint64_t dig = sn_stage2_sample_out_digest(id);
@@ -247,6 +249,8 @@ int main(int argc, char **argv) {
         let s11 = out_dir.join("emitted_score.c");
         let s14 = out_dir.join("emitted_run_arr.c");
         let s17 = out_dir.join("emitted_tally_odds.c");
+        let s21 = out_dir.join("emitted_bit_mix.c");
+        let s22 = out_dir.join("emitted_eval_wrap.c");
         let run = Command::new(&bin)
             .arg(&s1)
             .arg(&s2)
@@ -255,6 +259,8 @@ int main(int argc, char **argv) {
             .arg(&s11)
             .arg(&s14)
             .arg(&s17)
+            .arg(&s21)
+            .arg(&s22)
             .output()
             .map_err(|e| format!("run stage2 c11: {e}"))?;
         assert!(
@@ -283,7 +289,7 @@ int main(int argc, char **argv) {
                 .map_err(|e| e.to_string())?;
             c11_digests.push((code, len, dig));
         }
-        assert_eq!(c11_digests.len(), 20);
+        assert_eq!(c11_digests.len(), 25);
 
         // Compile & execute the actual ISO C11 emitted BY the pure-.sn Stage 2 compiler!
         let check_dir = dir.join("emitted_check");
@@ -296,6 +302,8 @@ int main(int argc, char **argv) {
         let emitted_s11 = fs::read_to_string(&s11).map_err(|e| e.to_string())?;
         let emitted_s14 = fs::read_to_string(&s14).map_err(|e| e.to_string())?;
         let emitted_s17 = fs::read_to_string(&s17).map_err(|e| e.to_string())?;
+        let emitted_s21 = fs::read_to_string(&s21).map_err(|e| e.to_string())?;
+        let emitted_s22 = fs::read_to_string(&s22).map_err(|e| e.to_string())?;
         assert!(
             emitted_s1.contains("sn_add2")
                 && emitted_s2.contains("sn_sum_to")
@@ -313,8 +321,17 @@ int main(int argc, char **argv) {
                 && emitted_s17.contains("c->total +=")
                 && emitted_s17.contains("continue;")
                 && emitted_s17.contains("break;")
-                && emitted_s17.contains("sn_tally_odds"),
-            "missing expected emitted C11 functions; s17:\n{emitted_s17}"
+                && emitted_s17.contains("sn_tally_odds")
+                && emitted_s21.contains("for (;;)")
+                && emitted_s21.contains("<<")
+                && emitted_s21.contains(">>")
+                && emitted_s21.contains("^")
+                && emitted_s21.contains("sn_bit_mix")
+                && emitted_s22.contains("srx_res_t")
+                && emitted_s22.contains("srx_opt_t")
+                && emitted_s22.contains("srx_try_")
+                && emitted_s22.contains("sn_eval_wrap"),
+            "missing expected emitted C11 functions; s21:\n{emitted_s21}\ns22:\n{emitted_s22}"
         );
         fs::write(check_dir.join("s1.c"), &emitted_s1).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s2.c"), &emitted_s2).map_err(|e| e.to_string())?;
@@ -323,6 +340,8 @@ int main(int argc, char **argv) {
         fs::write(check_dir.join("s11.c"), &emitted_s11).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s14.c"), &emitted_s14).map_err(|e| e.to_string())?;
         fs::write(check_dir.join("s17.c"), &emitted_s17).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s21.c"), &emitted_s21).map_err(|e| e.to_string())?;
+        fs::write(check_dir.join("s22.c"), &emitted_s22).map_err(|e| e.to_string())?;
         fs::write(
             &harness,
             r#"
@@ -334,6 +353,8 @@ uint64_t sn_safe_inc(uint64_t x);
 uint64_t sn_score(uint64_t n);
 uint64_t sn_run_arr(uint32_t m, uint64_t k);
 uint64_t sn_tally_odds(uint64_t n);
+uint64_t sn_bit_mix(uint64_t n);
+uint64_t sn_eval_wrap(uint64_t a, uint64_t b);
 int main(void) {
     if (sn_add2(19ULL, 23ULL) != 42ULL) return 1;
     if (sn_sum_to(100ULL) != 5050ULL) return 2;
@@ -348,6 +369,10 @@ int main(void) {
     if (sn_run_arr(9u, 10ULL) != 0ULL) return 11;
     if (sn_tally_odds(4ULL) != 42ULL) return 12;
     if (sn_tally_odds(10ULL) != 164ULL) return 13;
+    if (sn_bit_mix(4ULL) != 15ULL) return 14;
+    if (sn_bit_mix(6ULL) != 61ULL) return 15;
+    if (sn_eval_wrap(20ULL, 4ULL) != 22ULL) return 16;
+    if (sn_eval_wrap(20ULL, 0ULL) != 106ULL) return 17;
     return 0;
 }
 "#,
@@ -367,6 +392,8 @@ int main(void) {
                 "s11.c",
                 "s14.c",
                 "s17.c",
+                "s21.c",
+                "s22.c",
                 "harness.c",
             ],
             &check_bin,
@@ -402,7 +429,7 @@ int main(void) {
             .replace('\\', "\\\\")
             .replace('"', "\\\"");
         let js = format!(
-            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=20;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
+            "const fs=require('fs');const b=fs.readFileSync(\"{wasm_json_path}\");if(!WebAssembly.validate(b))process.exit(2);const i=new WebAssembly.Instance(new WebAssembly.Module(b),{{}});const e=i.exports;if(e.selfhost_parity_suite()!==0)process.exit(3);for(let id=1;id<=25;id++){{console.log(e.stage2_sample_compile_code(id)+','+e.stage2_sample_out_len(id)+','+e.stage2_sample_out_digest(id).toString());}}"
         );
         let out = Command::new("node")
             .args(["-e", &js])
