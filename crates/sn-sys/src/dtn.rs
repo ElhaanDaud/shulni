@@ -8,7 +8,7 @@ use crate::aead::{
     CHACHA20_KEY_BYTES, CHACHA20_NONCE_BYTES, POLY1305_TAG_BYTES, chacha20_poly1305_open_parts,
     chacha20_poly1305_seal_parts,
 };
-use crate::digest::{hkdf_sha256_expand, hkdf_sha256_extract};
+use crate::digest::{hkdf_sha256_expand, hkdf_sha256_extract, hmac_sha256};
 use crate::ed25519::{
     ED25519_PUBLIC_KEY_BYTES, ED25519_SEED_BYTES, ED25519_SIGNATURE_BYTES, ed25519_public_key,
     ed25519_sign, ed25519_verify,
@@ -37,6 +37,14 @@ pub const SN_DTN_TOMBSTONE_WIRE_VERSION: u8 = 1;
 /// Fixed wire size for [`SnDtnDeliveryTombstone`] (`1 + 32 + 8 + 32 + 64 = 137` bytes).
 pub const SN_DTN_TOMBSTONE_WIRE_BYTES: usize =
     1 + 32 + 8 + ED25519_PUBLIC_KEY_BYTES + ED25519_SIGNATURE_BYTES;
+/// Truncated HMAC tag width for rotating `K_disc` discovery beacons.
+pub const SN_DTN_BEACON_TAG_BYTES: usize = 16;
+/// Wire format version for [`SnDtnBeaconFrame`].
+pub const SN_DTN_BEACON_WIRE_VERSION: u8 = 1;
+/// Fixed wire size for [`SnDtnBeaconFrame`] (`1 + 8 + 8 + 16 = 33` bytes).
+pub const SN_DTN_BEACON_WIRE_BYTES: usize = 1 + 8 + 8 + SN_DTN_BEACON_TAG_BYTES;
+const SN_DTN_KDISC_BEACON_INFO: &[u8] = b"srx.sn.dtn.kdisc.beacon.v1";
+const SN_DTN_KDISC_ROTATE_INFO: &[u8] = b"srx.sn.dtn.kdisc.rotate.v1";
 /// Disabled proximity transport mode (`AirgapLocal` or radio off).
 pub const DTN_TRANSPORT_DISABLED: u8 = 0;
 /// BLE GATT fallback transport mode (`<= 256 KiB`).
@@ -793,5 +801,190 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
     ) -> Result<bool, CryptoError> {
         tombstone.verify(expected_vk)?;
         Ok(self.mark_tombstoned(tombstone.bundle_id))
+    }
+}
+
+/// Fixed 33-byte rotating `K_disc` discovery beacon matching `srx-collab`'s wire layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnDtnBeaconFrame {
+    pub epoch: u64,
+    pub time_slot: u64,
+    pub tag: [u8; SN_DTN_BEACON_TAG_BYTES],
+}
+
+impl SnDtnBeaconFrame {
+    /// Encodes this beacon into 33 little-endian bytes (`version || epoch || slot || tag`).
+    pub fn encode_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        if self.epoch == 0 || self.tag == [0u8; SN_DTN_BEACON_TAG_BYTES] {
+            return Err(CryptoError::VerificationFailed);
+        }
+        if out.len() < SN_DTN_BEACON_WIRE_BYTES {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[0] = SN_DTN_BEACON_WIRE_VERSION;
+        out[1..9].copy_from_slice(&self.epoch.to_le_bytes());
+        out[9..17].copy_from_slice(&self.time_slot.to_le_bytes());
+        out[17..33].copy_from_slice(&self.tag);
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    }
+
+    /// Decodes a 33-byte beacon frame, rejecting bad versions or zero epoch/tag fields.
+    pub fn decode_from(raw: &[u8]) -> Result<Self, CryptoError> {
+        if raw.len() != SN_DTN_BEACON_WIRE_BYTES {
+            return Err(CryptoError::VerificationFailed);
+        }
+        if raw[0] != SN_DTN_BEACON_WIRE_VERSION {
+            return Err(CryptoError::InvalidDomainTag);
+        }
+        let epoch = u64::from_le_bytes([
+            raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7], raw[8],
+        ]);
+        let time_slot = u64::from_le_bytes([
+            raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15], raw[16],
+        ]);
+        let mut tag = [0u8; SN_DTN_BEACON_TAG_BYTES];
+        tag.copy_from_slice(&raw[17..33]);
+        if epoch == 0 || tag == [0u8; SN_DTN_BEACON_TAG_BYTES] {
+            return Err(CryptoError::VerificationFailed);
+        }
+        Ok(Self {
+            epoch,
+            time_slot,
+            tag,
+        })
+    }
+}
+
+/// Zero-alloc revocation-driven rotating discovery key (`K_disc`) epoch state.
+pub struct SnDtnDiscoveryEpoch<const MAX_REVOKED: usize> {
+    epoch: u64,
+    k_disc: [u8; 32],
+    revoked_peers: [[u8; 32]; MAX_REVOKED],
+    revoked_len: usize,
+    revoked_head: usize,
+}
+
+impl<const MAX_REVOKED: usize> core::fmt::Debug for SnDtnDiscoveryEpoch<MAX_REVOKED> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SnDtnDiscoveryEpoch")
+            .field("epoch", &self.epoch)
+            .field("revoked_count", &self.revoked_len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<const MAX_REVOKED: usize> Drop for SnDtnDiscoveryEpoch<MAX_REVOKED> {
+    fn drop(&mut self) {
+        zeroize(&mut self.k_disc);
+    }
+}
+
+impl<const MAX_REVOKED: usize> SnDtnDiscoveryEpoch<MAX_REVOKED> {
+    /// Initializes epoch `1`, rejecting an all-zero `initial_seed`.
+    pub fn try_new(initial_seed: [u8; 32]) -> Result<Self, CryptoError> {
+        if initial_seed.iter().fold(0u8, |acc, &b| acc | b) == 0 {
+            return Err(CryptoError::VerificationFailed);
+        }
+        Ok(Self {
+            epoch: 1,
+            k_disc: initial_seed,
+            revoked_peers: [[0u8; 32]; MAX_REVOKED],
+            revoked_len: 0,
+            revoked_head: 0,
+        })
+    }
+
+    /// Returns the active discovery epoch.
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Returns `true` when `peer_id` is in the bounded revoked peer ring.
+    #[must_use]
+    pub fn is_peer_revoked(&self, peer_id: &[u8; 32]) -> bool {
+        self.revoked_peers[..self.revoked_len]
+            .iter()
+            .any(|p| p == peer_id)
+    }
+
+    /// Derives a truncated 16-byte beacon tag for `time_slot` under the current `K_disc`.
+    #[must_use]
+    pub fn beacon_tag(&self, time_slot: u64) -> [u8; SN_DTN_BEACON_TAG_BYTES] {
+        let mut msg = [0u8; SN_DTN_KDISC_BEACON_INFO.len() + 16];
+        msg[..SN_DTN_KDISC_BEACON_INFO.len()].copy_from_slice(SN_DTN_KDISC_BEACON_INFO);
+        msg[SN_DTN_KDISC_BEACON_INFO.len()..SN_DTN_KDISC_BEACON_INFO.len() + 8]
+            .copy_from_slice(&self.epoch.to_le_bytes());
+        msg[SN_DTN_KDISC_BEACON_INFO.len() + 8..].copy_from_slice(&time_slot.to_le_bytes());
+        let mut digest = hmac_sha256(&self.k_disc, &msg);
+        zeroize(&mut msg);
+        let mut tag = [0u8; SN_DTN_BEACON_TAG_BYTES];
+        tag.copy_from_slice(&digest[..SN_DTN_BEACON_TAG_BYTES]);
+        zeroize(&mut digest);
+        tag
+    }
+
+    /// Emits a signed-epoch discovery beacon frame for `time_slot`.
+    #[must_use]
+    pub fn emit_beacon(&self, time_slot: u64) -> SnDtnBeaconFrame {
+        SnDtnBeaconFrame {
+            epoch: self.epoch,
+            time_slot,
+            tag: self.beacon_tag(time_slot),
+        }
+    }
+
+    /// Verifies a beacon frame in constant time against the active epoch and `K_disc`.
+    #[must_use]
+    pub fn verify_beacon(&self, frame: &SnDtnBeaconFrame) -> bool {
+        if frame.epoch == 0 || frame.epoch != self.epoch {
+            return false;
+        }
+        if self.k_disc.iter().fold(0u8, |acc, &b| acc | b) == 0 {
+            return false;
+        }
+        let expected = self.beacon_tag(frame.time_slot);
+        ct_eq_bytes(&expected, &frame.tag)
+    }
+
+    /// Rotates `K_disc` forward on revocation so prior-epoch beacons fail immediately.
+    pub fn rotate_on_revocation(
+        &mut self,
+        revoked_peer_id: [u8; 32],
+        fresh_entropy: [u8; 32],
+    ) -> Result<u64, CryptoError> {
+        if revoked_peer_id.iter().fold(0u8, |acc, &b| acc | b) == 0
+            || fresh_entropy.iter().fold(0u8, |acc, &b| acc | b) == 0
+        {
+            return Err(CryptoError::VerificationFailed);
+        }
+        let next_epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or(CryptoError::VerificationFailed)?;
+        if MAX_REVOKED > 0 && !self.is_peer_revoked(&revoked_peer_id) {
+            self.revoked_peers[self.revoked_head] = revoked_peer_id;
+            self.revoked_head = (self.revoked_head + 1) % MAX_REVOKED;
+            if self.revoked_len < MAX_REVOKED {
+                self.revoked_len += 1;
+            }
+        }
+        let mut material = [0u8; SN_DTN_KDISC_ROTATE_INFO.len() + 32 + 32 + 8];
+        let mut off = 0;
+        material[off..off + SN_DTN_KDISC_ROTATE_INFO.len()]
+            .copy_from_slice(SN_DTN_KDISC_ROTATE_INFO);
+        off += SN_DTN_KDISC_ROTATE_INFO.len();
+        material[off..off + 32].copy_from_slice(&revoked_peer_id);
+        off += 32;
+        material[off..off + 32].copy_from_slice(&fresh_entropy);
+        off += 32;
+        material[off..off + 8].copy_from_slice(&next_epoch.to_le_bytes());
+
+        let next_key = hmac_sha256(&self.k_disc, &material);
+        zeroize(&mut material);
+        zeroize(&mut self.k_disc);
+        self.k_disc = next_key;
+        self.epoch = next_epoch;
+        Ok(next_epoch)
     }
 }

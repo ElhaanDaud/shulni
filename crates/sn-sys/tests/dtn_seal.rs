@@ -529,3 +529,81 @@ fn sn_dtn_signed_tombstone_wire_codec_and_spool_purge_fail_closed() {
     assert!(ring.is_tombstoned(&bundle_id));
     assert_eq!(ring.insert(slot, now), Ok(false));
 }
+
+#[test]
+fn sn_dtn_kdisc_discovery_epoch_beacon_codec_and_revocation_rotation() {
+    use sn_sys::{
+        SN_DTN_BEACON_WIRE_BYTES, SN_DTN_BEACON_WIRE_VERSION, SnDtnBeaconFrame, SnDtnDiscoveryEpoch,
+    };
+
+    assert_eq!(SN_DTN_BEACON_WIRE_BYTES, 33);
+    assert!(matches!(
+        SnDtnDiscoveryEpoch::<4>::try_new([0u8; 32]),
+        Err(CryptoError::VerificationFailed)
+    ));
+
+    let mut state: SnDtnDiscoveryEpoch<4> = SnDtnDiscoveryEpoch::try_new([0x55u8; 32])
+        .unwrap_or_else(|e| panic!("init kdisc failed: {e:?}"));
+    assert_eq!(state.epoch(), 1);
+
+    let beacon_e1 = state.emit_beacon(42);
+    assert!(state.verify_beacon(&beacon_e1));
+
+    let mut buf = [0u8; SN_DTN_BEACON_WIRE_BYTES];
+    assert_eq!(
+        beacon_e1.encode_into(&mut buf),
+        Ok(SN_DTN_BEACON_WIRE_BYTES)
+    );
+    assert_eq!(buf[0], SN_DTN_BEACON_WIRE_VERSION);
+    let decoded = SnDtnBeaconFrame::decode_from(&buf)
+        .unwrap_or_else(|e| panic!("decode beacon failed: {e:?}"));
+    assert_eq!(decoded, beacon_e1);
+    assert!(state.verify_beacon(&decoded));
+
+    // Tampered tag, wrong slot, bad version, wrong length, and short output fail closed.
+    let mut bad_tag = beacon_e1;
+    bad_tag.tag[0] ^= 0x80;
+    assert!(!state.verify_beacon(&bad_tag));
+    let mut bad_slot = beacon_e1;
+    bad_slot.time_slot = 43;
+    assert!(!state.verify_beacon(&bad_slot));
+    assert_eq!(
+        beacon_e1.encode_into(&mut buf[..SN_DTN_BEACON_WIRE_BYTES - 1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert_eq!(
+        SnDtnBeaconFrame::decode_from(&buf[..SN_DTN_BEACON_WIRE_BYTES - 1]),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut trailing = [0u8; SN_DTN_BEACON_WIRE_BYTES + 1];
+    trailing[..SN_DTN_BEACON_WIRE_BYTES].copy_from_slice(&buf);
+    assert_eq!(
+        SnDtnBeaconFrame::decode_from(&trailing),
+        Err(CryptoError::VerificationFailed)
+    );
+    let mut bad_ver = buf;
+    bad_ver[0] = SN_DTN_BEACON_WIRE_VERSION + 1;
+    assert_eq!(
+        SnDtnBeaconFrame::decode_from(&bad_ver),
+        Err(CryptoError::InvalidDomainTag)
+    );
+
+    // Revocation rotation rejects zero inputs, advances epoch, and invalidates epoch 1 beacons.
+    let revoked_peer = [0xAAu8; 32];
+    let entropy = [0x77u8; 32];
+    assert_eq!(
+        state.rotate_on_revocation([0u8; 32], entropy),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        state.rotate_on_revocation(revoked_peer, [0u8; 32]),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(state.rotate_on_revocation(revoked_peer, entropy), Ok(2));
+    assert_eq!(state.epoch(), 2);
+    assert!(state.is_peer_revoked(&revoked_peer));
+    assert!(!state.verify_beacon(&beacon_e1));
+    let beacon_e2 = state.emit_beacon(42);
+    assert_eq!(beacon_e2.epoch, 2);
+    assert!(state.verify_beacon(&beacon_e2));
+}
