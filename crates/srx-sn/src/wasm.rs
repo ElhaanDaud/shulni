@@ -3200,7 +3200,23 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 .map(|i| i as i64),
                             _ if arm.pat == "true" => Some(1i64),
                             _ if arm.pat == "false" => Some(0i64),
-                            _ => arm.pat.parse::<i64>().ok(),
+                            _ => arm
+                                .pat
+                                .parse::<i64>()
+                                .ok()
+                                .or_else(|| arm.pat.parse::<u64>().ok().map(|v| v as i64))
+                                .or_else(|| {
+                                    self.mod_ctx
+                                        .unit_variant_tags
+                                        .get(arm.pat.as_str())
+                                        .map(|&t| i64::from(t))
+                                })
+                                .or_else(|| {
+                                    self.mod_ctx
+                                        .tagged_variants
+                                        .get(arm.pat.as_str())
+                                        .map(|&(_, t)| i64::from(t))
+                                }),
                         };
                         let Some(pv) = pat_val else {
                             continue;
