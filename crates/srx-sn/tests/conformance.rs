@@ -3495,6 +3495,7 @@ fn agent_introspection_graph_budget_and_fix_plan_cli_contracts() -> Result<(), S
             fix_kind: FixKind::PqcUnsafe,
             action: "reject_pqc_unsafe_op".to_owned(),
             message: "SRX-PQC-SK1:secret-material".to_owned(),
+            edits: Vec::new(),
         }],
     );
     assert!(scrubbed.contains("[REDACTED:K-INV-12]"));
@@ -7060,6 +7061,7 @@ fn render_fix_plan_json_delegates_requires_human_approval() {
         fix_kind,
         action: "fix".to_owned(),
         message: "msg".to_owned(),
+        edits: Vec::new(),
     };
     let items = vec![
         make("M1", FixKind::Mechanical),

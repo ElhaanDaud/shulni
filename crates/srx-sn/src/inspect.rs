@@ -84,6 +84,15 @@ pub struct CorpusBudget {
     pub rp2350_estimated_sram_bytes: usize,
 }
 
+/// Structured byte-span text replacement attached to a [`RepairItem`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit {
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub replacement: String,
+    pub applicability: &'static str,
+}
+
 /// Typed repair recommendation produced by `srx-sn fix-plan --json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepairItem {
@@ -95,6 +104,7 @@ pub struct RepairItem {
     pub fix_kind: FixKind,
     pub action: String,
     pub message: String,
+    pub edits: Vec<TextEdit>,
 }
 
 fn json_escape(input: &str) -> String {
@@ -417,6 +427,26 @@ fn action_for_fix_kind(kind: FixKind) -> &'static str {
     }
 }
 
+fn mechanical_edits_for_diagnostic(d: &frontend::Diagnostic, src: &str) -> Vec<TextEdit> {
+    if !matches!(d.fix_kind, FixKind::Mechanical) {
+        return Vec::new();
+    }
+    let Some(replacement) = d.delta.strip_prefix("replace:") else {
+        return Vec::new();
+    };
+    let sb = d.span.start_byte;
+    let eb = d.span.end_byte;
+    if sb >= eb || eb > src.len() || !src.is_char_boundary(sb) || !src.is_char_boundary(eb) {
+        return Vec::new();
+    }
+    vec![TextEdit {
+        start_byte: sb,
+        end_byte: eb,
+        replacement: replacement.to_owned(),
+        applicability: "machine_applicable",
+    }]
+}
+
 /// Builds a non-destructive repair plan covering syntax, formatting, and IR invariants.
 pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
     let ast = match frontend::parse_module(file, src) {
@@ -431,6 +461,7 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
                     } else {
                         "manual_review"
                     };
+                    let edits = mechanical_edits_for_diagnostic(&d, src);
                     RepairItem {
                         code: d.code,
                         line: d.span.line,
@@ -440,6 +471,7 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
                         fix_kind: d.fix_kind,
                         action: action.to_owned(),
                         message: d.message,
+                        edits,
                     }
                 })
                 .collect();
@@ -447,7 +479,8 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
     };
 
     let mut repairs = Vec::new();
-    if frontend::format_module(&ast) != src {
+    let formatted = frontend::format_module(&ast);
+    if formatted != src {
         repairs.push(RepairItem {
             code: "FMT_DRIFT".to_owned(),
             line: 1,
@@ -457,6 +490,12 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
             fix_kind: FixKind::Mechanical,
             action: "run_fmt".to_owned(),
             message: "Run srx-sn fmt to restore canonical formatting.".to_owned(),
+            edits: vec![TextEdit {
+                start_byte: 0,
+                end_byte: src.len(),
+                replacement: formatted,
+                applicability: "machine_applicable",
+            }],
         });
     }
 
@@ -467,6 +506,7 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
                 .iter()
                 .position(|f| !d.fn_name.is_empty() && f.name == d.fn_name)
                 .map_or_else(|| "@file".to_owned(), |idx| format!("@fn:{idx}"));
+            let edits = mechanical_edits_for_diagnostic(&d, src);
             repairs.push(RepairItem {
                 code: d.code,
                 line: d.span.line,
@@ -476,10 +516,108 @@ pub fn build_fix_plan(file: &str, src: &str) -> Vec<RepairItem> {
                 action: action_for_fix_kind(d.fix_kind).to_owned(),
                 fix_kind: d.fix_kind,
                 message: d.message,
+                edits,
             });
         }
     }
     repairs
+}
+
+/// Applies only `FixKind::Mechanical` edits marked `"machine_applicable"`.
+///
+/// Returns `(updated_source, applied_count, skipped_count)`.
+pub fn apply_mechanical_fixes(file: &str, src: &str) -> Result<(String, usize, usize), String> {
+    let items = build_fix_plan(file, src);
+    if items.is_empty() {
+        return Ok((src.to_owned(), 0, 0));
+    }
+
+    let mut applied = 0usize;
+    let mut skipped = 0usize;
+    let mut working = src.to_owned();
+
+    // If full-file FMT_DRIFT exists alongside narrower edits, apply FMT_DRIFT first
+    // and re-plan so byte offsets remain exact.
+    if let Some(fmt_item) = items.iter().find(|item| {
+        item.code == "FMT_DRIFT"
+            && item.fix_kind == FixKind::Mechanical
+            && item
+                .edits
+                .iter()
+                .any(|e| e.applicability == "machine_applicable")
+    }) {
+        if let Some(edit) = fmt_item
+            .edits
+            .iter()
+            .find(|e| e.applicability == "machine_applicable")
+            && edit.end_byte <= working.len()
+            && edit.start_byte <= edit.end_byte
+            && working.is_char_boundary(edit.start_byte)
+            && working.is_char_boundary(edit.end_byte)
+        {
+            working.replace_range(edit.start_byte..edit.end_byte, &edit.replacement);
+            applied += 1;
+        }
+        let follow_up = build_fix_plan(file, &working);
+        let (next, extra_applied, extra_skipped) = apply_non_fmt_mechanical(&working, &follow_up)?;
+        return Ok((next, applied + extra_applied, skipped + extra_skipped));
+    }
+
+    let (next, extra_applied, extra_skipped) = apply_non_fmt_mechanical(&working, &items)?;
+    applied += extra_applied;
+    skipped += extra_skipped;
+    Ok((next, applied, skipped))
+}
+
+fn apply_non_fmt_mechanical(
+    src: &str,
+    items: &[RepairItem],
+) -> Result<(String, usize, usize), String> {
+    let mut skipped = 0usize;
+    let mut candidate_edits: Vec<&TextEdit> = Vec::new();
+    for item in items {
+        if item.fix_kind != FixKind::Mechanical {
+            skipped += 1;
+            continue;
+        }
+        let mut has_applicable = false;
+        for edit in &item.edits {
+            if edit.applicability == "machine_applicable" {
+                has_applicable = true;
+                candidate_edits.push(edit);
+            }
+        }
+        if !has_applicable {
+            skipped += 1;
+        }
+    }
+
+    candidate_edits.sort_by_key(|e| (e.start_byte, e.end_byte));
+    for pair in candidate_edits.windows(2) {
+        if pair[1].start_byte < pair[0].end_byte {
+            return Err("Overlapping mechanical text edits detected.".to_owned());
+        }
+    }
+
+    let mut out = src.to_owned();
+    let mut applied = 0usize;
+    for edit in candidate_edits.into_iter().rev() {
+        if edit.start_byte > edit.end_byte
+            || edit.end_byte > out.len()
+            || !out.is_char_boundary(edit.start_byte)
+            || !out.is_char_boundary(edit.end_byte)
+        {
+            return Err(format!(
+                "Invalid mechanical edit span {}..{} for length {}.",
+                edit.start_byte,
+                edit.end_byte,
+                out.len()
+            ));
+        }
+        out.replace_range(edit.start_byte..edit.end_byte, &edit.replacement);
+        applied += 1;
+    }
+    Ok((out, applied, skipped))
 }
 
 /// Renders a typed repair plan as deterministic, secret-scrubbed JSON.
@@ -515,7 +653,7 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
         let safe_msg = scrub_secret_text(&item.message);
         let _ = write!(
             out,
-            "{{\"code\":\"{}\",\"line\":{},\"col\":{},\"fn\":\"{}\",\"handle\":\"{}\",\"fix_kind\":\"{}\",\"action\":\"{}\",\"auto_fixable\":{auto_fixable},\"requires_human_approval\":{requires_human_approval},\"msg\":\"{}\"}}",
+            "{{\"code\":\"{}\",\"line\":{},\"col\":{},\"fn\":\"{}\",\"handle\":\"{}\",\"fix_kind\":\"{}\",\"action\":\"{}\",\"auto_fixable\":{auto_fixable},\"requires_human_approval\":{requires_human_approval},\"msg\":\"{}\",\"edits\":[",
             json_escape(&item.code),
             item.line,
             item.col,
@@ -525,7 +663,102 @@ pub fn render_fix_plan_json(file: &str, items: &[RepairItem]) -> String {
             json_escape(&item.action),
             json_escape(&safe_msg)
         );
+        for (eidx, edit) in item.edits.iter().enumerate() {
+            if eidx > 0 {
+                out.push(',');
+            }
+            let safe_rep = scrub_secret_text(&edit.replacement);
+            let _ = write!(
+                out,
+                "{{\"start_byte\":{},\"end_byte\":{},\"replacement\":\"{}\",\"applicability\":\"{}\"}}",
+                edit.start_byte,
+                edit.end_byte,
+                json_escape(&safe_rep),
+                json_escape(edit.applicability)
+            );
+        }
+        out.push_str("]}");
     }
     out.push_str("]}");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_plan_includes_machine_applicable_fmt_drift_edit() -> Result<(), String> {
+        let messy = "pub fn add(a: U64, b: U64) -> U64 ! {} {   return a + b   }\n";
+        let plan = build_fix_plan("sample.sn", messy);
+        let fmt_item = plan
+            .iter()
+            .find(|r| r.code == "FMT_DRIFT")
+            .ok_or_else(|| "expected FMT_DRIFT repair".to_owned())?;
+        assert_eq!(fmt_item.fix_kind, FixKind::Mechanical);
+        assert_eq!(fmt_item.edits.len(), 1);
+        assert_eq!(fmt_item.edits[0].applicability, "machine_applicable");
+        assert_eq!(fmt_item.edits[0].start_byte, 0);
+        assert_eq!(fmt_item.edits[0].end_byte, messy.len());
+
+        let json = render_fix_plan_json("sample.sn", &plan);
+        assert!(json.contains("\"edits\":["));
+        assert!(json.contains("\"applicability\":\"machine_applicable\""));
+
+        let (fixed, applied, skipped) = apply_mechanical_fixes("sample.sn", messy)?;
+        assert_eq!(applied, 1);
+        assert_eq!(skipped, 0);
+        assert_ne!(fixed, messy);
+        let recheck = build_fix_plan("sample.sn", &fixed);
+        assert!(recheck.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn apply_mechanical_fixes_skips_human_approval_items() -> Result<(), String> {
+        let items = vec![RepairItem {
+            code: "CAP_WIDEN".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: "f".to_owned(),
+            handle: "@fn:0".to_owned(),
+            fix_kind: FixKind::CapabilityChange,
+            action: "review_effect_grant".to_owned(),
+            message: "Effect widened".to_owned(),
+            edits: vec![TextEdit {
+                start_byte: 0,
+                end_byte: 3,
+                replacement: "bad".to_owned(),
+                applicability: "machine_applicable",
+            }],
+        }];
+        let (out, applied, skipped) = apply_non_fmt_mechanical("abcdef", &items)?;
+        assert_eq!(out, "abcdef");
+        assert_eq!(applied, 0);
+        assert_eq!(skipped, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn render_fix_plan_json_scrubs_secret_in_edit_replacement() {
+        let items = vec![RepairItem {
+            code: "FMT_DRIFT".to_owned(),
+            line: 1,
+            col: 1,
+            fn_name: String::new(),
+            handle: "@file".to_owned(),
+            fix_kind: FixKind::Mechanical,
+            action: "run_fmt".to_owned(),
+            message: "fix".to_owned(),
+            edits: vec![TextEdit {
+                start_byte: 0,
+                end_byte: 1,
+                replacement: "SRX-PQC-SK1:canary123456".to_owned(),
+                applicability: "machine_applicable",
+            }],
+        }];
+        let json = render_fix_plan_json("secret.sn", &items);
+        assert!(json.contains("[REDACTED:K-INV-12]"));
+        assert!(!json.contains("canary123456"));
+    }
 }

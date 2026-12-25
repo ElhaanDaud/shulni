@@ -1256,6 +1256,74 @@ pub fn apply_batch_patch_with_config(
     Ok(())
 }
 
+/// Default maximum number of JSONL diagnostic lines emitted before truncation (`0` = unlimited).
+pub const DEFAULT_MAX_DIAGNOSTICS: usize = 8;
+
+/// Default maximum cumulative UTF-8 bytes emitted for JSONL diagnostics (`0` = unlimited).
+pub const DEFAULT_MAX_DIAG_BYTES: usize = 4096;
+
+/// Limits applied to structured JSONL diagnostic streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiagCapConfig {
+    pub max_diagnostics: usize,
+    pub max_bytes: usize,
+}
+
+impl Default for DiagCapConfig {
+    fn default() -> Self {
+        Self {
+            max_diagnostics: DEFAULT_MAX_DIAGNOSTICS,
+            max_bytes: DEFAULT_MAX_DIAG_BYTES,
+        }
+    }
+}
+
+impl DiagCapConfig {
+    pub const UNLIMITED: Self = Self {
+        max_diagnostics: 0,
+        max_bytes: 0,
+    };
+}
+
+/// Formats and caps structured JSONL diagnostics, always emitting the first entry.
+///
+/// Treats `max_diagnostics == 0` and `max_bytes == 0` independently as unlimited.
+/// When any entries are omitted, appends one sentinel line outside both budgets.
+pub fn cap_diagnostics_jsonl(
+    entries: &[(&Diagnostic, &str)],
+    epoch: u64,
+    check_ms: u64,
+    cap: DiagCapConfig,
+) -> Vec<String> {
+    let total = entries.len();
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut bytes_used = 0usize;
+    for (idx, (diag, handle)) in entries.iter().enumerate() {
+        let line = format_diagnostic_jsonl(diag, epoch, handle, check_ms);
+        let line_bytes = line.len().saturating_add(1);
+        let count_ok = cap.max_diagnostics == 0 || idx < cap.max_diagnostics;
+        let bytes_ok = cap.max_bytes == 0 || bytes_used.saturating_add(line_bytes) <= cap.max_bytes;
+        if idx == 0 || (count_ok && bytes_ok) {
+            bytes_used = bytes_used.saturating_add(line_bytes);
+            out.push(line);
+        } else {
+            break;
+        }
+    }
+    let emitted = out.len();
+    if emitted < total {
+        let omitted = total - emitted;
+        out.push(format!(
+            "{{\"ep\":{epoch},\"op\":\"truncated\",\"omitted\":{omitted},\"total\":{total},\"max_diagnostics\":{},\"max_bytes\":{},\"note\":\"Re-run with --no-diag-cap or --max-diagnostics 0 for all diagnostics.\"}}",
+            cap.max_diagnostics, cap.max_bytes
+        ));
+    }
+    out
+}
+
 /// Formats one diagnostic as a hash-free, `K-INV-12`-scrubbed JSONL line (`specs/sn.md` §5).
 pub fn format_diagnostic_jsonl(
     diag: &Diagnostic,
@@ -1351,5 +1419,85 @@ mod tests {
         assert!(write_sidecar(&cache, &sidecar, MAX_CACHE_BYTES).is_err());
         assert_eq!(fs::read(&outside).ok().as_deref(), Some(&b"keep"[..]));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn sample_diag(code: &str, msg: &str) -> Diagnostic {
+        Diagnostic {
+            code: code.to_owned(),
+            file: "demo.sn".to_owned(),
+            span: Span::single(1, 1),
+            fn_name: "f".to_owned(),
+            message: msg.to_owned(),
+            fix_kind: FixKind::Mechanical,
+            delta: String::new(),
+        }
+    }
+
+    #[test]
+    fn cap_diagnostics_enforces_count_and_appends_sentinel() {
+        let diags: Vec<Diagnostic> = (0..12)
+            .map(|i| sample_diag(&format!("E{i}"), "short error"))
+            .collect();
+        let pairs: Vec<(&Diagnostic, &str)> = diags.iter().map(|d| (d, "@fn:0")).collect();
+        let lines = cap_diagnostics_jsonl(&pairs, 7, 3, DiagCapConfig::default());
+        assert_eq!(lines.len(), DEFAULT_MAX_DIAGNOSTICS + 1);
+        let sentinel = lines.last().map(String::as_str).unwrap_or("");
+        assert!(sentinel.contains("\"op\":\"truncated\""));
+        assert!(sentinel.contains("\"omitted\":4"));
+        assert!(sentinel.contains("\"total\":12"));
+        assert!(sentinel.contains("\"ep\":7"));
+    }
+
+    #[test]
+    fn cap_diagnostics_always_emits_first_even_when_oversized() {
+        let big = sample_diag("E_BIG", &"x".repeat(6000));
+        let second = sample_diag("E_SECOND", "tiny");
+        let pairs = vec![(&big, "@fn:0"), (&second, "@fn:1")];
+        let lines = cap_diagnostics_jsonl(
+            &pairs,
+            2,
+            1,
+            DiagCapConfig {
+                max_diagnostics: 10,
+                max_bytes: 128,
+            },
+        );
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("\"code\":\"E_BIG\""));
+        assert!(lines[1].contains("\"op\":\"truncated\""));
+        assert!(lines[1].contains("\"omitted\":1"));
+    }
+
+    #[test]
+    fn cap_diagnostics_treats_zero_limits_independently() {
+        let diags: Vec<Diagnostic> = (0..4)
+            .map(|i| sample_diag(&format!("E{i}"), &"a".repeat(50)))
+            .collect();
+        let pairs: Vec<(&Diagnostic, &str)> = diags.iter().map(|d| (d, "@fn:0")).collect();
+        let unlimited = cap_diagnostics_jsonl(&pairs, 0, 0, DiagCapConfig::UNLIMITED);
+        assert_eq!(unlimited.len(), 4);
+
+        let count_only = cap_diagnostics_jsonl(
+            &pairs,
+            0,
+            0,
+            DiagCapConfig {
+                max_diagnostics: 2,
+                max_bytes: 0,
+            },
+        );
+        assert_eq!(count_only.len(), 3);
+        assert!(count_only[2].contains("\"omitted\":2"));
+
+        let bytes_only = cap_diagnostics_jsonl(
+            &pairs,
+            0,
+            0,
+            DiagCapConfig {
+                max_diagnostics: 0,
+                max_bytes: 380,
+            },
+        );
+        assert!(bytes_only.len() < 4 || bytes_only.last().is_some_and(|l| l.contains("truncated")));
     }
 }

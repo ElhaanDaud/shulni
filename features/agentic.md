@@ -39,3 +39,11 @@ flowchart LR
 | `CapabilityChange` | `false` | `true` |
 | `ContractChange` | `false` | `true` |
 | `PqcUnsafe` | `false` | `true` |
+
+## 4. Mechanical Auto-Fixes and Diagnostic Capping
+
+* `srx-sn fix-plan --json <file>` attaches byte-span `edits` (`start_byte`, `end_byte`, `replacement`, `applicability`) to `RepairItem` entries.
+* `srx-sn fix [--dry-run] [--json] <files...>` applies only `FixKind::Mechanical` edits marked `machine_applicable` with atomic sibling-temp writes.
+* Never auto-apply `SignatureWidening`, `CapabilityChange`, `ContractChange`, or `PqcUnsafe` diagnostics.
+* `check`, `pkg-check`, and `cas-patch` cap structured JSONL streams (`8` diagnostics and `4096` bytes by default) while always emitting the first entry.
+* Pass `--max-diagnostics <N>` (`0` for unlimited) or `--no-diag-cap` to override capping; omitted entries append one `{"op":"truncated",...}` sentinel line.

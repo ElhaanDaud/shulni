@@ -12,7 +12,7 @@ use std::time::Instant;
 
 fn print_usage() {
     eprintln!(
-        "Usage: srx-sn <fmt|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan> [args...]"
+        "Usage: srx-sn <fmt|fix|check|emit-c11|emit-wasm|pkg-check|pkg-lock|pkg-emit-c11|pkg-emit-wasm|cas-index|cas-patch|map-trap|stdlib-index|guide|grammar-ebnf|graph|budget|fix-plan> [args...]"
     );
 }
 
@@ -29,6 +29,7 @@ fn run() -> Result<(), (u8, String)> {
     let rest = &args[1..];
     match cmd {
         "fmt" => cmd_fmt(rest),
+        "fix" => cmd_fix(rest),
         "check" => cmd_check(rest),
         "emit-c11" => cmd_emit_c11(rest),
         "emit-wasm" => cmd_emit_wasm(rest),
@@ -98,13 +99,113 @@ fn parse_profile(raw: &str) -> Result<ir::TargetProfile, (u8, String)> {
     }
 }
 
+fn parse_diag_cap_flag(
+    flag: &str,
+    args: &[String],
+    i: &mut usize,
+    cap: &mut cas::DiagCapConfig,
+) -> Result<bool, (u8, String)> {
+    match flag {
+        "--no-diag-cap" => {
+            *cap = cas::DiagCapConfig::UNLIMITED;
+            Ok(true)
+        }
+        "--max-diagnostics" => {
+            *i += 1;
+            let Some(val) = args.get(*i) else {
+                return Err((
+                    3,
+                    "--max-diagnostics requires a non-negative integer (0 = unlimited).".to_owned(),
+                ));
+            };
+            let n = val
+                .parse::<usize>()
+                .map_err(|e| (3, format!("Bad --max-diagnostics value '{val}': {e}")))?;
+            cap.max_diagnostics = n;
+            Ok(true)
+        }
+        other if other.starts_with("--max-diagnostics=") => {
+            let val = other.trim_start_matches("--max-diagnostics=");
+            let n = val
+                .parse::<usize>()
+                .map_err(|e| (3, format!("Bad --max-diagnostics value '{val}': {e}")))?;
+            cap.max_diagnostics = n;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn write_atomic_sibling(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = parent.join(format!(".{fname}.fix.tmp.{}", std::process::id()));
+    fs::write(&tmp, content).map_err(|e| format!("Failed writing '{}': {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed replacing '{}': {e}", path.display())
+    })
+}
+
+fn cmd_fix(args: &[String]) -> Result<(), (u8, String)> {
+    let mut dry_run = false;
+    let mut json = false;
+    let mut paths = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--dry-run" => dry_run = true,
+            "--json" => json = true,
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown fix argument '{other}'.")));
+            }
+            p => paths.push(PathBuf::from(p)),
+        }
+    }
+    if paths.is_empty() {
+        return Err((3, "fix requires at least one .sn path.".to_owned()));
+    }
+    for path in paths {
+        let src = fs::read_to_string(&path)
+            .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
+        let path_str = path.display().to_string();
+        let (updated, applied, skipped) =
+            inspect::apply_mechanical_fixes(&path_str, &src).map_err(|e| (1, e))?;
+        let changed = updated != src;
+        if changed && !dry_run {
+            write_atomic_sibling(&path, &updated).map_err(|e| (3, e))?;
+        }
+        if json {
+            let escaped = path_str.replace('\\', "\\\\").replace('"', "\\\"");
+            println!(
+                "{{\"file\":\"{escaped}\",\"applied\":{applied},\"skipped\":{skipped},\"changed\":{changed},\"dry_run\":{dry_run}}}"
+            );
+        } else if changed {
+            let verb = if dry_run { "Would apply" } else { "Applied" };
+            eprintln!(
+                "{verb} {applied} mechanical fix(es) to {} ({skipped} skipped).",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
+    let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if parse_diag_cap_flag(arg, args, &mut i, &mut diag_cap)? {
+            i += 1;
+            continue;
+        }
+        match arg {
             "--json" => json = true,
             "--profile" => {
                 i += 1;
@@ -149,14 +250,22 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
             Err(errs) => {
                 let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
                 let handles = fn_handles_from_source(&path_str, &src);
-                for d in &errs {
-                    if json {
-                        let handle = handles
-                            .get(&d.fn_name)
-                            .map(String::as_str)
-                            .unwrap_or("@file");
-                        println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
-                    } else {
+                if json {
+                    let pairs: Vec<(&frontend::Diagnostic, &str)> = errs
+                        .iter()
+                        .map(|d| {
+                            let handle = handles
+                                .get(&d.fn_name)
+                                .map(String::as_str)
+                                .unwrap_or("@file");
+                            (d, handle)
+                        })
+                        .collect();
+                    for line in cas::cap_diagnostics_jsonl(&pairs, 0, ms, diag_cap) {
+                        println!("{line}");
+                    }
+                } else {
+                    for d in &errs {
                         eprintln!(
                             "{}:{}:{}: [{}] {}",
                             d.file, d.span.line, d.span.col, d.code, d.message
@@ -204,7 +313,12 @@ fn parse_strict_u32_hex(raw: &str) -> Result<u32, (u8, String)> {
     u32::from_str_radix(hex, 16).map_err(|e| (3, format!("Invalid hex value '{raw}': {e}")))
 }
 
-fn format_cas_error(err: cas::CasError, epoch: u64, json: bool) -> (u8, String) {
+fn format_cas_error(
+    err: cas::CasError,
+    epoch: u64,
+    json: bool,
+    diag_cap: cas::DiagCapConfig,
+) -> (u8, String) {
     match err {
         cas::CasError::ContractLocked(mut violations) => {
             violations.sort_by(|a, b| {
@@ -214,11 +328,12 @@ fn format_cas_error(err: cas::CasError, epoch: u64, json: bool) -> (u8, String) 
                     .then_with(|| a.diag.span.line.cmp(&b.diag.span.line))
                     .then_with(|| a.diag.span.col.cmp(&b.diag.span.col))
             });
-            for v in &violations {
-                println!(
-                    "{}",
-                    cas::format_diagnostic_jsonl(&v.diag, epoch, &v.handle, 0)
-                );
+            let pairs: Vec<(&frontend::Diagnostic, &str)> = violations
+                .iter()
+                .map(|v| (&v.diag, v.handle.as_str()))
+                .collect();
+            for line in cas::cap_diagnostics_jsonl(&pairs, epoch, 0, diag_cap) {
+                println!("{line}");
             }
             let summary = if violations.len() == 1 {
                 inspect::scrub_secret_text(&violations[0].diag.message)
@@ -232,10 +347,14 @@ fn format_cas_error(err: cas::CasError, epoch: u64, json: bool) -> (u8, String) 
             (2, summary)
         }
         cas::CasError::CandidateCheckFailed(errs) => {
-            for d in &errs {
-                if json {
-                    println!("{}", cas::format_diagnostic_jsonl(d, epoch, "@file", 0));
-                } else {
+            if json {
+                let pairs: Vec<(&frontend::Diagnostic, &str)> =
+                    errs.iter().map(|d| (d, "@file")).collect();
+                for line in cas::cap_diagnostics_jsonl(&pairs, epoch, 0, diag_cap) {
+                    println!("{line}");
+                }
+            } else {
+                for d in &errs {
                     eprintln!(
                         "{}:{}:{}: [{}] {}",
                         d.file,
@@ -405,11 +524,17 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
     let mut locked = false;
+    let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut manifest: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if parse_diag_cap_flag(arg, args, &mut i, &mut diag_cap)? {
+            i += 1;
+            continue;
+        }
+        match arg {
             "--json" => json = true,
             "--locked" => locked = true,
             "--profile" => {
@@ -454,14 +579,22 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     let (loaded, ir) = pkg::check_package_with_config(&manifest_path, &config).map_err(|errs| {
         let ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
         let handles = pkg::fn_handles_for_package(&manifest_path);
-        for d in &errs {
-            if json {
-                let handle = handles
-                    .get(&d.fn_name)
-                    .map(String::as_str)
-                    .unwrap_or("@file");
-                println!("{}", cas::format_diagnostic_jsonl(d, 0, handle, ms));
-            } else {
+        if json {
+            let pairs: Vec<(&frontend::Diagnostic, &str)> = errs
+                .iter()
+                .map(|d| {
+                    let handle = handles
+                        .get(&d.fn_name)
+                        .map(String::as_str)
+                        .unwrap_or("@file");
+                    (d, handle)
+                })
+                .collect();
+            for line in cas::cap_diagnostics_jsonl(&pairs, 0, ms, diag_cap) {
+                println!("{line}");
+            }
+        } else {
+            for d in &errs {
                 eprintln!(
                     "{}:{}:{}: [{}] {}",
                     d.file, d.span.line, d.span.col, d.code, d.message
@@ -1118,11 +1251,17 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let mut expect_file_hash: Option<String> = None;
     let mut lock_contracts = false;
     let mut json = false;
+    let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut epoch = 0u64;
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if parse_diag_cap_flag(arg, args, &mut i, &mut diag_cap)? {
+            i += 1;
+            continue;
+        }
+        match arg {
             "--cache-dir" => {
                 i += 1;
                 cache_dir = args
@@ -1210,7 +1349,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         for op in &ops {
             if !sidecars.contains_key(&op.target_file) {
                 let sc = cas::load_lease_sidecar(&cache_dir, epoch, &op.target_file)
-                    .map_err(|err| format_cas_error(err, epoch, json))?;
+                    .map_err(|err| format_cas_error(err, epoch, json, diag_cap))?;
                 sidecars.insert(op.target_file.clone(), sc);
             }
         }
@@ -1236,7 +1375,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                     &config,
                     lock_contracts,
                 )
-                .map_err(|err| format_cas_error(err, epoch, json))?;
+                .map_err(|err| format_cas_error(err, epoch, json, diag_cap))?;
                 last_candidate = Some(cand);
             }
             if let Some(cand_src) = last_candidate {
@@ -1255,7 +1394,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
             lock_contracts,
             &config,
         )
-        .map_err(|err| format_cas_error(err, epoch, json));
+        .map_err(|err| format_cas_error(err, epoch, json, diag_cap));
     }
     let Some(target) = target else {
         return Err((3, "cas-patch requires --target <file>.".to_owned()));
@@ -1267,12 +1406,13 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         return Err((3, "cas-patch requires --patch-file <path>.".to_owned()));
     };
     let sidecar = cas::load_lease_sidecar(&cache_dir, epoch, &target)
-        .map_err(|err| format_cas_error(err, epoch, json))?;
+        .map_err(|err| format_cas_error(err, epoch, json, diag_cap))?;
     let Some(lease) = sidecar.functions.iter().find(|f| f.handle == handle) else {
         return Err(format_cas_error(
             cas::CasError::StaleHandle(format!("Handle '{handle}' not found in epoch {epoch}.")),
             epoch,
             json,
+            diag_cap,
         ));
     };
     let new_content = fs::read_to_string(&patch_file).map_err(|e| {
@@ -1299,7 +1439,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
             &config,
             lock_contracts,
         )
-        .map_err(|err| format_cas_error(err, epoch, json))?;
+        .map_err(|err| format_cas_error(err, epoch, json, diag_cap))?;
         return fs::write(&cand_path, cand_src).map_err(|e| {
             (
                 3,
@@ -1310,7 +1450,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let mut sidecars = std::collections::BTreeMap::new();
     sidecars.insert(target, sidecar);
     cas::apply_batch_patch_with_config(&cache_dir, &sidecars, &[op], lock_contracts, &config)
-        .map_err(|err| format_cas_error(err, epoch, json))
+        .map_err(|err| format_cas_error(err, epoch, json, diag_cap))
 }
 
 fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
