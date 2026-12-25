@@ -1264,3 +1264,139 @@ pub fn matrix_2d_unguarded_inner(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {} r
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_self_assign_index_assign_ops_and_result_return() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn assign_inc_self_trap(x: U32) -> U32 ! {} requires x < 10 {
+    x = x + 1
+    10 / 0
+}
+
+pub fn let_shadow_inc_self_trap(x: U32) -> U32 ! {} requires x < 10 {
+    let x: U32 = x + 1
+    10 / 0
+}
+
+pub fn index_assign_div_zero_trap(a: &mut [U64; 4], d: U64) -> Unit ! {} {
+    a[0] /= d
+}
+
+pub fn index_assign_rem_zero_trap(a: &mut [U64; 4], d: U64) -> Unit ! {} {
+    a[0] %= d
+}
+
+pub fn index_assign_shl_u8_trap(a: &mut [U8; 4], s: U32) -> Unit ! {} requires s < 16 {
+    a[0] <<= s
+}
+
+pub fn index_assign_i64_div_neg_one_trap(a: &mut [I64; 4]) -> Unit ! {} {
+    a[0] /= -1
+}
+
+pub fn mixed_div_assign_zero_trap(u: U64, s: I64) -> U64 ! {} {
+    if u >= 10 && s == 2 {
+        u /= s
+        return 100 / u
+    }
+    0
+}
+
+pub fn index_assign_ops_safe(a: &mut [U64; 4], b: &mut [U8; 4], d: U64, s: U32) -> Unit ! {} requires d != 0 && s < 8 {
+    a[0] /= d
+    b[0] <<= s
+}
+
+pub fn return_local_result_safe() -> U32 ! {} ensures result >= 5 {
+    let result: U32 = 10
+    return result
+}
+
+pub fn return_local_result_bad() -> U32 ! {} ensures result >= 5 {
+    let result: U32 = 0
+    return result
+}
+";
+    let smt = sn_verify::emit_source_smt2(
+        "v2_10_soundness.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    assert_eq!(
+        smt.skipped_unsupported_obligations, 0,
+        "expected 0 skipped obligations, got {}",
+        smt.skipped_unsupported_obligations
+    );
+
+    for (name, expected_len) in [
+        ("index_assign_ops_safe", 4),
+        ("return_local_result_safe", 1),
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert_eq!(
+            obls.len(),
+            expected_len,
+            "expected {expected_len} queries for {name}, got {}",
+            obls.len()
+        );
+        for o in &obls {
+            let ans = sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &o.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            );
+            assert_eq!(
+                ans,
+                sn_verify::SolverAnswer::Unsat,
+                "expected Unsat for {name} query, got {ans:?}\n{}",
+                o.script
+            );
+        }
+    }
+
+    for name in [
+        "assign_inc_self_trap",
+        "let_shadow_inc_self_trap",
+        "index_assign_div_zero_trap",
+        "index_assign_rem_zero_trap",
+        "index_assign_shl_u8_trap",
+        "index_assign_i64_div_neg_one_trap",
+        "mixed_div_assign_zero_trap",
+        "return_local_result_bad",
+    ] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+    Ok(())
+}

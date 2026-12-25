@@ -784,11 +784,14 @@ impl<'a> Analyzer<'a> {
         {
             return;
         }
+        let ret_eval = ret_expr.map(|re| env.eval_interval(re, &self.consts));
         let mut r_env = env.clone();
         r_env.clear_ty_bounds("result");
         r_env.invalidate_var("result");
-        if let Some(re) = ret_expr {
-            let (iv, form) = r_env.eval_interval(re, &self.consts);
+        if let Some(ret_ty_iv) = Interval::from_ir_ty(&self.func.ret_ty) {
+            r_env.set_ty_bound("result", ret_ty_iv);
+        }
+        if let Some((iv, form)) = ret_eval {
             match convert_to_ty(iv, &self.func.ret_ty) {
                 Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
                 Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
@@ -935,29 +938,23 @@ impl<'a> Analyzer<'a> {
                         format!("{name}.{}", fields.join("."))
                     };
                     if let Some(bop) = op.to_bin_op() {
+                        let lhs_expr = build_path_expr(name, fields, *span);
                         match bop {
                             BinOp::Div | BinOp::Rem => {
-                                let lhs_fake = Expr::Ident(path.clone(), *span);
-                                self.record_div(&env, &lhs_fake, value, span.line, span.col);
+                                self.record_div(&env, &lhs_expr, value, span.line, span.col);
                             }
                             BinOp::Shl | BinOp::Shr => {
-                                let lhs_fake = Expr::Ident(path.clone(), *span);
-                                self.record_shift(&env, &lhs_fake, value, span.line, span.col);
+                                self.record_shift(&env, &lhs_expr, value, span.line, span.col);
                             }
                             _ => {}
                         }
-                        let cur = env.interval_of(&path);
-                        let mut next = match bop {
-                            BinOp::Add => cur.iv_add(rhs_iv),
-                            BinOp::Sub => cur.iv_sub(rhs_iv),
-                            BinOp::Mul => cur.iv_mul(rhs_iv),
-                            BinOp::Div => cur.iv_div(rhs_iv),
-                            BinOp::Rem => cur.iv_rem(rhs_iv),
-                            BinOp::BitAnd => cur.iv_bitand(rhs_iv),
-                            BinOp::Shl => cur.iv_shl(rhs_iv),
-                            BinOp::Shr => cur.iv_shr(rhs_iv),
-                            _ => Interval::top(),
+                        let compound = Expr::Bin {
+                            op: bop,
+                            lhs: Box::new(lhs_expr),
+                            rhs: Box::new(value.clone()),
+                            span: *span,
                         };
+                        let (mut next, _) = env.eval_interval(&compound, &self.consts);
                         if let Some((conv_iv, _)) = self
                             .resolve_path_ty(name, fields)
                             .and_then(|t| convert_to_ty(next, &t))
@@ -980,14 +977,31 @@ impl<'a> Analyzer<'a> {
                     name,
                     fields,
                     index,
+                    op,
                     value,
                     span,
-                    ..
                 } => {
                     let _ = self.eval_expr(&mut env, index);
                     let _ = self.eval_expr(&mut env, value);
                     let len = self.resolve_path_array_len(name, fields);
                     self.record_bounds(&env, len, index, span.line, span.col);
+                    if let Some(bop) = op.to_bin_op() {
+                        let arr_expr = build_path_expr(name, fields, *span);
+                        let lhs_elem = Expr::Index {
+                            target: Box::new(arr_expr),
+                            index: Box::new(index.clone()),
+                            span: *span,
+                        };
+                        match bop {
+                            BinOp::Div | BinOp::Rem => {
+                                self.record_div(&env, &lhs_elem, value, span.line, span.col);
+                            }
+                            BinOp::Shl | BinOp::Shr => {
+                                self.record_shift(&env, &lhs_elem, value, span.line, span.col);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(rv) = value {
@@ -2535,4 +2549,16 @@ fn stmts_mention_any_ident(stmts: &[Stmt], names: &BTreeSet<String>) -> bool {
         Stmt::Expr(e) => expr_mentions_any_ident(e, names),
         Stmt::Break(_) | Stmt::Continue(_) => false,
     })
+}
+
+pub(crate) fn build_path_expr(name: &str, fields: &[String], span: srx_sn::frontend::Span) -> Expr {
+    let mut expr = Expr::Ident(name.to_owned(), span);
+    for f in fields {
+        expr = Expr::Field {
+            target: Box::new(expr),
+            name: f.clone(),
+            span,
+        };
+    }
+    expr
 }

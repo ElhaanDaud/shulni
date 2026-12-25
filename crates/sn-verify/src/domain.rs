@@ -415,6 +415,21 @@ impl RelEnv {
             self.non_zero.insert(name.to_owned());
         }
         if let Some(f) = form {
+            let dot_prefix = format!("{name}.");
+            let conflicts = |s: &str| {
+                s == name
+                    || s.starts_with(&dot_prefix)
+                    || name
+                        .strip_prefix(s)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            };
+            let self_ref = match &f {
+                LinearForm::Alias(src) | LinearForm::AddConst(src, _) => conflicts(src),
+                LinearForm::AddVars(a, b) => conflicts(a) || conflicts(b),
+            };
+            if self_ref {
+                return;
+            }
             match &f {
                 LinearForm::Alias(src) => {
                     self.add_diff(name, src, 0);

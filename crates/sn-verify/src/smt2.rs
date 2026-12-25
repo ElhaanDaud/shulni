@@ -5,8 +5,8 @@
 
 use crate::analyzer::{
     ObligationKind, ObligationStatus, analyze_function_with_summaries, borrow_mut_root,
-    build_module_summaries, collect_expr_mutated, collect_mutated, eval_const_i128,
-    is_opaque_secret_fn, match_arm_binding_ty, stmts_contain_break, unwrap_ref_ty,
+    build_module_summaries, build_path_expr, collect_expr_mutated, collect_mutated,
+    eval_const_i128, is_opaque_secret_fn, match_arm_binding_ty, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::expr_to_path;
 use crate::json_escape;
@@ -889,12 +889,17 @@ impl<'a> SmtEmitter<'a> {
             return;
         }
         let mut r_ctx = ctx.clone();
-        r_ctx.remove_prefix("result");
-        if let Some(re) = ret_expr
+        let coerced_ret = if let Some(re) = ret_expr
             && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
             && let Some(rt) = self.encode_expr(&mut r_ctx, re)
             && let Some(coerced) = coerce_term_to_sort(&rt, ret_sort)
         {
+            Some((coerced, ret_sort))
+        } else {
+            None
+        };
+        r_ctx.remove_prefix("result");
+        if let Some((coerced, ret_sort)) = coerced_ret {
             let sym = r_ctx.fresh_sym("result", ret_sort);
             r_ctx.asserts.push(format!("(= {sym} {coerced})"));
             r_ctx.ssa.insert("result".to_owned(), (sym, ret_sort));
@@ -1189,19 +1194,19 @@ impl<'a> SmtEmitter<'a> {
                         format!("{name}.{}", fields.join("."))
                     };
                     if let Some(bop) = op.to_bin_op() {
-                        let lhs_fake = Expr::Ident(path.clone(), *span);
+                        let lhs_expr = build_path_expr(name, fields, *span);
                         match bop {
                             BinOp::Div | BinOp::Rem => {
-                                self.emit_div(ctx, &lhs_fake, value, span.line, span.col);
+                                self.emit_div(ctx, &lhs_expr, value, span.line, span.col);
                             }
                             BinOp::Shl | BinOp::Shr => {
-                                self.emit_shift(ctx, &lhs_fake, value, span.line, span.col);
+                                self.emit_shift(ctx, &lhs_expr, value, span.line, span.col);
                             }
                             _ => {}
                         }
                         let compound = Expr::Bin {
                             op: bop,
-                            lhs: Box::new(lhs_fake),
+                            lhs: Box::new(lhs_expr),
                             rhs: Box::new(value.clone()),
                             span: *span,
                         };
@@ -1214,6 +1219,8 @@ impl<'a> SmtEmitter<'a> {
                                 ctx.asserts.push(format!("(= {sym} {coerced})"));
                             }
                             ctx.ssa.insert(path, (sym, sort));
+                        } else {
+                            ctx.havoc_prefix(&path);
                         }
                     } else {
                         let enc = self.encode_expr(ctx, value);
@@ -1234,14 +1241,31 @@ impl<'a> SmtEmitter<'a> {
                     name,
                     fields,
                     index,
+                    op,
                     value,
                     span,
-                    ..
                 } => {
                     self.walk_expr(ctx, index);
                     self.walk_expr(ctx, value);
                     let len = self.resolve_path_array_len(ctx, name, fields);
                     self.emit_bounds(ctx, len, index, span.line, span.col);
+                    if let Some(bop) = op.to_bin_op() {
+                        let arr_expr = build_path_expr(name, fields, *span);
+                        let lhs_elem = Expr::Index {
+                            target: Box::new(arr_expr),
+                            index: Box::new(index.clone()),
+                            span: *span,
+                        };
+                        match bop {
+                            BinOp::Div | BinOp::Rem => {
+                                self.emit_div(ctx, &lhs_elem, value, span.line, span.col);
+                            }
+                            BinOp::Shl | BinOp::Shr => {
+                                self.emit_shift(ctx, &lhs_elem, value, span.line, span.col);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 Stmt::Return { value, .. } => {
                     if let Some(rv) = value {

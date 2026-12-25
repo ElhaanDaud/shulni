@@ -2000,3 +2000,121 @@ pub fn matrix_2d_unguarded_inner(m: [[U64; 4]; 8], i: U32, j: U32) -> U64 ! {} r
     );
     Ok(())
 }
+
+#[test]
+fn v1_self_assign_index_assign_ops_mixed_div_assign_and_result_return() -> Result<(), String> {
+    let src = "\
+pub fn assign_inc_self_trap(x: U32) -> U32 ! {} requires x < 10 {
+    x = x + 1
+    10 / 0
+}
+
+pub fn let_shadow_inc_self_trap(x: U32) -> U32 ! {} requires x < 10 {
+    let x: U32 = x + 1
+    10 / 0
+}
+
+pub fn index_assign_div_zero_trap(a: &mut [U64; 4], d: U64) -> Unit ! {} {
+    a[0] /= d
+}
+
+pub fn index_assign_rem_zero_trap(a: &mut [U64; 4], d: U64) -> Unit ! {} {
+    a[0] %= d
+}
+
+pub fn index_assign_shl_u8_trap(a: &mut [U8; 4], s: U32) -> Unit ! {} requires s < 16 {
+    a[0] <<= s
+}
+
+pub fn local_index_assign_div_zero_trap(d: U64) -> U64 ! {} {
+    let a: [U64; 4] = [100; 4]
+    a[0] /= d
+    a[0]
+}
+
+pub fn index_assign_i64_div_neg_one_trap(a: &mut [I64; 4]) -> Unit ! {} {
+    a[0] /= -1
+}
+
+pub fn mixed_div_assign_zero_trap(u: U64, s: I64) -> U64 ! {} {
+    if u >= 10 && s == 2 {
+        u /= s
+        return 100 / u
+    }
+    0
+}
+
+pub fn index_assign_ops_safe(a: &mut [U64; 4], b: &mut [U8; 4], d: U64, s: U32) -> Unit ! {} requires d != 0 && s < 8 {
+    a[0] /= d
+    b[0] <<= s
+}
+
+pub fn return_local_result_safe() -> U32 ! {} ensures result >= 5 {
+    let result: U32 = 10
+    return result
+}
+
+pub fn return_local_result_bad() -> U32 ! {} ensures result >= 5 {
+    let result: U32 = 0
+    return result
+}
+";
+    let report = verify_source("v1_13_soundness.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "assign_inc_self_trap",
+        "let_shadow_inc_self_trap",
+        "local_index_assign_div_zero_trap",
+        "return_local_result_bad",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+
+    for name in [
+        "index_assign_div_zero_trap",
+        "index_assign_rem_zero_trap",
+        "index_assign_shl_u8_trap",
+        "index_assign_i64_div_neg_one_trap",
+        "mixed_div_assign_zero_trap",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V1 proved '{name}': {rep:#?}"
+        );
+    }
+
+    let idx_safe = report
+        .find_fn("index_assign_ops_safe")
+        .ok_or("missing index_assign_ops_safe")?;
+    assert_eq!(
+        idx_safe.verdict,
+        VerifyVerdict::Proved,
+        "expected index_assign_ops_safe proved, got {idx_safe:#?}"
+    );
+    assert_eq!(
+        idx_safe.proved, 4,
+        "expected 4 proved obligations for index_assign_ops_safe, got {idx_safe:#?}"
+    );
+
+    let res_safe = report
+        .find_fn("return_local_result_safe")
+        .ok_or("missing return_local_result_safe")?;
+    assert_eq!(
+        res_safe.verdict,
+        VerifyVerdict::Proved,
+        "expected return_local_result_safe proved, got {res_safe:#?}"
+    );
+    Ok(())
+}
