@@ -1,8 +1,10 @@
 pub use check::ERR_ARITY
 pub use check::ERR_BORROW_ALIAS
 pub use check::ERR_BREAK_OUTSIDE_LOOP
+pub use check::ERR_CRYPTO_LEAF_C11
 pub use check::ERR_EFFECT_LEAK
 pub use check::ERR_EFFECT_RECURSION
+pub use check::ERR_EXTERN_NO_TRAP_UNTRUSTED
 pub use check::ERR_IMMUT_REF_MUT
 pub use check::ERR_INDEX_NOT_ARRAY
 pub use check::ERR_MOD_PRIVATE
@@ -376,6 +378,60 @@ fn push_err_alias3(s: &mut SrcBuf) -> Unit {
     }
 }
 
+fn push_tail_ret(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 135] = [102, 110, 32, 97, 100, 100, 95, 116, 101, 110, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 120, 32, 43, 32, 49, 48, 32, 125, 32, 112, 117, 98, 32, 102, 110, 32, 116, 97, 105, 108, 95, 99, 97, 108, 99, 40, 97, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 108, 101, 116, 32, 118, 32, 61, 32, 97, 100, 100, 95, 116, 101, 110, 40, 97, 41, 59, 32, 105, 102, 32, 118, 32, 62, 32, 50, 48, 32, 123, 32, 114, 101, 116, 117, 114, 110, 32, 118, 32, 43, 32, 49, 32, 125, 32, 118, 32, 42, 32, 50, 32, 125]
+    let i: U32 = 0
+    while i < 135 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_extern_trusted(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 134] = [64, 110, 111, 95, 116, 114, 97, 112, 32, 64, 116, 114, 117, 115, 116, 101, 100, 95, 101, 120, 116, 101, 114, 110, 32, 101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 104, 111, 115, 116, 95, 98, 117, 109, 112, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 73, 111, 125, 32, 64, 110, 111, 95, 116, 114, 97, 112, 32, 112, 117, 98, 32, 102, 110, 32, 101, 120, 116, 95, 115, 116, 101, 112, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 73, 111, 125, 32, 123, 32, 104, 111, 115, 116, 95, 98, 117, 109, 112, 40, 120, 41, 32, 43, 32, 49, 32, 125]
+    let i: U32 = 0
+    while i < 134 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_extern_untrusted(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 41] = [64, 110, 111, 95, 116, 114, 97, 112, 32, 101, 120, 116, 101, 114, 110, 32, 102, 110, 32, 98, 97, 100, 95, 101, 120, 116, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52]
+    let i: U32 = 0
+    while i < 41 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_no_trap_callee(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 118] = [102, 110, 32, 104, 101, 108, 112, 101, 114, 95, 109, 97, 121, 95, 116, 114, 97, 112, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 120, 32, 47, 32, 50, 32, 125, 32, 64, 110, 111, 95, 116, 114, 97, 112, 32, 112, 117, 98, 32, 102, 110, 32, 98, 97, 100, 95, 99, 97, 108, 108, 101, 114, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 104, 101, 108, 112, 101, 114, 95, 109, 97, 121, 95, 116, 114, 97, 112, 40, 120, 41, 32, 125]
+    let i: U32 = 0
+    while i < 118 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_crypto_leaf(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 59] = [64, 99, 114, 121, 112, 116, 111, 95, 108, 101, 97, 102, 32, 112, 117, 98, 32, 102, 110, 32, 115, 101, 99, 114, 101, 116, 95, 107, 101, 114, 110, 101, 108, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 59 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
+fn push_err_trusted_non_extern(s: &mut SrcBuf) -> Unit {
+    let b: [U8; 59] = [64, 116, 114, 117, 115, 116, 101, 100, 95, 101, 120, 116, 101, 114, 110, 32, 112, 117, 98, 32, 102, 110, 32, 110, 111, 116, 95, 101, 120, 116, 101, 114, 110, 40, 120, 58, 32, 85, 54, 52, 41, 32, 45, 62, 32, 85, 54, 52, 32, 33, 32, 123, 125, 32, 123, 32, 120, 32, 125]
+    let i: U32 = 0
+    while i < 59 {
+        src_push(s, b[i])
+        i += 1
+    }
+}
+
 pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     s.len = 0
     if id == 31 {
@@ -396,6 +452,30 @@ pub fn stage2_load_sample(id: U32, s: &mut SrcBuf) -> Unit ! {} {
     }
     if id == 35 {
         push_err_alias3(s)
+        return
+    }
+    if id == 36 {
+        push_tail_ret(s)
+        return
+    }
+    if id == 37 {
+        push_extern_trusted(s)
+        return
+    }
+    if id == 38 {
+        push_err_extern_untrusted(s)
+        return
+    }
+    if id == 39 {
+        push_err_no_trap_callee(s)
+        return
+    }
+    if id == 40 {
+        push_err_crypto_leaf(s)
+        return
+    }
+    if id == 41 {
+        push_err_trusted_non_extern(s)
         return
     }
     if id == 26 {
@@ -693,6 +773,30 @@ pub fn selfhost_parity_suite() -> U32 ! {} {
     }
     if stage2_sample_compile_code(35) != ERR_BORROW_ALIAS {
         return 47
+    }
+    if stage2_sample_compile_code(36) != ERR_OK {
+        return 48
+    }
+    if stage2_sample_out_len(36) == 0 {
+        return 49
+    }
+    if stage2_sample_compile_code(37) != ERR_OK {
+        return 50
+    }
+    if stage2_sample_out_len(37) == 0 {
+        return 51
+    }
+    if stage2_sample_compile_code(38) != ERR_EXTERN_NO_TRAP_UNTRUSTED {
+        return 52
+    }
+    if stage2_sample_compile_code(39) != ERR_NO_TRAP_OP {
+        return 53
+    }
+    if stage2_sample_compile_code(40) != ERR_CRYPTO_LEAF_C11 {
+        return 54
+    }
+    if stage2_sample_compile_code(41) != ERR_PARSE_SYNTAX {
+        return 55
     }
     0
 }

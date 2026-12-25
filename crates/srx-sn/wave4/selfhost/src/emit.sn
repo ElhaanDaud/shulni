@@ -1200,12 +1200,16 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, try_ex: 
             }
             if uk == EX_CALL {
                 let callee = find_fn_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-                put_sn_prefix(o)
-                if callee != 255 {
-                    put_mod_prefix(o, s, a, a.fn_mod[callee])
+                if callee != 255 && a.fn_is_extern[callee] {
                     put_slice(o, s, a.fn_name_st[callee], a.fn_name_ln[callee])
                 } else {
-                    put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                    put_sn_prefix(o)
+                    if callee != 255 {
+                        put_mod_prefix(o, s, a, a.fn_mod[callee])
+                        put_slice(o, s, a.fn_name_st[callee], a.fn_name_ln[callee])
+                    } else {
+                        put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
+                    }
                 }
                 put_byte(o, 40)
                 let ac = a.ex_argc[val]
@@ -1766,6 +1770,14 @@ fn emit_stmt_hoists(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, root: U32, 
 }
 
 fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32) -> Unit {
+    if a.fn_is_extern[fi] {
+        let ek: [U8; 7] = [101, 120, 116, 101, 114, 110, 32]
+        let ei: U32 = 0
+        while ei < 7 {
+            put_byte(o, ek[ei])
+            ei += 1
+        }
+    }
     if a.fn_ret_is_unit[fi] {
         put_byte(o, 118)
         put_byte(o, 111)
@@ -1775,9 +1787,13 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32) -> Unit {
     } else {
         put_wrap_type_name(o, s, a, a.fn_mod[fi], a.fn_ret_wrap[fi], a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi])
     }
-    put_sn_prefix(o)
-    put_mod_prefix(o, s, a, a.fn_mod[fi])
-    put_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+    if a.fn_is_extern[fi] {
+        put_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+    } else {
+        put_sn_prefix(o)
+        put_mod_prefix(o, s, a, a.fn_mod[fi])
+        put_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+    }
     put_byte(o, 40)
     if a.fn_p_cnt[fi] == 0 {
         put_byte(o, 118)
@@ -1833,6 +1849,10 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     put_byte(o, 10)
     let bi: U32 = 0
     while bi < a.fn_count {
+        if a.fn_is_extern[bi] {
+            bi += 1
+            continue
+        }
         put_sig(o, s, a, bi)
         put_byte(o, 32)
         put_byte(o, 123)

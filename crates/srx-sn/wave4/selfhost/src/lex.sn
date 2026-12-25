@@ -156,6 +156,8 @@ pub const TK_KW_MOD: U32 = 64
 
 pub const TK_KW_AS: U32 = 65
 
+pub const TK_KW_EXTERN: U32 = 66
+
 @no_trap
 pub fn src_new() -> SrcBuf ! {} {
     SrcBuf { bytes: [0; 512], len: 0 }
@@ -334,6 +336,9 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
     if match_bytes6(s, st, len, 115, 116, 114, 117, 99, 116) {
         return TK_KW_STRUCT
     }
+    if match_bytes6(s, st, len, 101, 120, 116, 101, 114, 110) {
+        return TK_KW_EXTERN
+    }
     if match_bytes8(s, st, len, 114, 101, 113, 117, 105, 114, 101, 115) {
         return TK_KW_REQUIRES
     }
@@ -346,6 +351,21 @@ fn classify_kw(s: &SrcBuf, st: U32, len: U32) -> U32 {
 @no_trap
 pub fn is_no_trap_ident(len: U32, h: U64) -> Bool ! {} {
     len == 7 && h == 560241009462395
+}
+
+@no_trap
+pub fn is_trusted_extern_ident(len: U32, h: U64) -> Bool ! {} {
+    len == 14 && h == 1647893312908459076
+}
+
+@no_trap
+pub fn is_allow_secret_ident(len: U32, h: U64) -> Bool ! {} {
+    len == 12 && h == 1764602880576613094
+}
+
+@no_trap
+pub fn is_crypto_leaf_ident(len: U32, h: U64) -> Bool ! {} {
+    len == 11 && h == 2035988245590152220
 }
 
 @no_trap

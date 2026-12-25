@@ -4,7 +4,7 @@ schema_version = 1
 key = "e-v04-selfhost-lsp"
 kind = "epic"
 title = "Full Self-Hosted Stage 2a==2b, LSP, and OQ-5 Eval"
-status = "todo"
+status = "in_progress"
 priority = "p2"
 
 [ext]

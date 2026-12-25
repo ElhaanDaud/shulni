@@ -84,6 +84,10 @@ pub const ERR_MOD_PRIVATE: U32 = 38
 
 pub const ERR_VOID_RETURN_VAL: U32 = 39
 
+pub const ERR_EXTERN_NO_TRAP_UNTRUSTED: U32 = 40
+
+pub const ERR_CRYPTO_LEAF_C11: U32 = 41
+
 fn var_ref_kind(ln_arr: &[U32; 32], h_arr: &[U64; 32], ref_arr: &[U32; 32], cnt: U32, ln: U32, h: U64) -> U32 {
     let i: U32 = 0
     while i < cnt {
@@ -752,6 +756,9 @@ fn check_expr(a: &AstBuf, fi: U32, root: U32, vln: &[U32; 32], vh: &[U64; 32], v
             if a.fn_is_no_trap[fi] && !a.fn_is_no_trap[callee] {
                 return ERR_NO_TRAP_OP
             }
+            if a.fn_is_no_trap[fi] && a.fn_is_extern[callee] && !a.fn_is_trusted_extern[callee] {
+                return ERR_NO_TRAP_OP
+            }
             if a.fn_p_cnt[callee] != a.ex_argc[idx] {
                 return ERR_ARITY
             }
@@ -896,6 +903,16 @@ pub fn check_module(a: &AstBuf) -> U32 ! {} {
     let fi: U32 = 0
     while fi < a.fn_count {
         let cur_mod = a.fn_mod[fi]
+        if a.fn_is_crypto_leaf[fi] {
+            return ERR_CRYPTO_LEAF_C11
+        }
+        if a.fn_is_extern[fi] {
+            if a.fn_is_no_trap[fi] && !a.fn_is_trusted_extern[fi] {
+                return ERR_EXTERN_NO_TRAP_UNTRUSTED
+            }
+            fi += 1
+            continue
+        }
         if a.fn_is_pub[fi] && (!a.fn_has_ret[fi] || !a.fn_has_eff[fi]) {
             return ERR_PUB_SEAM_INCOMPLETE
         }
