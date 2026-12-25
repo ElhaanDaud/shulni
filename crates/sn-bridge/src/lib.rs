@@ -5,5 +5,10 @@ pub mod codegen;
 pub mod runtime;
 pub mod schema;
 
-pub use runtime::{BackendRoute, BridgeStatus, FoundationHost, dispatch_checked};
-pub use schema::{BridgeCrate, BridgeSeamSpec, SRX_ABI_VERSION, canonical_seams};
+pub use runtime::{
+    BackendRoute, BridgeStatus, FoundationHost, dispatch_checked, resolve_ade_backend_route,
+    resolve_ade_backend_route_with,
+};
+pub use schema::{
+    AdeCrate, AdeTrack, BridgeCrate, BridgeSeamSpec, SRX_ABI_VERSION, canonical_seams,
+};

@@ -11,7 +11,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 ## Summary
 
 <!-- srx:plan:start:summary -->
-* **Epics:** 6 | **Tasks:** 22 (`17` done, `2` in progress, `0` in review, `0` blocked, `3` todo, `0` backlog, `0` cancelled)
+* **Epics:** 6 | **Tasks:** 22 (`17` done, `3` in progress, `0` in review, `0` blocked, `2` todo, `0` backlog, `0` cancelled)
 * **Next Ready Task:** none
 <!-- srx:plan:end:summary -->
 
@@ -23,7 +23,7 @@ This dashboard tracks Shulni SemVer milestones (`v0.0.1` to `v1.0.0`) with `sati
 | [`e-canon-foundation`](./epics/e-canon-foundation.md) | `done` | `p0` | `v0.0.1` | `6/6` | Standalone Canon, Dossiers, GTM, and Pure-Rust Tooling |
 | [`e-v01-bootstrap`](./epics/e-v01-bootstrap.md) | `todo` | `p0` | `v0.1.0` | `5/6` | Bootstrap Parity, Real Types, and Yield Lowering |
 | [`e-v02-prangri-host`](./epics/e-v02-prangri-host.md) | `in_progress` | `p1` | `v0.2.0` | `4/5` | Modules, Generics, 3-Stratum Memory, and Prangri Hosting |
-| [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `todo` | `p1` | `v0.3.0` | `2/3` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
+| [`e-v03-sharbh-wasi`](./epics/e-v03-sharbh-wasi.md) | `in_progress` | `p1` | `v0.3.0` | `2/3` | Backend Tier 2 WASI 0.3, FoundationBridge, and Sharbh Core |
 | [`e-v04-selfhost-lsp`](./epics/e-v04-selfhost-lsp.md) | `todo` | `p2` | `v0.4.0` | `0/1` | Full Self-Hosted Stage 2a==2b, LSP, and OQ-5 Eval |
 | [`e-v10-ga-public`](./epics/e-v10-ga-public.md) | `todo` | `p2` | `v1.0.0` | `0/1` | Public v1.0.0 Freeze, Registry, Fuzz, Soak, and GTM Launch |
 <!-- srx:plan:end:epics -->
@@ -51,7 +51,7 @@ flowchart TD
     n_t_v02_prangri_10["[WIP] Host all 10 Prangri pn-* runtime crates in Shulni"]
     n_t_v02_sn_stdlib["[DONE] Port sn-base and sn-sys core into native .sn modules"]
     n_t_v03_seam_contracts["[DONE] Implement seam contracts, @no_trap lint, and fault tel"]
-    n_t_v03_sharbh_core["[TODO] Add FoundationBridge seams and host Sharbh ADE core"]
+    n_t_v03_sharbh_core["[WIP] Add FoundationBridge seams and host Sharbh ADE core"]
     n_t_v03_wasm_backend["[DONE] Build Backend Tier 2 sn-emit-wasm (WASI 0.3) and G10"]
     n_t_v04_selfhost["[TODO] Complete full Stage 2a==2b self-host, sn-lsp, and OQ-5"]
     n_t_v10_ga_freeze["[TODO] Freeze v1.0.0 grammar, ABI, registry, fuzz, and GTM"]
@@ -106,7 +106,7 @@ flowchart TD
 | [`t-v02-prangri-10`](./tasks/t-v02-prangri-10.md) | `in_progress` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G4, G6, G13, G14, G16 | t-v02-sn-stdlib, t-v01-hw-probes | Host all 10 Prangri pn-* runtime crates in Shulni |
 | [`t-v02-sn-stdlib`](./tasks/t-v02-sn-stdlib.md) | `done` | `p1` | `e-v02-prangri-host` | `v0.2.0` | G5, G11, G15 | t-v02-borrows-handles | Port sn-base and sn-sys core into native .sn modules |
 | [`t-v03-seam-contracts`](./tasks/t-v03-seam-contracts.md) | `done` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G1, G2, G5, G7, G8, G9, G10, G15, G16, G17.6 | t-v01-compiler-hardening, t-v02-sn-stdlib, t-v03-wasm-backend | Implement seam contracts, @no_trap lint, and fault telemetry |
-| [`t-v03-sharbh-core`](./tasks/t-v03-sharbh-core.md) | `todo` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G3, G7, G12, G16, G17 | t-v03-wasm-backend, t-v02-prangri-10 | Add FoundationBridge seams and host Sharbh ADE core |
+| [`t-v03-sharbh-core`](./tasks/t-v03-sharbh-core.md) | `in_progress` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G3, G7, G12, G16, G17 | t-v03-wasm-backend, t-v02-prangri-10 | Add FoundationBridge seams and host Sharbh ADE core |
 | [`t-v03-wasm-backend`](./tasks/t-v03-wasm-backend.md) | `done` | `p1` | `e-v03-sharbh-wasi` | `v0.3.0` | G10 | t-v02-sn-stdlib | Build Backend Tier 2 sn-emit-wasm (WASI 0.3) and G10 |
 | [`t-v04-selfhost`](./tasks/t-v04-selfhost.md) | `todo` | `p2` | `e-v04-selfhost-lsp` | `v0.4.0` | G8, G11 | t-v03-sharbh-core | Complete full Stage 2a==2b self-host, sn-lsp, and OQ-5 |
 | [`t-v10-ga-freeze`](./tasks/t-v10-ga-freeze.md) | `todo` | `p2` | `e-v10-ga-public` | `v1.0.0` | G8, G9, G10, G16, G17 | t-v04-selfhost | Freeze v1.0.0 grammar, ABI, registry, fuzz, and GTM |

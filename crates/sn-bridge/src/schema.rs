@@ -67,6 +67,97 @@ impl BridgeCrate {
     }
 }
 
+/// Authority track assigned to each Sharbh ADE crate (`ADR-0009`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AdeTrack {
+    TrackA,
+    TrackB,
+}
+
+impl AdeTrack {
+    /// Returns the canonical track slug (`"track_a"` or `"track_b"`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TrackA => "track_a",
+            Self::TrackB => "track_b",
+        }
+    }
+}
+
+/// The seven Sharbh ADE crates tracked by `t-v03-sharbh-core` and `SRX_BACKEND_<CRATE>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AdeCrate {
+    Srxd,
+    SrxPty,
+    SrxEditor,
+    SrxKit,
+    SrxAgent,
+    SrxVcs,
+    SrxLint,
+}
+
+impl AdeCrate {
+    /// Returns all seven Sharbh ADE crates.
+    pub const ALL: [Self; 7] = [
+        Self::Srxd,
+        Self::SrxPty,
+        Self::SrxEditor,
+        Self::SrxKit,
+        Self::SrxAgent,
+        Self::SrxVcs,
+        Self::SrxLint,
+    ];
+
+    /// Returns the short canonical slug (`srxd`, `srx_pty`, etc.).
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Srxd => "srxd",
+            Self::SrxPty => "srx_pty",
+            Self::SrxEditor => "srx_editor",
+            Self::SrxKit => "srx_kit",
+            Self::SrxAgent => "srx_agent",
+            Self::SrxVcs => "srx_vcs",
+            Self::SrxLint => "srx_lint",
+        }
+    }
+
+    /// Returns the upstream Sharbh crate name (`srxd`, `srx-pty`, etc.).
+    pub const fn crate_label(self) -> &'static str {
+        match self {
+            Self::Srxd => "srxd",
+            Self::SrxPty => "srx-pty",
+            Self::SrxEditor => "srx-editor",
+            Self::SrxKit => "srx-kit",
+            Self::SrxAgent => "srx-agent",
+            Self::SrxVcs => "srx-vcs",
+            Self::SrxLint => "srx-lint",
+        }
+    }
+
+    /// Returns the rollback environment switch key (`SRX_BACKEND_<CRATE>`, `specs/abi.md` §3).
+    pub const fn env_key(self) -> &'static str {
+        match self {
+            Self::Srxd => "SRX_BACKEND_SRXD",
+            Self::SrxPty => "SRX_BACKEND_SRX_PTY",
+            Self::SrxEditor => "SRX_BACKEND_SRX_EDITOR",
+            Self::SrxKit => "SRX_BACKEND_SRX_KIT",
+            Self::SrxAgent => "SRX_BACKEND_SRX_AGENT",
+            Self::SrxVcs => "SRX_BACKEND_SRX_VCS",
+            Self::SrxLint => "SRX_BACKEND_SRX_LINT",
+        }
+    }
+
+    /// Returns the Track A / Track B ownership per Sharbh `ADR-0009`.
+    pub const fn track(self) -> AdeTrack {
+        match self {
+            Self::Srxd | Self::SrxPty => AdeTrack::TrackA,
+            Self::SrxEditor | Self::SrxKit | Self::SrxAgent | Self::SrxVcs | Self::SrxLint => {
+                AdeTrack::TrackB
+            }
+        }
+    }
+}
+
 /// Fixed-width POD field type permitted inside `ModuleSeam` C11 structs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PodTy {

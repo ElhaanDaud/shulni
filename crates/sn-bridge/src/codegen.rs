@@ -44,20 +44,43 @@ fn emit_sn_module(spec: &BridgeSeamSpec) -> String {
             .collect();
         let mut effs = op.effects.clone();
         effs.sort_unstable();
-        let _ = writeln!(
-            out,
-            "extern fn {}({}) -> {} ! {{{}}}",
-            op.name,
-            params.join(", "),
-            op.ret_sn,
-            effs.join(", ")
-        );
+        out.push_str("@no_trap\n@trusted_extern\n");
+        if effs.is_empty() {
+            let _ = writeln!(
+                out,
+                "extern fn {}({}) -> {}\n",
+                op.name,
+                params.join(", "),
+                op.ret_sn
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "extern fn {}({}) -> {} ! {{{}}}\n",
+                op.name,
+                params.join(", "),
+                op.ret_sn,
+                effs.join(", ")
+            );
+        }
     }
     let _ = writeln!(
         out,
-        "\npub fn {}_abi_version() -> U32 ! {{}} {{\n    {SRX_ABI_VERSION}\n}}",
+        "@no_trap\npub fn {}_abi_version() -> U32 ! {{}} {{\n    {SRX_ABI_VERSION}\n}}",
         spec.seam_name
     );
+    out
+}
+
+fn to_pascal_case(snake: &str) -> String {
+    let mut out = String::new();
+    for seg in snake.split(['_', '-']) {
+        let mut chars = seg.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(chars);
+        }
+    }
     out
 }
 
@@ -198,6 +221,48 @@ fn emit_rust_host_stub(spec: &BridgeSeamSpec) -> String {
     let _ = writeln!(out, "        Err(_) => Err(0xFFFF_0001),");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
+
+    let host_trait = format!("{}Host", to_pascal_case(spec.seam_name));
+    let _ = writeln!(out);
+    let _ = writeln!(out, "pub trait {host_trait} {{");
+    for op in &spec.ops {
+        let mut sig_params = vec!["&mut self".to_owned()];
+        for p in &op.params {
+            sig_params.push(format!("{}: {}", p.name, p.rust_ty));
+        }
+        let _ = writeln!(
+            out,
+            "    fn {}({}) -> Result<{}, u32>;",
+            op.name,
+            sig_params.join(", "),
+            op.ret_rust
+        );
+    }
+    let _ = writeln!(out, "}}");
+
+    for op in &spec.ops {
+        let mut fn_params = vec!["caller_abi: u32".to_owned(), "host: &mut H".to_owned()];
+        let mut arg_names = Vec::with_capacity(op.params.len());
+        for p in &op.params {
+            fn_params.push(format!("{}: {}", p.name, p.rust_ty));
+            arg_names.push(p.name);
+        }
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "pub fn dispatch_{}<H: {host_trait}>({}) -> Result<{}, u32> {{",
+            op.name,
+            fn_params.join(", "),
+            op.ret_rust
+        );
+        let _ = writeln!(
+            out,
+            "    dispatch_boundary(caller_abi, std::panic::AssertUnwindSafe(|| host.{}({})))",
+            op.name,
+            arg_names.join(", ")
+        );
+        let _ = writeln!(out, "}}");
+    }
     out
 }
 

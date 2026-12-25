@@ -2,7 +2,7 @@
 //! `catch_unwind` boundary containment, `SRX_BACKEND_<CRATE>` rollback routing, and `N-1`
 //! additive schema envelope decoding (`specs/abi.md` §1–3).
 
-use crate::schema::{BridgeCrate, SRX_ABI_VERSION};
+use crate::schema::{AdeCrate, BridgeCrate, SRX_ABI_VERSION};
 use core::mem::{offset_of, size_of};
 use sn_base::{BufLease, LeaseError, SlabPool};
 use std::collections::{BTreeMap, BTreeSet};
@@ -375,6 +375,29 @@ pub fn parse_backend_route(raw: &str) -> Result<BackendRoute, BridgeStatus> {
 
 /// Resolves `SRX_BACKEND_<CRATE>` from the process environment (defaults to `Rust`).
 pub fn resolve_backend_route(crate_kind: BridgeCrate) -> Result<BackendRoute, BridgeStatus> {
+    match std::env::var(crate_kind.env_key()) {
+        Ok(val) => parse_backend_route(&val),
+        Err(std::env::VarError::NotPresent) => Ok(BackendRoute::Rust),
+        Err(std::env::VarError::NotUnicode(_)) => Err(BridgeStatus::InvalidRoute),
+    }
+}
+
+/// Resolves an ADE crate rollback route using a caller-supplied environment lookup.
+pub fn resolve_ade_backend_route_with<F>(
+    crate_kind: AdeCrate,
+    lookup: F,
+) -> Result<BackendRoute, BridgeStatus>
+where
+    F: FnOnce(&str) -> Option<String>,
+{
+    match lookup(crate_kind.env_key()) {
+        Some(val) => parse_backend_route(&val),
+        None => Ok(BackendRoute::Rust),
+    }
+}
+
+/// Resolves `SRX_BACKEND_<CRATE>` for a Sharbh ADE crate from the process environment.
+pub fn resolve_ade_backend_route(crate_kind: AdeCrate) -> Result<BackendRoute, BridgeStatus> {
     match std::env::var(crate_kind.env_key()) {
         Ok(val) => parse_backend_route(&val),
         Err(std::env::VarError::NotPresent) => Ok(BackendRoute::Rust),

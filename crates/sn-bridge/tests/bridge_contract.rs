@@ -6,7 +6,8 @@ use sn_bridge::runtime::{
     MAX_BATCH_OPS, ParseDelta, PolicyRequest, StreamFrameMeta, SyntaxSpan, TxBatchHeader,
 };
 use sn_bridge::schema::{
-    self, BridgeCrate, BridgeOpSpec, BridgeParam, PodField, PodStructSpec, PodTy, SRX_ABI_VERSION,
+    self, AdeCrate, AdeTrack, BridgeCrate, BridgeOpSpec, BridgeParam, PodField, PodStructSpec,
+    PodTy, SRX_ABI_VERSION,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -51,25 +52,67 @@ fn all_five_canonical_seams_emit_valid_sn_c11_headers_and_compile_strict_c11() -
     let dir = temp_dir("all-seams");
     let mut includes = String::new();
 
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let tracked_abi_dir = manifest_dir.join("abi");
+    let rustc_bin = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+
     for spec in &seams {
         let emitted = codegen::emit_seam(spec).map_err(|e| e.join("; "))?;
         let ast =
             srx_sn::frontend::parse_module(&format!("{}.sn", spec.seam_name), &emitted.sn_source)
                 .map_err(|e| format!("parse {}.sn failed: {e:?}", spec.seam_name))?;
-        let _formatted = srx_sn::frontend::format_module(&ast);
+        let formatted = srx_sn::frontend::format_module(&ast);
+        assert_eq!(
+            emitted.sn_source, formatted,
+            "emitted {}.sn is not canonical",
+            spec.seam_name
+        );
         let ir = srx_sn::check_source(&format!("{}.sn", spec.seam_name), &emitted.sn_source)
             .map_err(|e| format!("check {}.sn failed: {e:?}", spec.seam_name))?;
+        assert!(
+            ir.no_trap_fns >= 1,
+            "expected >= 1 @no_trap fn in {}.sn",
+            spec.seam_name
+        );
         let _c11 = srx_sn::c11::emit_c11(&ir, spec.seam_name)
             .map_err(|e| format!("emit_c11 {} failed: {e:?}", spec.seam_name))?;
+
+        let tracked_h_path = tracked_abi_dir.join(format!("{}.h", spec.seam_name));
+        let tracked_h = fs::read_to_string(&tracked_h_path)
+            .map_err(|e| format!("read {}: {e}", tracked_h_path.display()))?;
+        assert_eq!(
+            emitted.c11_header,
+            tracked_h,
+            "tracked {} drifted from sn-bridge emit",
+            tracked_h_path.display()
+        );
 
         assert!(emitted.c11_header.contains("#define SRX_ABI_VERSION 1u"));
         assert!(emitted.c11_header.contains("_Static_assert(sizeof("));
         assert!(emitted.c11_header.contains("_Static_assert(offsetof("));
         assert!(emitted.rust_host_stub.contains("catch_unwind"));
+        assert!(emitted.rust_host_stub.contains("Host {"));
+        assert!(emitted.rust_host_stub.contains("pub fn dispatch_"));
         assert!(emitted.rust_host_stub.contains(spec.kind.env_key()));
 
         codegen::write_emitted_seam(&emitted, &dir)?;
         includes.push_str(&format!("#include \"abi/{}.h\"\n", spec.seam_name));
+
+        let host_rs = dir.join(format!("{}_host.rs", spec.seam_name));
+        let host_rlib = dir.join(format!("lib{}_host.rlib", spec.seam_name));
+        let rustc_out = Command::new(&rustc_bin)
+            .args(["--edition", "2024", "--crate-type", "lib", "-D", "warnings"])
+            .arg(&host_rs)
+            .arg("-o")
+            .arg(&host_rlib)
+            .output()
+            .map_err(|e| format!("spawn {rustc_bin}: {e}"))?;
+        assert!(
+            rustc_out.status.success(),
+            "generated {} failed rustc:\n{}",
+            host_rs.display(),
+            String::from_utf8_lossy(&rustc_out.stderr)
+        );
     }
 
     if let Some((cc, is_msvc)) = detect_c11_cc() {
@@ -481,12 +524,63 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
 
     let dir = temp_dir("sharbh-core-tier12");
 
-    // 3. Backend Tier 1: strict ISO C11 (+ UBSan on Unix/macOS) execution.
+    // 3. Backend Tier 1: tracked G16 abi header + strict ISO C11 (+ UBSan on Unix/macOS) execution.
+    let c11_art = srx_sn::c11::emit_c11(&ir_mod, "sharbh_core")
+        .map_err(|e| format!("emit_c11 sharbh_core: {e:?}"))?;
+    let tracked_h_path = pkg_dir.join("abi/sharbh_core.h");
+    let tracked_h = fs::read_to_string(&tracked_h_path)
+        .map_err(|e| format!("read {}: {e}", tracked_h_path.display()))?;
+    assert_eq!(
+        c11_art.header_source, tracked_h,
+        "tracked stdlib/sharbh-core/abi/sharbh_core.h drifted from emit_c11"
+    );
+
+    // G7 platform trap-sink check: verify defense-in-depth checks map cleanly in .map.yaml v2.
+    let platform_art = srx_sn::c11::emit_c11_with_options(
+        &ir_mod,
+        "sharbh_core",
+        srx_sn::c11::C11Options {
+            contract_mode: srx_sn::c11::ContractMode::Erase,
+            target_profile: srx_sn::ir::TargetProfile::McuStaticVault,
+            emit_line_directives: false,
+            emit_dwarf: false,
+            trap_sink: srx_sn::c11::TrapSink::Platform,
+            emit_trap_shim: false,
+        },
+    )
+    .map_err(|e| format!("emit_c11 platform sharbh_core: {e:?}"))?;
+    let parsed_map = srx_sn::c11::parse_source_map_v2_yaml(&platform_art.source_map_yaml)?;
+    assert_eq!(parsed_map.schema_version, 2);
+    assert_eq!(parsed_map.profile, "rp2350");
+    assert_eq!(parsed_map.trap_sink, "platform");
+    assert!(
+        !parsed_map.trap_sites.is_empty(),
+        "expected mapped defense-in-depth trap sites in sharbh-core"
+    );
+    let mut seen_site_ids = std::collections::BTreeSet::<u32>::new();
+    for site in &parsed_map.trap_sites {
+        assert_ne!(site.mod_tag_24, 0, "mod_tag_24 must be non-zero");
+        assert_ne!(site.fn_tag_24, 0, "fn_tag_24 must be non-zero");
+        assert!(site.local_idx >= 1, "local_idx must be >= 1");
+        assert!(site.fault_kind <= 11, "fault_kind out of range");
+        assert!(!site.fn_name.is_empty(), "trap site fn_name missing");
+        assert!(!site.body_hash.is_empty(), "trap site body_hash missing");
+        assert!(
+            seen_site_ids.insert(site.site_id),
+            "duplicate site_id 0x{:08x} in sharbh-core .map.yaml",
+            site.site_id
+        );
+    }
+    assert!(
+        platform_art
+            .c_source
+            .contains("extern void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id);"),
+        "missing sn_platform_trap declaration in platform-sink sharbh-core C11"
+    );
+
     if let Some((cc, is_msvc)) = detect_c11_cc() {
         let out_dir = dir.join("c11");
         let abi_dir = out_dir.join("abi");
-        let c11_art = srx_sn::c11::emit_c11(&ir_mod, "sharbh_core")
-            .map_err(|e| format!("emit_c11 sharbh_core: {e:?}"))?;
         srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "sharbh_core")?;
         let driver = out_dir.join("driver.c");
         fs::write(
@@ -572,5 +666,317 @@ fn sharbh_core_seven_ade_kernels_verify_lock_mcu_c11_ubsan_and_wasm_tier2() -> R
     }
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn g3_ade_rollback_switches_and_srx_lint_shadow_parity() -> Result<(), String> {
+    assert_eq!(AdeCrate::ALL.len(), 7);
+    assert_eq!(AdeCrate::Srxd.track(), AdeTrack::TrackA);
+    assert_eq!(AdeCrate::SrxPty.track(), AdeTrack::TrackA);
+    assert_eq!(AdeCrate::SrxEditor.track(), AdeTrack::TrackB);
+    assert_eq!(AdeCrate::SrxKit.track(), AdeTrack::TrackB);
+    assert_eq!(AdeCrate::SrxAgent.track(), AdeTrack::TrackB);
+    assert_eq!(AdeCrate::SrxVcs.track(), AdeTrack::TrackB);
+    assert_eq!(AdeCrate::SrxLint.track(), AdeTrack::TrackB);
+    assert_eq!(AdeCrate::SrxLint.env_key(), "SRX_BACKEND_SRX_LINT");
+
+    assert_eq!(
+        runtime::resolve_ade_backend_route_with(AdeCrate::SrxLint, |_| None),
+        Ok(BackendRoute::Rust)
+    );
+    assert_eq!(
+        runtime::resolve_ade_backend_route_with(AdeCrate::SrxLint, |_| Some("rust".to_owned())),
+        Ok(BackendRoute::Rust)
+    );
+    assert_eq!(
+        runtime::resolve_ade_backend_route_with(AdeCrate::SrxLint, |_| Some("sn".to_owned())),
+        Ok(BackendRoute::Sn)
+    );
+    assert_eq!(
+        runtime::resolve_ade_backend_route_with(AdeCrate::SrxLint, |_| Some("invalid".to_owned())),
+        Err(BridgeStatus::InvalidRoute)
+    );
+
+    let bin = env!("CARGO_BIN_EXE_sn-bridge");
+    let list_ade = Command::new(bin)
+        .arg("list-ade")
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(list_ade.status.success());
+    let ade_out = String::from_utf8_lossy(&list_ade.stdout);
+    assert!(ade_out.contains("srxd\tsrxd\ttrack_a\tSRX_BACKEND_SRXD"));
+    assert!(ade_out.contains("srx_lint\tsrx-lint\ttrack_b\tSRX_BACKEND_SRX_LINT"));
+
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or("failed locating repo root")?;
+        let manifest_path = repo_root.join("stdlib/sharbh-core/sn.toml");
+        let (_loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
+            &manifest_path,
+            srx_sn::ir::TargetProfile::McuStaticVault,
+        )
+        .map_err(|e| format!("check sharbh_core mcu: {e:?}"))?;
+        let c11_art = srx_sn::c11::emit_c11(&ir_mod, "sharbh_core")
+            .map_err(|e| format!("emit_c11 sharbh_core: {e:?}"))?;
+
+        let dir = temp_dir("g3-lint-shadow");
+        let out_dir = dir.join("c11");
+        let abi_dir = out_dir.join("abi");
+        srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "sharbh_core")?;
+        let driver = out_dir.join("driver.c");
+        let driver_c = "\
+#include <stdint.h>
+#include <stdio.h>
+#include \"sharbh_core.h\"
+
+int main(void) {
+    const uint32_t words[] = {0u, 14u, 20u, 21u, 25u, 26u};
+    const uint32_t clusters[] = {0u, 3u, 4u};
+    for (uint64_t kind = 0u; kind < 2u; kind++) {
+        for (size_t wi = 0u; wi < 6u; wi++) {
+            for (size_t ci = 0u; ci < 3u; ci++) {
+                for (uint8_t filler = 0u; filler < 2u; filler++) {
+                    for (uint8_t contr = 0u; contr < 2u; contr++) {
+                        for (uint8_t secret = 0u; secret < 2u; secret++) {
+                            srx_lint__SentenceMetrics_t m;
+                            m.kind = kind;
+                            m.word_count = words[wi];
+                            m.max_noun_cluster = clusters[ci];
+                            m.has_filler_verb = filler;
+                            m.has_contraction = contr;
+                            m.has_secret_prefix = secret;
+                            printf(\"%llu\\n\", (unsigned long long)sn_lint__lint_check_sentence(&m));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+";
+        fs::write(&driver, driver_c).map_err(|e| e.to_string())?;
+        let exe = out_dir.join(if is_msvc { "shadow.exe" } else { "shadow" });
+        let mut cmd = Command::new(&cc);
+        cmd.current_dir(&out_dir);
+        if is_msvc {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
+                .arg(format!("/I{}", abi_dir.display()))
+                .arg("sharbh_core.c")
+                .arg("driver.c")
+                .arg(format!("/Fe:{}", exe.display()));
+        } else {
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsanitize=undefined",
+                "-I",
+            ])
+            .arg(&abi_dir)
+            .arg("sharbh_core.c")
+            .arg("driver.c")
+            .arg("-o")
+            .arg(&exe);
+        }
+        let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+        assert!(
+            build.status.success(),
+            "G3 C11 compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe)
+            .output()
+            .map_err(|e| format!("run g3 shadow: {e}"))?;
+        assert!(
+            run.status.success(),
+            "G3 shadow driver failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+
+        let mut expected = String::new();
+        for kind in 0u64..2 {
+            for words in [0u32, 14, 20, 21, 25, 26] {
+                for cluster in [0u32, 3, 4] {
+                    for filler in [false, true] {
+                        for contr in [false, true] {
+                            for secret in [false, true] {
+                                let code = if secret {
+                                    5u64
+                                } else if contr {
+                                    4
+                                } else if filler {
+                                    3
+                                } else if cluster > 3 {
+                                    2
+                                } else if words > if kind == 0 { 20 } else { 25 } {
+                                    1
+                                } else {
+                                    0
+                                };
+                                expected.push_str(&format!("{code}\n"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let actual = String::from_utf8_lossy(&run.stdout);
+        assert_eq!(actual, expected, "G3 srx-lint shadow parity mismatch");
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+#[test]
+fn g12_ten_thousand_mid_flight_drain_cancels_zero_stale_writes() -> Result<(), String> {
+    let mut host = FoundationHost::<16>::new();
+    for i in 0u32..10_000 {
+        let lease = host.open_stream().map_err(|e| format!("iter {i}: {e:?}"))?;
+        assert_eq!(
+            host.submit_stream_frame(StreamFrameMeta {
+                lease_raw: lease.raw(),
+                stream_id: i,
+                payload_len: 16,
+                flags: FLAG_SECRET_IN_ARENA,
+                epoch: i,
+            }),
+            Err(BridgeStatus::SecretDenied)
+        );
+        let sent = host
+            .submit_stream_frame(StreamFrameMeta {
+                lease_raw: lease.raw(),
+                stream_id: i,
+                payload_len: 64,
+                flags: 0,
+                epoch: i,
+            })
+            .map_err(|e| format!("iter {i} submit: {e:?}"))?;
+        assert_eq!(sent, 64);
+        host.begin_stream_drain(lease)
+            .map_err(|e| format!("iter {i} begin_drain: {e:?}"))?;
+        assert_eq!(
+            host.submit_stream_frame(StreamFrameMeta {
+                lease_raw: lease.raw(),
+                stream_id: i,
+                payload_len: 8,
+                flags: 0,
+                epoch: i,
+            }),
+            Err(BridgeStatus::InvalidHandle)
+        );
+        host.complete_stream_drain(lease)
+            .map_err(|e| format!("iter {i} complete_drain: {e:?}"))?;
+        assert_eq!(
+            host.submit_stream_frame(StreamFrameMeta {
+                lease_raw: lease.raw(),
+                stream_id: i,
+                payload_len: 8,
+                flags: 0,
+                epoch: i,
+            }),
+            Err(BridgeStatus::StaleGeneration)
+        );
+    }
+
+    if let Some((cc, is_msvc)) = detect_c11_cc() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .parent()
+            .and_then(|p| p.parent())
+            .ok_or("failed locating repo root")?;
+        let manifest_path = repo_root.join("stdlib/sharbh-core/sn.toml");
+        let (_loaded, ir_mod) = srx_sn::pkg::check_package_with_profile(
+            &manifest_path,
+            srx_sn::ir::TargetProfile::McuStaticVault,
+        )
+        .map_err(|e| format!("check sharbh_core mcu: {e:?}"))?;
+        let c11_art = srx_sn::c11::emit_c11(&ir_mod, "sharbh_core")
+            .map_err(|e| format!("emit_c11 sharbh_core: {e:?}"))?;
+
+        let dir = temp_dir("g12-srxd-drain");
+        let out_dir = dir.join("c11");
+        let abi_dir = out_dir.join("abi");
+        srx_sn::c11::write_artifacts(&c11_art, &out_dir, &abi_dir, "sharbh_core")?;
+        let driver = out_dir.join("driver.c");
+        let driver_c = "\
+#include <stdint.h>
+#include \"sharbh_core.h\"
+
+int main(void) {
+    srx_srxd__DaemonState16_t d = sn_srxd__daemon_new();
+    for (uint32_t i = 0u; i < 10000u; i++) {
+        srx_res_handle_u64_srxd__DaemonError_t opened = sn_srxd__daemon_open_session(&d, 1u, i & 7u);
+        if (!opened.is_ok) {
+            return 1;
+        }
+        uint64_t h = opened.data.ok;
+        if (!sn_srxd__daemon_drain_session(&d, h).is_ok) {
+            return 2;
+        }
+        if (!sn_srxd__daemon_finish_drain(&d, h).is_ok) {
+            return 3;
+        }
+        if (sn_srxd__daemon_close_session(&d, h).is_ok) {
+            return 4;
+        }
+    }
+    if (d.active_sessions != 0u || d.total_accepted != 10000ull) {
+        return 5;
+    }
+    return 0;
+}
+";
+        fs::write(&driver, driver_c).map_err(|e| e.to_string())?;
+        let exe = out_dir.join(if is_msvc { "drain.exe" } else { "drain" });
+        let mut cmd = Command::new(&cc);
+        cmd.current_dir(&out_dir);
+        if is_msvc {
+            cmd.args(["/nologo", "/std:c11", "/W4", "/WX", "/permissive-"])
+                .arg(format!("/I{}", abi_dir.display()))
+                .arg("sharbh_core.c")
+                .arg("driver.c")
+                .arg(format!("/Fe:{}", exe.display()));
+        } else {
+            cmd.args([
+                "-std=c11",
+                "-pedantic-errors",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsanitize=undefined",
+                "-I",
+            ])
+            .arg(&abi_dir)
+            .arg("sharbh_core.c")
+            .arg("driver.c")
+            .arg("-o")
+            .arg(&exe);
+        }
+        let build = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+        assert!(
+            build.status.success(),
+            "G12 C11 compile failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe)
+            .output()
+            .map_err(|e| format!("run g12 drain: {e}"))?;
+        assert!(
+            run.status.success(),
+            "G12 drain stress failed ({:?}): {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
     Ok(())
 }

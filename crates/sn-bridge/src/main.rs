@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn print_usage() {
-    println!("Usage: sn-bridge <list|check|emit|verify-abi> [args]");
+    println!("Usage: sn-bridge <list|list-ade|check|emit|verify-abi> [args]");
     println!("  list                                 Print canonical FoundationBridge seams");
+    println!("  list-ade                             Print Sharbh ADE rollback switches");
     println!("  check                                Validate all seams against granularity rules");
     println!("  emit --seam <name|all> --out-dir <d> Emit .sn, abi/<seam>.h, and *_host.rs");
     println!(
@@ -38,6 +39,18 @@ fn run() -> Result<(), String> {
                     s.kind.env_key(),
                     s.handle_type,
                     s.ops.len()
+                );
+            }
+            Ok(())
+        }
+        "list-ade" => {
+            for c in schema::AdeCrate::ALL {
+                println!(
+                    "{}\t{}\t{}\t{}",
+                    c.slug(),
+                    c.crate_label(),
+                    c.track().label(),
+                    c.env_key()
                 );
             }
             Ok(())
