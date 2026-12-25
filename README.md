@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="./brand/assets/mark.svg" width="84" height="84" alt="Shulni geometric mark: left emerald wing blades, right-biased Trishula, and upright crescent moon" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./brand/assets/lockup-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./brand/assets/lockup-light.svg" />
+    <img src="./brand/assets/lockup-dark.svg" width="460" alt="Shulni horizontal wordmark lockup: geometric crest with SHOOL-nee language wordmark" />
+  </picture>
 </p>
-
-<h1 align="center">Shulni</h1>
 
 <p align="center"><sub>Author: Sarvex ☠ Jatasra · Version: `0.0.1` · Status: Active Canon · Standard: ASD-STE100 Issue 9</sub></p>
 
@@ -147,6 +149,10 @@ Excluded tooling crates live outside the default workspace: `crates/sn-xtask`, `
 | [**Shulni**](https://shulni.dev) | `sn` / `.sn` | Shulni compiles explicit effects and lexical arenas to strict ISO C11 and WASI 0.3. It powers Prangri UIs, constrained boards, MCUs, and local AI workflows. |
 | [**Prangri**](https://prangri.dev/) | `pn` | Prangri builds security-hardened Apache-2.0 UI in Shulni (.sn) for 512 MiB boards, mobile, tablet, desktop, web, and TV. It ships Safety Capsules behind StranglerSeam per ADR-0003. |
 <!-- srx:sync:end:trinity_matrix -->
+
+<p align="center">
+  <img src="./brand/assets/foundry-hero.jpg" alt="Shulni Register A precision foundry 3D render in emerald obsidian glass and machined titanium" width="100%" />
+</p>
 
 <p align="center">
   <img src="./brand/assets/hero.jpg" alt="Shulni: Eight-armed luminous fair-emerald winged guardian soaring upward with emerald eagle wings, viewer-left silver crescent moon, hooded cobra, short ivory Mundamala, and four uniform crowned companions" width="100%" />

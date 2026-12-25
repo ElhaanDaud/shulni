@@ -876,6 +876,9 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
         "SN-BUNDLE-V1",
         "sn-island",
         "cargo xtask verify stdlib --summary",
+        "lockup-dark.svg",
+        "lockup-light.svg",
+        "foundry-hero.jpg",
     ] {
         assert!(readme.contains(needle), "README.md missing '{needle}'");
     }
