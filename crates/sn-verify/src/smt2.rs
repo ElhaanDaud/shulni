@@ -447,6 +447,12 @@ impl<'a> SmtEmitter<'a> {
                 bits: 64,
                 signed: true,
             }),
+            Expr::Unary {
+                op: UnOp::BitNot, ..
+            } => Some(SmtSort::Bv {
+                bits: 64,
+                signed: false,
+            }),
             Expr::Index { target, .. } => {
                 let tgt = self.resolve_ty(ctx, target)?;
                 match unwrap_ref_ty(&tgt) {
@@ -575,9 +581,14 @@ impl<'a> SmtEmitter<'a> {
                     }
                     UnOp::BitNot => {
                         let _bits = t.sort.bits()?;
+                        let target = SmtSort::Bv {
+                            bits: 64,
+                            signed: false,
+                        };
+                        let coerced = coerce_term_to_sort(&t, target)?;
                         Some(EncTerm {
-                            expr: format!("(bvnot {})", t.expr),
-                            sort: t.sort,
+                            expr: format!("(bvnot {coerced})"),
+                            sort: target,
                             is_lit: None,
                         })
                     }
@@ -983,10 +994,15 @@ impl<'a> SmtEmitter<'a> {
                 ..
             } => {
                 self.walk_expr(ctx, cond);
-                let c_smt = self
-                    .encode_expr(ctx, cond)
-                    .filter(|t| t.sort == SmtSort::Bool)
-                    .map(|t| t.expr);
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(cond, &mut cond_muts);
+                let c_smt = if cond_muts.is_empty() {
+                    self.encode_expr(ctx, cond)
+                        .filter(|t| t.sort == SmtSort::Bool)
+                        .map(|t| t.expr)
+                } else {
+                    None
+                };
                 let mut t_ctx = ctx.clone();
                 if let Some(ref c) = c_smt {
                     t_ctx.asserts.push(c.clone());
@@ -1204,14 +1220,20 @@ impl<'a> SmtEmitter<'a> {
                     // Sound over-approximation: havoc mutated vars, never unroll unbounded loops.
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &mut mutated);
+                    collect_expr_mutated(cond, &mut mutated);
                     for m in &mutated {
                         ctx.havoc_prefix(m);
                     }
                     self.walk_expr(ctx, cond);
-                    let c_smt = self
-                        .encode_expr(ctx, cond)
-                        .filter(|t| t.sort == SmtSort::Bool)
-                        .map(|t| t.expr);
+                    let mut cond_muts = BTreeSet::new();
+                    collect_expr_mutated(cond, &mut cond_muts);
+                    let c_smt = if cond_muts.is_empty() {
+                        self.encode_expr(ctx, cond)
+                            .filter(|t| t.sort == SmtSort::Bool)
+                            .map(|t| t.expr)
+                    } else {
+                        None
+                    };
                     let mut b_ctx = ctx.clone();
                     if let Some(ref c) = c_smt {
                         b_ctx.asserts.push(c.clone());
@@ -1232,10 +1254,15 @@ impl<'a> SmtEmitter<'a> {
                     } = expr
                     {
                         self.walk_expr(ctx, cond);
-                        let c_smt = self
-                            .encode_expr(ctx, cond)
-                            .filter(|t| t.sort == SmtSort::Bool)
-                            .map(|t| t.expr);
+                        let mut cond_muts = BTreeSet::new();
+                        collect_expr_mutated(cond, &mut cond_muts);
+                        let c_smt = if cond_muts.is_empty() {
+                            self.encode_expr(ctx, cond)
+                                .filter(|t| t.sort == SmtSort::Bool)
+                                .map(|t| t.expr)
+                        } else {
+                            None
+                        };
                         let mut t_ctx = ctx.clone();
                         if let Some(ref c) = c_smt {
                             t_ctx.asserts.push(c.clone());

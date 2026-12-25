@@ -744,6 +744,9 @@ impl RelEnv {
                 .and_then(|p| self.ty_bounds.get(&p))
                 .is_some_and(|b| b.lo < 0),
             Expr::Unary { op: UnOp::Neg, .. } => true,
+            Expr::Unary {
+                op: UnOp::BitNot, ..
+            } => false,
             Expr::Unary { expr: inner, .. } => self.expr_is_signed(inner, consts),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,

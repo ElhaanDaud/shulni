@@ -1038,6 +1038,9 @@ impl<'a> Analyzer<'a> {
                 Stmt::While { cond, body, .. } => {
                     let mut mutated = BTreeSet::new();
                     collect_mutated(body, &mut mutated);
+                    collect_expr_mutated(cond, &mut mutated);
+                    let mut cond_muts = BTreeSet::new();
+                    collect_expr_mutated(cond, &mut cond_muts);
                     let mut pre_ivs = BTreeMap::new();
                     for m in &mutated {
                         pre_ivs.insert(m.clone(), env.interval_of(m));
@@ -1056,6 +1059,9 @@ impl<'a> Analyzer<'a> {
                     let mut probe_env = env.clone();
                     probe_env.refine_cond(cond, true, &self.consts);
                     for m in &mutated {
+                        if cond_muts.iter().any(|cm| path_conflicts_with(cm, m)) {
+                            continue;
+                        }
                         if let Some(ty_iv) = self.var_tys.get(m).and_then(Interval::from_ir_ty)
                             && let Some(pre) = pre_ivs.get(m).copied()
                             && !pre.is_empty()
@@ -1089,9 +1095,15 @@ impl<'a> Analyzer<'a> {
                     let _ = self.eval_expr(&mut env, cond);
                     let mut body_env = env.clone();
                     body_env.refine_cond(cond, true, &self.consts);
+                    for m in &cond_muts {
+                        self.rebind_mutated_prefix(&mut body_env, m);
+                    }
                     let _ = self.eval_stmts(body, body_env, false);
                     if !stmts_contain_break(body) {
                         env.refine_cond(cond, false, &self.consts);
+                    }
+                    for m in &cond_muts {
+                        self.rebind_mutated_prefix(&mut env, m);
                     }
                 }
                 Stmt::Expr(expr) => {
@@ -1103,12 +1115,20 @@ impl<'a> Analyzer<'a> {
                     } = expr
                     {
                         let _ = self.eval_expr(&mut env, cond);
+                        let mut cond_muts = BTreeSet::new();
+                        collect_expr_mutated(cond, &mut cond_muts);
                         let mut then_env = env.clone();
                         then_env.refine_cond(cond, true, &self.consts);
                         self.refine_result_pred(&mut then_env, cond, true);
+                        for m in &cond_muts {
+                            self.rebind_mutated_prefix(&mut then_env, m);
+                        }
                         let mut else_env = env.clone();
                         else_env.refine_cond(cond, false, &self.consts);
                         self.refine_result_pred(&mut else_env, cond, false);
+                        for m in &cond_muts {
+                            self.rebind_mutated_prefix(&mut else_env, m);
+                        }
                         let (t_out, t_exit) =
                             self.eval_stmts(then_body, then_env, check_tail_return && is_last);
                         let (e_out, e_exit) =
@@ -1383,10 +1403,18 @@ impl<'a> Analyzer<'a> {
                 ..
             } => {
                 let _ = self.eval_expr(env, cond);
+                let mut cond_muts = BTreeSet::new();
+                collect_expr_mutated(cond, &mut cond_muts);
                 let mut t_env = env.clone();
                 t_env.refine_cond(cond, true, &self.consts);
+                for m in &cond_muts {
+                    self.rebind_mutated_prefix(&mut t_env, m);
+                }
                 let mut e_env = env.clone();
                 e_env.refine_cond(cond, false, &self.consts);
+                for m in &cond_muts {
+                    self.rebind_mutated_prefix(&mut e_env, m);
+                }
                 let _ = self.eval_stmts(then_body, t_env, false);
                 let _ = self.eval_stmts(else_body, e_env, false);
                 let mut mutated = BTreeSet::new();
@@ -1433,10 +1461,8 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Expr::Unary {
-                op: UnOp::BitNot,
-                expr: inner,
-                ..
-            } => self.infer_expr_ty(inner),
+                op: UnOp::BitNot, ..
+            } => Some(IrTy::U64),
             Expr::Bin {
                 op:
                     BinOp::Add

@@ -139,6 +139,9 @@ impl<'a> Interp<'a> {
             Expr::Field { .. } => resolve_expr_ty(&self.var_tys, self.module, expr)
                 .is_some_and(|t| is_signed_ir_ty(&t)),
             Expr::Unary { op: UnOp::Neg, .. } => true,
+            Expr::Unary {
+                op: UnOp::BitNot, ..
+            } => false,
             Expr::Unary { expr: inner, .. } => self.expr_is_signed(inner),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
@@ -243,7 +246,11 @@ impl<'a> Interp<'a> {
                         v.as_i128().ok_or(Flow::Abort)?.wrapping_neg(),
                         true,
                     ))),
-                    UnOp::BitNot => Ok(Val::Int(!v.as_i128().ok_or(Flow::Abort)?)),
+                    UnOp::BitNot => {
+                        let raw = v.as_i128().ok_or(Flow::Abort)?;
+                        let u = u128::from_le_bytes(raw.to_le_bytes()) as u64;
+                        Ok(Val::Int(i128::from(!u)))
+                    }
                 }
             }
             Expr::Bin { op, lhs, rhs, span } => {
@@ -281,7 +288,13 @@ impl<'a> Interp<'a> {
                         Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed)))
                     }
                     BinOp::Div => {
-                        if ri == 0 {
+                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let (dl, dr) = if signed {
+                            (wrap_64_val(li, true), wrap_64_val(ri, true))
+                        } else {
+                            (li, ri)
+                        };
+                        if dr == 0 {
                             return Err(Flow::Fault(
                                 "OBL_DIV",
                                 span.line,
@@ -289,7 +302,7 @@ impl<'a> Interp<'a> {
                                 "div_by_zero".to_owned(),
                             ));
                         }
-                        if li == i128::from(i64::MIN) && ri == -1 {
+                        if signed && dl == i128::from(i64::MIN) && dr == -1 {
                             return Err(Flow::Fault(
                                 "OBL_DIV",
                                 span.line,
@@ -297,10 +310,16 @@ impl<'a> Interp<'a> {
                                 "div_overflow".to_owned(),
                             ));
                         }
-                        Ok(Val::Int(li.checked_div(ri).ok_or(Flow::Abort)?))
+                        Ok(Val::Int(dl.checked_div(dr).ok_or(Flow::Abort)?))
                     }
                     BinOp::Rem => {
-                        if ri == 0 {
+                        let signed = self.expr_is_signed(lhs) || self.expr_is_signed(rhs);
+                        let (dl, dr) = if signed {
+                            (wrap_64_val(li, true), wrap_64_val(ri, true))
+                        } else {
+                            (li, ri)
+                        };
+                        if dr == 0 {
                             return Err(Flow::Fault(
                                 "OBL_DIV",
                                 span.line,
@@ -308,7 +327,7 @@ impl<'a> Interp<'a> {
                                 "rem_by_zero".to_owned(),
                             ));
                         }
-                        if li == i128::from(i64::MIN) && ri == -1 {
+                        if signed && dl == i128::from(i64::MIN) && dr == -1 {
                             return Err(Flow::Fault(
                                 "OBL_DIV",
                                 span.line,
@@ -316,7 +335,7 @@ impl<'a> Interp<'a> {
                                 "rem_overflow".to_owned(),
                             ));
                         }
-                        Ok(Val::Int(li.checked_rem(ri).ok_or(Flow::Abort)?))
+                        Ok(Val::Int(dl.checked_rem(dr).ok_or(Flow::Abort)?))
                     }
                     BinOp::BitAnd => Ok(Val::Int(li & ri)),
                     BinOp::BitOr => Ok(Val::Int(li | ri)),

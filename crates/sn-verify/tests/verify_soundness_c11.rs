@@ -116,6 +116,8 @@ enum CaseKind {
     BuggyU64LtZeroSignedDiv,
     BuggySelfShadowEnsuresDiv,
     BuggyU64EqNegOneDiv,
+    BuggyBitNotU8Gt255Div,
+    BuggyIfCondMutDiv,
 }
 
 impl CaseKind {
@@ -145,6 +147,8 @@ impl CaseKind {
                 | Self::BuggyU64LtZeroSignedDiv
                 | Self::BuggySelfShadowEnsuresDiv
                 | Self::BuggyU64EqNegOneDiv
+                | Self::BuggyBitNotU8Gt255Div
+                | Self::BuggyIfCondMutDiv
         )
     }
 }
@@ -246,7 +250,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             CaseKind::BuggyShiftU16,
         ),
-        _ => match (idx / 16) % 20 {
+        _ => match (idx / 16) % 22 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -361,11 +365,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggySelfShadowEnsuresDiv,
             ),
-            _ => (
+            19 => (
                 format!(
                     "pub fn {fn_name}(x: U64) -> U64 ! {{}} {{\n    if x == -1 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyU64EqNegOneDiv,
+            ),
+            20 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if ~x > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyBitNotU8Gt255Div,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(b: &mut BoxVal) -> U32 ! {{}} requires b.val == 1 {{\n    if b.val != 0 && reset_box(&mut b) == 0 {{\n        return 100 / b.val\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyIfCondMutDiv,
             ),
         },
     };
@@ -608,7 +624,9 @@ fn dec_nonzero(a: U32) -> U32 ! {} requires a >= 1 ensures result < a {
             | CaseKind::BuggyRequiresElseEnsuresDiv
             | CaseKind::BuggyU64LtZeroSignedDiv
             | CaseKind::BuggySelfShadowEnsuresDiv
-            | CaseKind::BuggyU64EqNegOneDiv => {}
+            | CaseKind::BuggyU64EqNegOneDiv
+            | CaseKind::BuggyBitNotU8Gt255Div
+            | CaseKind::BuggyIfCondMutDiv => {}
         }
     }
     drv.push_str("    (void)sink;\n    printf(\"SOUNDNESS_OK\\n\");\n    return 0;\n}\n");

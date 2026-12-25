@@ -923,3 +923,127 @@ pub fn if_mutate_then_shadow(flag: Bool) -> U32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_bitnot_u8_and_u64_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
+    if ~x > 255 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn bitnot_u8_eq_zero_trap(x: U8) -> U64 ! {} requires x == 255 {
+    if ~x == 0 {
+        return 0
+    }
+    return 10 / 0
+}
+
+pub fn bitnot_u64_not_negative(x: U64) -> U64 ! {} {
+    if (~x) < 0 {
+        return 10 / 0
+    }
+    0
+}
+";
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("bitnot_v2.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["bitnot_u8_gt_255_trap", "bitnot_u8_eq_zero_trap"] {
+        let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            fn_rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected V2 to refute {name}: {fn_rep:#?}"
+        );
+    }
+    let u64_nn = rep
+        .find_fn("bitnot_u64_not_negative")
+        .ok_or("missing bitnot_u64_not_negative")?;
+    assert_eq!(
+        u64_nn.verdict,
+        VerifyVerdict::Proved,
+        "expected V2 to prove bitnot_u64_not_negative: {u64_nn:#?}"
+    );
+
+    let smt = sn_verify::emit_source_smt2(
+        "bitnot_v2.sn",
+        src,
+        srx_sn::ir::TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+
+    let gt_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "bitnot_u8_gt_255_trap")
+        .collect();
+    assert!(
+        !gt_obls.is_empty(),
+        "expected SMT queries for bitnot_u8_gt_255_trap"
+    );
+    assert!(
+        gt_obls
+            .iter()
+            .all(|o| o.script.contains("zero_extend 56") && o.script.contains("bvnot")),
+        "expected zero_extend 56 + bvnot in bitnot_u8_gt_255_trap SMT2: {gt_obls:#?}"
+    );
+
+    for name in ["bitnot_u8_gt_255_trap", "bitnot_u8_eq_zero_trap"] {
+        let obls: Vec<_> = smt
+            .obligations
+            .iter()
+            .filter(|o| o.fn_name == name)
+            .collect();
+        assert!(!obls.is_empty(), "expected SMT queries for {name}");
+        let answers: Vec<_> = obls
+            .iter()
+            .map(|o| {
+                sn_verify::cvc5::run_smt2_query(
+                    &solver,
+                    &o.script,
+                    sn_verify::DEFAULT_RLIMIT,
+                    sn_verify::DEFAULT_TIMEOUT_MS,
+                )
+            })
+            .collect();
+        assert!(
+            answers
+                .iter()
+                .any(|a| matches!(a, sn_verify::SolverAnswer::Sat(_))),
+            "expected Sat from live solver for {name}, got {answers:?}"
+        );
+    }
+
+    let nn_obls: Vec<_> = smt
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "bitnot_u64_not_negative")
+        .collect();
+    assert!(
+        !nn_obls.is_empty(),
+        "expected SMT queries for bitnot_u64_not_negative"
+    );
+    assert!(
+        nn_obls.iter().all(|o| {
+            sn_verify::cvc5::run_smt2_query(
+                &solver,
+                &o.script,
+                sn_verify::DEFAULT_RLIMIT,
+                sn_verify::DEFAULT_TIMEOUT_MS,
+            ) == sn_verify::SolverAnswer::Unsat
+        }),
+        "expected Unsat from live solver for bitnot_u64_not_negative"
+    );
+    Ok(())
+}

@@ -1717,11 +1717,94 @@ fn sneaky_mut(x: U32) -> U32 ! {} ensures result == x {
     x
 }
 ";
-    let err = verify_source("sneaky.sn", mut_param_src, &VerifyConfig::default())
-        .expect_err("srx-sn must reject mutated param referenced in ensures");
+    let err = match verify_source("sneaky.sn", mut_param_src, &VerifyConfig::default()) {
+        Ok(rep) => {
+            return Err(format!(
+                "srx-sn must reject mutated param referenced in ensures, got {rep:?}"
+            ));
+        }
+        Err(e) => e,
+    };
     assert!(
         err.iter().any(|d| d.code == "CONTRACT_MUTATED_PARAM"),
         "expected CONTRACT_MUTATED_PARAM, got {err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_bitnot_and_side_effecting_cond_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxVal {
+    val: U32,
+}
+
+fn reset_box(b: &mut BoxVal) -> U32 ! {} {
+    b.val = 0
+    0
+}
+
+pub fn if_cond_mutates_tested_var(b: &mut BoxVal) -> U32 ! {} requires b.val == 1 {
+    if b.val != 0 && reset_box(&mut b) == 0 {
+        return 100 / b.val
+    }
+    0
+}
+
+pub fn while_cond_mutates_tested_var(b: &mut BoxVal) -> U32 ! {} requires b.val == 1 {
+    while b.val != 0 && reset_box(&mut b) == 0 {
+        return 100 / b.val
+    }
+    0
+}
+
+pub fn bitnot_u64_not_negative(x: U64) -> U64 ! {} {
+    if (~x) < 0 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
+    if ~x > 255 {
+        return 10 / 0
+    }
+    0
+}
+";
+    let report = verify_source("bitnot_cond.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+
+    for name in [
+        "if_cond_mutates_tested_var",
+        "while_cond_mutates_tested_var",
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            rep.verdict,
+            VerifyVerdict::Proved,
+            "must not prove '{name}', got {rep:#?}"
+        );
+    }
+
+    let u64_nn = report
+        .find_fn("bitnot_u64_not_negative")
+        .ok_or("missing bitnot_u64_not_negative")?;
+    assert_eq!(
+        u64_nn.verdict,
+        VerifyVerdict::Unknown,
+        "expected bitnot_u64_not_negative unknown (no false refutation), got {u64_nn:#?}"
+    );
+
+    let u8_gt = report
+        .find_fn("bitnot_u8_gt_255_trap")
+        .ok_or("missing bitnot_u8_gt_255_trap")?;
+    assert_eq!(
+        u8_gt.verdict,
+        VerifyVerdict::Refuted,
+        "expected bitnot_u8_gt_255_trap refuted, got {u8_gt:#?}"
     );
     Ok(())
 }
