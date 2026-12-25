@@ -370,6 +370,7 @@ impl GameKind {
 }
 
 const LANE_X: [f32; 3] = [-2.3, 0.0, 2.3];
+const GOLD: [f32; 4] = [1.0, 0.88, 0.25, 1.0];
 const SPAWN_Z: f32 = -32.0;
 const INTERCEPT_Z: f32 = -2.2;
 const BREACH_Z: f32 = 1.6;
@@ -743,10 +744,21 @@ impl EffectsGame {
             let mult = self.streak.min(4) as i32;
             let focus_bonus = if self.focus_timer > 0.0 { 50 } else { 0 };
             let perfect = (INTERCEPT_Z - 2.2..=INTERCEPT_Z + 0.6).contains(&p.z);
+            let clutch = !perfect && p.z > INTERCEPT_Z + 0.6 && p.kind.miss_damage() > 0;
             let pb = if self.perfect_hits >= 2 { 250 } else { 150 };
             let perf_bonus = if perfect { pb } else { 0 };
-            self.score += p.kind.points() * mult + focus_bonus + perf_bonus;
-            self.focus = (self.focus + 25 + if perfect { 10 } else { 0 }).min(100);
+            self.score +=
+                p.kind.points() * mult + focus_bonus + perf_bonus + if clutch { 100 } else { 0 };
+            self.focus = (self.focus
+                + 25
+                + if perfect {
+                    10
+                } else if clutch {
+                    15
+                } else {
+                    0
+                })
+            .min(100);
             self.sram_kib = (self.sram_kib - 4).max(48);
             let react_ms = ((BREACH_Z - p.z).max(0.1) * 45.0) as u32;
             self.fastest_ms = self.fastest_ms.min(react_ms.max(80));
@@ -779,6 +791,9 @@ impl EffectsGame {
                         }
                     }
                 }
+            } else if clutch {
+                audio.push(AudioCue::PresetApply as u8);
+                self.spawn_shards(lane, p.z, [0.85, 0.96, 1.0, 1.0]);
             }
             if p.boss_hp > 1 {
                 self.payloads[idx].boss_hp -= 1;
@@ -847,11 +862,14 @@ impl EffectsGame {
         if let Some(w) = next {
             self.wave = w;
             self.focus = (self.focus + 25).min(100);
+            if self.streak >= 4 && self.hp < 100 {
+                self.hp = (self.hp + 10).min(100);
+            }
             audio.push(AudioCue::WaveClear as u8);
             self.wave_flash = 1.0;
             self.ripple = 0.02;
             for wl in 0..3u8 {
-                self.spawn_shards(wl, INTERCEPT_Z - 2.0, [1.0, 0.88, 0.25, 1.0]);
+                self.spawn_shards(wl, INTERCEPT_Z - 2.0, GOLD);
             }
             self.trigger_flash(0.14);
             if w == 3 && !self.veil_shown {
@@ -891,7 +909,7 @@ impl EffectsGame {
             self.score += self.hp * 10;
             self.ripple = 0.02;
             for lane in 0..3u8 {
-                self.spawn_shards(lane, INTERCEPT_Z - 3.0, [1.0, 0.88, 0.25, 1.0]);
+                self.spawn_shards(lane, INTERCEPT_Z - 3.0, GOLD);
             }
             self.caption = self.kind.spec().win_caption;
         } else {
@@ -1320,28 +1338,25 @@ impl EffectsGame {
             } else {
                 0.28 + warn * 0.42
             };
+            let sh_em = match (sel, lock_perfect, overdrive) {
+                (true, true, _) => 0.85,
+                (true, _, true) => 0.58,
+                (true, _, _) => 0.38,
+                _ => 0.06 + w_pulse * 0.60,
+            };
             draw(
                 MeshId::ShieldWall,
                 Mat4::trs([lx, 0.0, z], [1.0, sh_y, 1.0]),
                 col,
-                [
-                    0.8,
-                    0.25,
-                    if sel {
-                        if lock_perfect {
-                            0.85
-                        } else if overdrive {
-                            0.58
-                        } else {
-                            0.38
-                        }
-                    } else {
-                        0.06 + w_pulse * 0.60
-                    },
-                    flash.max(w_pulse),
-                ],
+                [0.8, 0.25, sh_em, flash.max(w_pulse)],
             );
             if sel {
+                draw(
+                    MeshId::GuideRail,
+                    Mat4::trs([lx, 0.03, -14.0], [2.6, 0.14, 1.0]),
+                    col,
+                    [0.85, 0.2, if lock_perfect { 0.78 } else { 0.36 }, flash],
+                );
                 for b in 0..self.streak.min(4) {
                     let bx = lx + (b as f32 - 1.5) * 0.42;
                     let by = 2.15 + (self.time_s * 3.2 + b as f32).sin() * 0.08;
@@ -1372,7 +1387,7 @@ impl EffectsGame {
                     draw(
                         MeshId::DoubleTorus,
                         Mat4::trrs([lx, 2.38, z], t * 3.4, 0.35, [0.55; 3]),
-                        [1.0, 0.88, 0.25, 1.0],
+                        GOLD,
                         [0.92, 0.14, 0.9, flash],
                     );
                 }
@@ -1390,10 +1405,19 @@ impl EffectsGame {
                 draw(
                     MeshId::DoubleTorus,
                     Mat4::trrs([lx, 2.6, INTERCEPT_Z], t * 2.0 + i as f32, 0.0, [0.85; 3]),
-                    [1.0, 0.88, 0.25, 1.0],
+                    GOLD,
                     [0.92, 0.14, 0.9, 0.0],
                 );
             }
+        }
+        if self.focus_timer > 0.0 && !self.reduced_motion {
+            let fz = -6.0 - ((t * 9.0) % 20.0);
+            draw(
+                MeshId::DoubleTorus,
+                Mat4::trrs([0.0, 1.9, fz], t * 1.6, 1.57, [3.2, 2.4, 0.35]),
+                [0.22, 0.74, 0.97, 1.0],
+                [0.9, 0.14, 0.72, 0.0],
+            );
         }
         if self.wave_flash > 0.05 && !self.reduced_motion {
             let wf = self.wave_flash;
@@ -1402,7 +1426,7 @@ impl EffectsGame {
             draw(
                 MeshId::DoubleTorus,
                 Mat4::trrs([0.0, 1.85, wz], 0.0, 1.57, [ws, ws, 0.55]),
-                [1.0, 0.88, 0.25, 1.0],
+                GOLD,
                 [0.92, 0.14, 0.92 * wf, wf],
             );
         }
@@ -1450,6 +1474,16 @@ impl EffectsGame {
                 col,
                 [0.55, 0.28, 0.24, self.flash_timer * 4.0],
             );
+            if p.z < -27.5 && !self.reduced_motion {
+                let e = ((p.z - SPAWN_Z) / 4.5).clamp(0.0, 1.0);
+                let ps = 1.65 - e * 0.85;
+                draw(
+                    MeshId::DoubleTorus,
+                    Mat4::trrs([x, 0.95, SPAWN_Z + 1.2], t * 5.0, 1.57, [ps, ps, 0.35]),
+                    col,
+                    [0.9, 0.14, (1.0 - e) * 0.9, 0.0],
+                );
+            }
             let in_perf = (INTERCEPT_Z - 2.2..=INTERCEPT_Z + 0.6).contains(&p.z);
             draw(
                 MeshId::HexPrism,

@@ -825,8 +825,8 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <div class=\"arcade-canvas-wrap\" tabindex=\"0\">\n\
 <canvas id=\"arcade-canvas\" class=\"arcade-canvas\" width=\"960\" height=\"540\" aria-label=\"{label} canvas\"></canvas>\n\
 <div class=\"arcade-veil\" role=\"alert\">{veil}</div>\n\
-<div class=\"arcade-result arcade-result--win\" role=\"status\">EFFECTS VERIFIED &mdash; Click to Replay or Copy Rank Summary</div>\n\
-<div class=\"arcade-result arcade-result--over\" role=\"status\">ARENA BREACHED &mdash; Click to Retry Daily Seed</div>\n\
+<div class=\"arcade-result arcade-result--win\" role=\"status\">EFFECTS VERIFIED &mdash; Press R or Click to Replay or Copy Rank Summary</div>\n\
+<div class=\"arcade-result arcade-result--over\" role=\"status\">ARENA BREACHED &mdash; Press R or Click to Retry Daily Seed</div>\n\
 </div>\n\
 <div class=\"arcade-hud\">\n\
 <div class=\"arcade-hud-metrics\">\n\

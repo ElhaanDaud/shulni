@@ -197,6 +197,7 @@ mod tests {
         assert!(FS_SRC.contains("vPos.y - 1.6"));
         assert!(FS_SRC.contains("reflect(-V,N)"));
         assert!(FS_SRC.contains("vPos.z*.08"));
+        assert!(FS_SRC.contains("gl_FragCoord.xy"));
         let js = render_boot_js();
         assert!(js.contains("arcade_init"));
         assert!(js.contains("webgl2"));
@@ -221,6 +222,7 @@ mod tests {
             "IntersectionObserver",
             "R.contains",
             "dataset.seed",
+            "\"r\"",
         ] {
             assert!(js.contains(needle), "missing {needle} in boot.js");
         }
@@ -617,6 +619,7 @@ mod tests {
         ov.apply_action(Action::Deny, &mut Vec::new());
         assert_eq!(ov.wave, 2);
         assert!(ov.focus >= 65);
+        assert_eq!(ov.hp, 95);
         assert!(ov.wave_flash > 0.5);
         ov.victory = false;
         ov.perfect_hits = 2;
@@ -661,6 +664,50 @@ mod tests {
         let before = ov.score;
         ov.apply_action(Action::Deny, &mut Vec::new());
         assert_eq!(ov.score - before, 450);
+        ov.focus = 0;
+        ov.streak = 0;
+        ov.focus_timer = 0.0;
+        ov.veil_active = false;
+        ov.perfect_timer = 0.0;
+        ov.payloads.clear();
+        ov.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 1,
+            z: 0.0,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+            boss_hp: 0,
+        });
+        let pre_clutch = ov.score;
+        ov.apply_action(Action::Deny, &mut Vec::new());
+        assert_eq!((ov.score - pre_clutch, ov.focus), (300, 40));
+        assert_eq!(ov.perfect_timer, 0.0);
+        ov.payloads.clear();
+        ov.payloads.push(Payload {
+            kind: PayloadKind::UndeclaredEffect,
+            lane: 1,
+            z: -30.0,
+            speed: 3.4,
+            mutated: false,
+            active: true,
+            boss_hp: 0,
+        });
+        ov.reduced_motion = false;
+        ov.focus_timer = 1.0;
+        out.clear();
+        let portal_draws = ov.emit_draw_commands(&mut out, 16.0 / 9.0);
+        ov.payloads[0].z = -20.0;
+        out.clear();
+        assert!(portal_draws > ov.emit_draw_commands(&mut out, 16.0 / 9.0));
+        ov.reduced_motion = true;
+        out.clear();
+        let rm_draws = ov.emit_draw_commands(&mut out, 16.0 / 9.0);
+        ov.reduced_motion = false;
+        out.clear();
+        assert!(ov.emit_draw_commands(&mut out, 16.0 / 9.0) > rm_draws);
+        ov.focus_timer = 0.0;
+        ov.payloads.clear();
         ov.payloads.push(Payload {
             kind: PayloadKind::Rp2350HeapAlloc,
             lane: 1,
