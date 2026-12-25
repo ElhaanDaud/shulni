@@ -599,7 +599,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let osp: U32 = 0
     let call_node: [U32; 4] = [0; 4]
     let call_argc: [U32; 4] = [0; 4]
-    let call_args: [U32; 32] = [0; 32]
+    let call_args: [U32; 64] = [0; 64]
     let csp: U32 = 0
     let slsp: U32 = 0
     let sl_node: U32 = 0
@@ -1403,10 +1403,10 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             let av = val_stk[vsp - 1]
             vsp -= 1
             let cslot = call_argc[cidx]
-            if cslot >= 8 {
+            if cslot >= 16 {
                 return Err(ERR_PARSE_CAP)
             }
-            call_args[cidx * 8 + cslot] = av
+            call_args[cidx * 16 + cslot] = av
             call_argc[cidx] = cslot + 1
             a.pos += 1
             expect_primary = true
@@ -1512,13 +1512,13 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 let av = val_stk[vsp - 1]
                 vsp -= 1
                 let ac = call_argc[csp]
-                if ac >= 8 {
+                if ac >= 16 {
                     return Err(ERR_PARSE_CAP)
                 }
-                call_args[csp * 8 + ac] = av
+                call_args[csp * 16 + ac] = av
                 ac += 1
                 if a.ex_kind[cid] == EX_WRAP {
-                    a.ex_lhs[cid] = call_args[csp * 8]
+                    a.ex_lhs[cid] = call_args[csp * 16]
                     a.ex_rhs[cid] = 0
                     a.ex_argc[cid] = ac
                 } else {
@@ -1528,7 +1528,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     let ca_st = a.ca_count
                     let ci: U32 = 0
                     while ci < ac {
-                        a.ca_expr[ca_st + ci] = call_args[csp * 8 + ci]
+                        a.ca_expr[ca_st + ci] = call_args[csp * 16 + ci]
                         ci += 1
                     }
                     a.ca_count = ca_st + ac
@@ -1650,7 +1650,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
         return ERR_PARSE_SYNTAX
     }
     a.pos += 1
-    let bstk: [U32; 16] = [0; 16]
+    let bstk: [U32; 64] = [0; 64]
     let bsp: U32 = 1
     bstk[0] = BK_FN
     while bsp > 0 {
@@ -1705,7 +1705,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 if ee != 0 {
                     return ee
                 }
-                if bsp >= 16 {
+                if bsp >= 64 {
                     return ERR_PARSE_CAP
                 }
                 bstk[bsp] = BK_IF_ELSE
@@ -1842,7 +1842,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if bsp >= 16 {
+            if bsp >= 64 {
                 return ERR_PARSE_CAP
             }
             bstk[bsp] = BK_IF_THEN
@@ -1859,7 +1859,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if bsp >= 16 {
+            if bsp >= 64 {
                 return ERR_PARSE_CAP
             }
             bstk[bsp] = BK_LOOP
@@ -1880,7 +1880,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if bsp >= 16 {
+            if bsp >= 64 {
                 return ERR_PARSE_CAP
             }
             bstk[bsp] = BK_WHILE
@@ -1921,7 +1921,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return ERR_PARSE_SYNTAX
             }
             a.pos += 1
-            if bsp >= 16 {
+            if bsp >= 64 {
                 return ERR_PARSE_CAP
             }
             bstk[bsp] = BK_FOR
