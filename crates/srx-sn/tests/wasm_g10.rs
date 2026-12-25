@@ -1528,6 +1528,132 @@ fn wasm_composite_array_repeat_executes_correctly() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn wasm_const_array_lit_uses_rodata_and_deduplicates() -> Result<(), String> {
+    let mut vals = Vec::with_capacity(512);
+    let mut expected_sum: u64 = 0;
+    for i in 0..512u64 {
+        let b = (i * 37 + 13) % 256;
+        vals.push(b.to_string());
+        expected_sum += b;
+    }
+    let lit = vals.join(", ");
+    let src = format!(
+        "pub fn sum_a() -> U64 ! {{}} {{\n\
+             let xs: [U8; 512] = [{lit}]\n\
+             let acc: U64 = 0\n\
+             for i in 0..512 {{\n\
+                 acc += xs[i]\n\
+             }}\n\
+             acc\n\
+         }}\n\
+         pub fn pick_b(i: U32) -> U8 ! {{}} {{\n\
+             let ys: [U8; 512] = [{lit}]\n\
+             ys[i]\n\
+         }}\n"
+    );
+    let ir = check_source("rodata_dedup.sn", &src).map_err(|e| format!("{e:?}"))?;
+    let art = wasm::emit_wasm(&ir, "rodata_dedup").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&art.wasm_bytes)?;
+    assert!(
+        art.wasm_bytes.len() < 2_048,
+        "expected deduplicated rodata ArrayLit < 2048 B, got {} B",
+        art.wasm_bytes.len()
+    );
+    if !has_node() {
+        return Ok(());
+    }
+    let tmp = TempDir::new("rodata-dedup")?;
+    let out_dir = tmp.path.join("out");
+    wasm::write_wasm_artifacts(&art, &out_dir, "rodata_dedup")?;
+    let js = format!(
+        "const fs = require('fs');\n\
+         const m = new WebAssembly.Module(fs.readFileSync('{}'));\n\
+         const e = new WebAssembly.Instance(m).exports;\n\
+         if (e.sum_a() !== {expected_sum}n) process.exit(2);\n\
+         if (e.pick_b(0) !== 13) process.exit(3);\n\
+         if (e.pick_b(255) !== {}) process.exit(4);\n\
+         if (e.pick_b(511) !== {}) process.exit(5);\n",
+        js_path(&out_dir.join("rodata_dedup.wasm")),
+        (255u64 * 37 + 13) % 256,
+        (511u64 * 37 + 13) % 256
+    );
+    let res = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        res.status.success(),
+        "rodata dedup wasm run failed: code={:?} stderr={}",
+        res.status.code(),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn wasm_const_array_lit_typed_widths_and_local_shadow_parity() -> Result<(), String> {
+    if !has_node() {
+        return Ok(());
+    }
+    let src = "\
+const K: U64 = 99
+pub fn typed_u8_u16() -> U64 ! {} {
+    let a: [U8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255]
+    let b: [U16; 8] = [100, 200, 300, 400, 500, 600, 700, 65535]
+    a[0] + a[15] + b[0] + b[7]
+}
+pub fn typed_u32_u64() -> U64 ! {} {
+    let a: [U32; 4] = [1000, 2000, 3000, 4000]
+    let b: [U64; 3] = [K, 10, 20]
+    a[3] + b[0] + b[2]
+}
+pub fn typed_signed_bool() -> I64 ! {} {
+    let s: [I32; 4] = [-7, 0, 5, 12]
+    let t: [I64; 2] = [-10, ~0]
+    let fl: [Bool; 16] = [true, false, true, false, false, false, false, false, false, false, false, false, false, false, false, true]
+    let bonus: I64 = 0
+    if fl[0] && !fl[1] && fl[15] {
+        bonus = 1
+    }
+    s[0] + s[3] + t[0] + t[1] + bonus
+}
+pub fn shadow_const(x: U64) -> U64 ! {} {
+    let K: U64 = x
+    let xs: [U64; 4] = [K, 1, 2, 3]
+    xs[0] + xs[3]
+}
+";
+    let ir = check_source("rodata_widths.sn", src).map_err(|e| format!("{e:?}"))?;
+    let art = wasm::emit_wasm(&ir, "rodata_widths").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&art.wasm_bytes)?;
+    let tmp = TempDir::new("rodata-widths")?;
+    let out_dir = tmp.path.join("out");
+    wasm::write_wasm_artifacts(&art, &out_dir, "rodata_widths")?;
+    let js = format!(
+        "const fs = require('fs');\n\
+         const m = new WebAssembly.Module(fs.readFileSync('{}'));\n\
+         const e = new WebAssembly.Instance(m).exports;\n\
+         if (e.typed_u8_u16() !== 65891n) process.exit(2);\n\
+         if (e.typed_u32_u64() !== 4119n) process.exit(3);\n\
+         if (e.typed_signed_bool() !== -5n) process.exit(4);\n\
+         if (e.shadow_const(7n) !== 10n) process.exit(5);\n\
+         if (e.shadow_const(42n) !== 45n) process.exit(6);\n",
+        js_path(&out_dir.join("rodata_widths.wasm"))
+    );
+    let res = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        res.status.success(),
+        "rodata widths wasm run failed: code={:?} stderr={}",
+        res.status.code(),
+        String::from_utf8_lossy(&res.stderr)
+    );
+    Ok(())
+}
+
 /// Runs one `node -e` script and returns its trimmed stdout, or `HANG` after 10 s.
 fn run_node_bounded(js: &str) -> Result<String, String> {
     let mut child = Command::new("node")

@@ -6,6 +6,7 @@ All notable changes to Shulni are documented in this file. This project follows 
 
 ### Changed
 
+* Compacted `Backend Tier 2` (`crates/srx-sn/src/wasm.rs`): moved the active data segment base to `DATA_SEGMENT_BASE = 524_288` above the downward shadow stack with preset-checked memory-page growth (`WASM_RODATA_TOO_LARGE`), lowered constant scalar `Expr::ArrayLit` values (`>= 16` bytes, checking local shadowing of `const` names) into 8-byte-aligned deduplicated rodata segments copied via `emit_memcpy`, added `wasm_g10` tests covering deduplication, typed widths, and shadowing, and reduced `stage2_core.wasm` from `249,873 B` to `199,048 B` (`-50,825 B`, `-20.3%`).
 * Closed `SN-DEF-004` (`t-v01-ebnf-sync`): synced `guide.rs` `LLGUIDANCE_EBNF` and `specs/sn.md` §2 1:1 with `frontend.rs` (`const`, `@crypto_leaf`, `loop`, `break`, `continue`, optional `;`, method calls, `?`, all `11` assignment ops, and precedence), removed unsupported `FLOAT`, added RHS rule-reference validation, and added conformance parity tests (`::` paths and enum payload patterns remain staged for `t-v01-real-types` and `t-v02-modules`).
 
 ### Added

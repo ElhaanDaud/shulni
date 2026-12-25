@@ -96,6 +96,8 @@ const FORBIDDEN_WASM_CRYPTO_TOKENS: &[&str] =
 
 /// Initial downward shadow stack pointer (`512 KiB` within `1 MiB` min linear memory).
 const INITIAL_STACK_POINTER: i32 = 524_288;
+/// Base linear-memory offset for static rodata growing upward above the downward shadow stack.
+const DATA_SEGMENT_BASE: u32 = 524_288;
 /// Initial linear memory size in `64 KiB` pages (`1 MiB`).
 const MIN_MEM_PAGES: u32 = 16;
 /// Maximum linear memory size in `64 KiB` pages (`16 MiB`).
@@ -139,6 +141,7 @@ struct ModuleCtx<'a> {
     fn_indices: BTreeMap<String, u32>,
     fn_sret: BTreeSet<String>,
     str_offsets: BTreeMap<String, (u32, u32)>,
+    rodata_offsets: BTreeMap<Vec<u8>, u32>,
     data_bytes: Vec<u8>,
     contract_mode: ContractMode,
 }
@@ -211,12 +214,35 @@ impl<'a> ModuleCtx<'a> {
         if let Some(&pair) = self.str_offsets.get(s) {
             return pair;
         }
-        let off = 1024u32.saturating_add(u32::try_from(self.data_bytes.len()).unwrap_or(0));
+        let off =
+            DATA_SEGMENT_BASE.saturating_add(u32::try_from(self.data_bytes.len()).unwrap_or(0));
         let len = u32::try_from(s.len()).unwrap_or(0);
         self.data_bytes.extend_from_slice(s.as_bytes());
         self.data_bytes.push(0);
         self.str_offsets.insert(s.to_owned(), (off, len));
         (off, len)
+    }
+
+    fn intern_rodata(&mut self, bytes: &[u8]) -> Option<u32> {
+        if let Some(&off) = self.rodata_offsets.get(bytes) {
+            return Some(off);
+        }
+        let cur = usize::try_from(DATA_SEGMENT_BASE)
+            .ok()?
+            .checked_add(self.data_bytes.len())?;
+        let aligned = align_up(cur, 8);
+        let pad = aligned.saturating_sub(cur);
+        if aligned.checked_add(bytes.len())? > i32::MAX as usize {
+            return None;
+        }
+        let off = u32::try_from(aligned).ok()?;
+        if pad > 0 {
+            self.data_bytes
+                .resize(self.data_bytes.len().saturating_add(pad), 0);
+        }
+        self.data_bytes.extend_from_slice(bytes);
+        self.rodata_offsets.insert(bytes.to_vec(), off);
+        Some(off)
     }
 }
 
@@ -448,6 +474,7 @@ pub fn emit_wasm_with_options(
         fn_indices: BTreeMap::new(),
         fn_sret: BTreeSet::new(),
         str_offsets: BTreeMap::new(),
+        rodata_offsets: BTreeMap::new(),
         data_bytes: Vec::new(),
         contract_mode: options.contract_mode,
     };
@@ -578,13 +605,32 @@ pub fn emit_wasm_with_options(
         write_section(&mut wasm, 3, &sec);
     }
 
-    // Section 5: Memory (1 linear memory, min 16 pages = 1 MiB, max per host preset)
+    // Section 5: Memory (1 linear memory, min >= 16 pages = 1 MiB, max per host preset)
     {
+        let needed_bytes = usize::try_from(DATA_SEGMENT_BASE)
+            .unwrap_or(0)
+            .saturating_add(ctx.data_bytes.len());
+        let needed_pages = u32::try_from(needed_bytes.div_ceil(65_536)).unwrap_or(u32::MAX);
+        let max_pages = options.host_preset.max_mem_pages();
+        if needed_pages > max_pages {
+            return Err(vec![Diagnostic {
+                code: "WASM_RODATA_TOO_LARGE".to_owned(),
+                file: module.module_path.clone(),
+                span: Span::single(1, 1),
+                fn_name: String::new(),
+                message: format!(
+                    "Static WASM rodata needs {needed_pages} pages, exceeding host preset max of {max_pages} pages."
+                ),
+                fix_kind: FixKind::Mechanical,
+                delta: String::new(),
+            }]);
+        }
+        let min_pages = MIN_MEM_PAGES.max(needed_pages);
         let mut sec = Vec::new();
         write_uleb128(&mut sec, 1);
         sec.push(0x01); // has max
-        write_uleb128(&mut sec, u64::from(MIN_MEM_PAGES));
-        write_uleb128(&mut sec, u64::from(options.host_preset.max_mem_pages()));
+        write_uleb128(&mut sec, u64::from(min_pages));
+        write_uleb128(&mut sec, u64::from(max_pages));
         write_section(&mut wasm, 5, &sec);
     }
 
@@ -637,13 +683,16 @@ pub fn emit_wasm_with_options(
         write_section(&mut wasm, 10, &sec);
     }
 
-    // Section 11: Data (interned string literals starting at offset 1024)
+    // Section 11: Data (interned string and constant array rodata starting above shadow stack)
     if !ctx.data_bytes.is_empty() {
         let mut sec = Vec::new();
         write_uleb128(&mut sec, 1);
         sec.push(0x00); // active segment, memory 0
-        sec.push(0x41); // i32.const 1024
-        write_sleb128_i32(&mut sec, 1024);
+        sec.push(0x41); // i32.const DATA_SEGMENT_BASE
+        write_sleb128_i32(
+            &mut sec,
+            i32::try_from(DATA_SEGMENT_BASE).unwrap_or(INITIAL_STACK_POINTER),
+        );
         sec.push(0x0B); // end
         write_uleb128(&mut sec, u64::try_from(ctx.data_bytes.len()).unwrap_or(0));
         sec.extend_from_slice(&ctx.data_bytes);
@@ -1314,6 +1363,91 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             _ => return,
         }
         write_uleb128(&mut self.code, u64::from(offset));
+    }
+
+    fn eval_const_scalar_u64(&self, expr: &Expr, depth: u8) -> Option<u64> {
+        if depth > 4 {
+            return None;
+        }
+        match expr {
+            Expr::Int(n, _) => Some(*n),
+            Expr::Bool(b, _) => Some(u64::from(*b)),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+                ..
+            } => self
+                .eval_const_scalar_u64(inner, depth + 1)
+                .map(|v| 0u64.wrapping_sub(v)),
+            Expr::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+                ..
+            } => self.eval_const_scalar_u64(inner, depth + 1).map(|v| !v),
+            Expr::Unary {
+                op: UnOp::Not,
+                expr: inner,
+                ..
+            } => self
+                .eval_const_scalar_u64(inner, depth + 1)
+                .map(|v| u64::from(v == 0)),
+            Expr::Ident(name, _) => {
+                if self.lookup(name).is_some() {
+                    return None;
+                }
+                if let Some(c) = self.mod_ctx.consts.get(name.as_str()) {
+                    return self.eval_const_scalar_u64(&c.value, depth + 1);
+                }
+                if let Some(&tag) = self.mod_ctx.unit_variant_tags.get(name.as_str()) {
+                    return Some(u64::from(tag));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn try_const_scalar_array_bytes(&self, elem_ty: &IrTy, elems: &[Expr]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        match elem_ty {
+            IrTy::Bool => {
+                out.reserve(elems.len());
+                for e in elems {
+                    let v = self.eval_const_scalar_u64(e, 0)?;
+                    out.push(u8::from(v != 0));
+                }
+            }
+            IrTy::U8 | IrTy::I8 => {
+                out.reserve(elems.len());
+                for e in elems {
+                    let v = self.eval_const_scalar_u64(e, 0)?;
+                    out.push(u8::try_from(v & 0xFF).ok()?);
+                }
+            }
+            IrTy::U16 | IrTy::I16 => {
+                out.reserve(elems.len().saturating_mul(2));
+                for e in elems {
+                    let v = self.eval_const_scalar_u64(e, 0)?;
+                    out.extend_from_slice(&u16::try_from(v & 0xFFFF).ok()?.to_le_bytes());
+                }
+            }
+            IrTy::U32 | IrTy::I32 => {
+                out.reserve(elems.len().saturating_mul(4));
+                for e in elems {
+                    let v = self.eval_const_scalar_u64(e, 0)?;
+                    out.extend_from_slice(&u32::try_from(v & 0xFFFF_FFFF).ok()?.to_le_bytes());
+                }
+            }
+            IrTy::U64 | IrTy::I64 => {
+                out.reserve(elems.len().saturating_mul(8));
+                for e in elems {
+                    let v = self.eval_const_scalar_u64(e, 0)?;
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            _ => return None,
+        }
+        Some(out)
     }
 
     fn emit_memcpy(&mut self, dst_local: u32, src_local: u32, bytes: usize) {
@@ -2718,6 +2852,20 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 let arr_ty = IrTy::Array(Box::new(elem_ty.clone()), elems.len());
                 let (arr_sz, _) = self.mod_ctx.layout_of(&arr_ty);
                 let (elem_sz, _) = self.mod_ctx.layout_of(&elem_ty);
+                if arr_sz >= 16
+                    && let Some(raw) = self.try_const_scalar_array_bytes(&elem_ty, elems)
+                    && raw.len() == arr_sz
+                    && let Some(data_off) = self.mod_ctx.intern_rodata(&raw)
+                    && let Ok(data_off_i32) = i32::try_from(data_off)
+                {
+                    let addr = self.alloc_stack_addr(&arr_ty);
+                    let src_l = self.alloc_local(ValType::I32);
+                    self.emit_i32_const(data_off_i32);
+                    self.emit_local_set(src_l);
+                    self.emit_memcpy(addr, src_l, arr_sz);
+                    self.emit_local_get(addr);
+                    return arr_ty;
+                }
                 let addr = self.alloc_stack_addr(&arr_ty);
                 self.emit_memzero(addr, arr_sz);
                 for (i, e) in elems.iter().enumerate() {
